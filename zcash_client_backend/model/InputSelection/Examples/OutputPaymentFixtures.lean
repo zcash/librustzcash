@@ -16,9 +16,8 @@ examples (`paymentProposal`). The modules `OutputPaymentCases`, `OutputReportCas
 `CoveringCountCases`, `FurtherOutputCases`, `ClassInputCases`, `FreeOutputFixtures`,
 `FreeOutputCases`, `FreeOutputRequestCases`, `FreeOutputFeeCases`, `FreeOutputListCases`,
 `FreeOutputChoiceCases`, `FreeOutputAddressCases`, `SweepOutputCases`, `AllFundsFixtures`,
-`AllFundsFailureFixtures`, `AllFundsPathCases`, `AllFundsFreeInputCases`, `AllFundsFinalCases`,
-`ClassRequestCases`, `ClassSelectionCases`, `ClassAnswerCases` and `StrategyReportCases` use these
-values.
+`AllFundsFailureFixtures`, `AllFundsPathCases`, `AllFundsFreeInputCases`, `AllFundsFinalCases` and
+`StrategyReportCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

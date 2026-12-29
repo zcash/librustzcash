@@ -199,17 +199,3 @@ import InputSelection.AllFundsSplit
 import InputSelection.AllFundsFreeInputs
 import InputSelection.AllFundsFinal
 import InputSelection.FewestNotes
-import InputSelection.ExcessRule
-import InputSelection.ClassRequest
-import InputSelection.ClassSelections
-import InputSelection.ClassSelectionFacts
-import InputSelection.ClassOutcome
-import InputSelection.ClassReasons
-import InputSelection.ClassStages
-import InputSelection.ClassOutcomes
-import InputSelection.ClassRules
-import InputSelection.ClassAnswer
-import InputSelection.ClassAnswerFacts
-import InputSelection.ClassFreeInputs
-import InputSelection.ClassFinal
-import InputSelection.ClassQuote

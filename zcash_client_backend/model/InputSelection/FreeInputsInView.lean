@@ -17,8 +17,7 @@ proposal is one of the procedure that adds free inputs (`SearchContext.FreeInput
 
 A proposal of the procedure has these facts, when the lists agree with the view and the inputs
 before the free inputs are distinct eligible inputs of the view
-(`SearchContext.FreeInputsFold.freeInputsInView`). An all-funds request and a request by class both
-use the theorem.
+(`SearchContext.FreeInputsFold.freeInputsInView`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.

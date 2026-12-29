@@ -442,22 +442,6 @@ functions for a whole request return (`AllFundsRequest.maxSpendableFinal`,
 proposal. A failure and an error stay as they are: uneconomic inputs do not supply a missing value.
 The final proposal is not claimed to have the greatest residual.
 
-Last, the files cover requests by class. In such a request, a caller says for each value pool what
-the wallet takes from it: nothing, all notes, or an exact amount. The caller can also ask for all
-legacy outputs. The transaction pays one transparent output of the account, which has the exact
-amounts and the values of the other inputs, less the mode fee. For an exact amount, the wallet takes
-the fewest first notes of a list that are worth the amount. What they are worth above it is the
-excess, which goes to a change output or to the fee, or which the wallet refuses. The wallet makes
-at most two selections. The first has the oldest notes for the exact amounts, and every other
-eligible input. The second has the most valuable notes for the exact amounts, every eligible input
-of the classes of which the caller asks for everything, and a choice of the inputs that one
-transaction can spend of the other classes. The wallet then adds free inputs to the first proposal,
-by the procedure of a payment. It takes them from the classes of which the request takes all inputs,
-and a free transparent input is at the address of a transparent input of the first proposal. The
-value of the free inputs goes to the output of the request. A quote makes the same selections, and
-returns the fee that the transaction pays. It also returns the fee when the output of the request
-would have less than its least value.
-
 The fee rules of the model correspond to the released fee rules of `zcash_primitives`
 within limits. In the model, the fee is a function of a number of logical actions. Under the ZIP
 317 rule, the logical actions of the transparent part are a function of the sizes of the inputs and
@@ -528,64 +512,22 @@ notes of the wallet receives. It has no sweep for an all-funds request. It has n
 for a recipient of ZIP 320. It does not bound the number of the tests of the selection: for `m`
 named classes with a non-empty list there are `2^m - 1` non-empty sets.
 
-The model takes these facts about a request by class as given, beside those about an all-funds
-request. These are fields of the request: the classes of the legacy outputs, the value pool of the
-change, the size of the output of the request, whether the account has a receiver for that output,
-and whether the account can receive change in each value pool. The lists and the reports of storage
-are arguments of the functions. The wallet makes the checks of such a request, and the model has
-them (`ClassRequest.checkError?`), without the check that the transaction version is valid at the
-target height.
-
-For a request by class, the model has the function for the first proposal (`ClassRequest.outcome`),
-the function for the whole request (`ClassRequest.outcomeFinal`), which adds free inputs, and the
-quote (`ClassRequest.quote`). Under the assumptions of a request by class
-(`ClassRequest.Assumptions`), the function returns a proposal, a failure with exactly one reason, or
-the error of the fee rule (`ClassRequest.outcome_cases`). The function for the whole request has the
-same failures and errors. Each first proposal is that of a stage and its selected inputs
-(`ClassRequest.exists_isAnswer`). Its inputs are distinct eligible inputs of the view, and are worth
-the output of the request, the change and the fee paid. It has every eligible input of each class
-with `everything`, and a proposal of the first stage has every eligible input of each class with
-"all". A proposal of the second stage is compared with selections that have the same fixed inputs
-and the same change mode. Of those that, with the fixed inputs, have at least one input and are
-within the limits, none leaves the output with more value
-(`ClassRequest.IsAnswer.le_valueOf_of_second`). Rules V0, V2 and V3 hold for the first proposal,
-with the table for the excess in the place of rule V1 (`ClassRequest.IsAnswer.rules`). The final
-proposal has the inputs of the first proposal, the same change and the same fee, and the value of
-the free inputs goes to the output of the request (`ClassRequest.exists_isFinal`). The final
-proposal spends from the addresses of the first proposal (`ClassRequest.IsFinal.sameAddresses`).
-Rules V0, V2 and V3 hold for it too (`ClassRequest.IsFinal.rules`). The ordinary call of the balance
-function returns the balance of either proposal, when the auxiliary fee is available and is at least
-the mode fee, or when nothing goes to the fee (`ClassRequest.IsAnswer.balanceCall_eq`,
-`ClassRequest.IsFinal.balanceCall_eq`). Without an auxiliary fee, rule V1 refuses an excess that the
-wallet adds to the fee (`applyRuleV1_none_eq_some_iff_excessUse?`), and two examples show the
-refusal by the call. The quote is a natural number, and is the fee that the final proposal pays
-(`ClassRequest.quote_eq_feePaid_final`). Its conversion returns the amount with exactly that value,
-or none.
-
-The model does not have these parts of a request by class. It has no storage. The claims on the
-choice of the inputs are about the first proposal: the fewest notes of an exact class, every
-eligible input of a class, and the greatest value. It makes no claim that a proposal leaves the
-output with the greatest value over the two selections, or after the free inputs, and none that the
-wallet finds every transaction that would satisfy a request. The public function for a quote returns
-an error of the request when there is no amount, and the model does not have that step.
-
 The model consists of executable definitions and theorems about them. The example modules hold
 examples that Lean checks during the build. The fixture modules `InputSelection.Examples.Fixtures`,
 `InputSelection.Examples.AllFundsFailureFixtures`, `InputSelection.Examples.AllFundsFixtures`,
 `InputSelection.Examples.AttemptFixtures`, `InputSelection.Examples.AttemptListFixtures`,
 `InputSelection.Examples.BoundaryFixtures`, `InputSelection.Examples.ChangeStrategyFixtures`,
-`InputSelection.Examples.ClassRequestFixtures`, `InputSelection.Examples.ExactPaymentFixtures`,
-`InputSelection.Examples.FreeOutputFixtures`, `InputSelection.Examples.NoChangeFixtures`,
-`InputSelection.Examples.NoteListFixtures`, `InputSelection.Examples.OneSourceFixtures`,
-`InputSelection.Examples.OutputPaymentFixtures`, `InputSelection.Examples.OutputSetFixtures`,
-`InputSelection.Examples.PaddingFixtures`, `InputSelection.Examples.RequestFixtures`,
-`InputSelection.Examples.RoundFixtures`, `InputSelection.Examples.SettingsFixtures`,
-`InputSelection.Examples.SplitFixtures`, `InputSelection.Examples.SweepFixtures` and
-`InputSelection.Examples.TransparentFixtures` hold the values that several example modules use. Each
-other example module imports fixture modules and no other example module. The root module
-`InputSelection` and the model modules import no example module. `lake build` checks every example
-module, because the glob `InputSelection.*` of `lakefile.toml` includes every module under
-`InputSelection/`.
+`InputSelection.Examples.ExactPaymentFixtures`, `InputSelection.Examples.FreeOutputFixtures`,
+`InputSelection.Examples.NoChangeFixtures`, `InputSelection.Examples.NoteListFixtures`,
+`InputSelection.Examples.OneSourceFixtures`, `InputSelection.Examples.OutputPaymentFixtures`,
+`InputSelection.Examples.OutputSetFixtures`, `InputSelection.Examples.PaddingFixtures`,
+`InputSelection.Examples.RequestFixtures`, `InputSelection.Examples.RoundFixtures`,
+`InputSelection.Examples.SettingsFixtures`, `InputSelection.Examples.SplitFixtures`,
+`InputSelection.Examples.SweepFixtures` and `InputSelection.Examples.TransparentFixtures` hold the
+values that several example modules use. Each other example module imports fixture modules and no
+other example module. The root module `InputSelection` and the model modules import no example
+module. `lake build` checks every example module, because the glob `InputSelection.*` of
+`lakefile.toml` includes every module under `InputSelection/`.
 
 ## Build
 
@@ -597,7 +539,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `InputClass`, `TransparentChange`, `CeilDiv`, `TransparentLayout`, `Amounts`, `Sums`, `SpendableOutput`, `GrowingSets`, `Closure`, `Payouts`, `PayoutsRange`, `RuleV2`, `ListNat`, `ListSum`, `ListPrefix`, `ListExcept`, `ListMinOn`, `ListPerm`, `ListSublists`, `InsertionSort`, `FunctionUpdate`, `CountChoices`, `ChangeOutputs`, `RuleV1`, `RuleV1Facts`, `TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`, `NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`, `BundleGrowth`, `Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`, `NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`, `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`, `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`, `ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`, `AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`, `FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`, `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`, `RequestCheckOrder`, `AttemptsSearch`, `RoundsSearch`, `SearchRecord`, `Request`, `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`, `ReasonChoice`, `Proposal`, `ProposalOutcome`, `FailureReport`, `ReportEntries`, `ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherInputs`, `ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputsInView`, `FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs`, `NoChangeProposal`, `StrategyReport`, `WholeSurplus`, `ResidualContext`, `ResidualOutput`, `AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`, `CountSelection`, `AllFundsLists`, `AllFundsSelection`, `AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`, `EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`, `AllFundsEverythingFacts`, `AllFundsSplit`, `AllFundsFreeInputs`, `AllFundsFinal`, `FewestNotes`, `ExcessRule`, `ClassRequest`, `ClassSelections`, `ClassSelectionFacts`, `ClassOutcome`, `ClassReasons`, `ClassStages`, `ClassOutcomes`, `ClassRules`, `ClassAnswer`, `ClassAnswerFacts`, `ClassFreeInputs`, `ClassFinal` and `ClassQuote`. |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `InputClass`, `TransparentChange`, `CeilDiv`, `TransparentLayout`, `Amounts`, `Sums`, `SpendableOutput`, `GrowingSets`, `Closure`, `Payouts`, `PayoutsRange`, `RuleV2`, `ListNat`, `ListSum`, `ListPrefix`, `ListExcept`, `ListMinOn`, `ListPerm`, `ListSublists`, `InsertionSort`, `FunctionUpdate`, `CountChoices`, `ChangeOutputs`, `RuleV1`, `RuleV1Facts`, `TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`, `NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`, `BundleGrowth`, `Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`, `NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`, `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`, `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`, `ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`, `AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`, `FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`, `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`, `RequestCheckOrder`, `AttemptsSearch`, `RoundsSearch`, `SearchRecord`, `Request`, `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`, `ReasonChoice`, `Proposal`, `ProposalOutcome`, `FailureReport`, `ReportEntries`, `ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherInputs`, `ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputsInView`, `FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs`, `NoChangeProposal`, `StrategyReport`, `WholeSurplus`, `ResidualContext`, `ResidualOutput`, `AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`, `CountSelection`, `AllFundsLists`, `AllFundsSelection`, `AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`, `EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`, `AllFundsEverythingFacts`, `AllFundsSplit`, `AllFundsFreeInputs`, `AllFundsFinal` and `FewestNotes`. |
 | `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), the decidable equality of functions on the value pools (`Pool.decEqFun`), sets of value pools (`PoolSet`) with their enumeration (`PoolSet.ofBools`, `PoolSet.forall_iff`) and the list of the eight sets of value pools (`PoolSet.all`, `PoolSet.mem_all`), the set of the value pools of a list (`PoolSet.ofList`, `PoolSet.single`, with `PoolSet.single_eq_false_iff`), the value pools of a set in the pool order and their number (`PoolSet.members`, `PoolSet.card`), each once (`PoolSet.nodup_members`), with the set whose only value pool in the pool order is `x` (`PoolSet.eq_single_of_members_eq`), and the first value pools of a set in the pool order (`PoolSet.firstPools`, with `PoolSet.members_firstPools`, `PoolSet.card_firstPools` and `PoolSet.eq_true_of_firstPools`). No other model module names a particular value pool in code. |
 | `InputSelection/InputClass.lean` | The kinds of transparent output (`TransparentKind`), whether the wallet spends the outputs of a kind before notes (`TransparentKind.beforeNotes`), the size of a P2PKH output (`p2pkhOutputSize`), the size slots (`sizeSlotCount`, `SizeSlot`), the transparent input classes (`TransparentClass`) with their list (`TransparentClass.all`, `TransparentClass.mem_all`, `TransparentClass.all_nodup`) and the weight of an input byte of a class (`TransparentClass.byteWeight`, with the weight 1 in `TransparentClass.byteWeight_one`), the transparent input class of an input class (`InputClass.transparent?`, `InputClass.pool?_eq_none_iff`, `InputClass.pool?_eq_none_of_any_transparent?`, `InputClass.exists_any_transparent?_iff`, `InputClass.notes_ne_transparent`, `InputClass.transparent_ne_transparent`), whether an input class holds coinbase outputs or post-quantum outputs (`InputClass.isCoinbase`, `InputClass.isPostQuantum`), the input classes (`InputClass`, `InputClass.notes`, `InputClass.transparent`) with the value pool of an input class (`InputClass.pool?`, `InputClass.eq_notes_of_pool?_eq_some`), a predicate that holds for every input class when it holds for the notes of every value pool and for every input class without a value pool (`InputClass.of_notes_of_pool?_eq_none`), or for the notes of every value pool and for every transparent input class (`InputClass.of_notes_of_transparent`), an input class without a value pool is not the notes of a value pool (`InputClass.ne_notes_of_pool?_eq_none`), the notes of two different value pools as different input classes (`InputClass.notes_ne_notes`), the list of all input classes (`InputClass.all`, `InputClass.mem_all`, `InputClass.all_nodup`) with the decidability of a predicate for every and for some input class and the decidable equality of functions on the input classes (`InputClass.decForall`, `InputClass.decExists`, `InputClass.decEqFun`), the function on the input classes from a function on the value pools and one on the transparent input classes (`InputClass.ofParts`, with `InputClass.ofParts_eq_of_ne`, `InputClass.ofParts_eq_of_ne_transparent`, `InputClass.ofParts_eq_of_pool?_eq_none`, `InputClass.ofParts_le`, `InputClass.ofParts_le_ofParts` and `InputClass.sum_map_all_ofParts`), and the function on the input classes from a function on the value pools alone (`InputClass.ofPools`, with `InputClass.ofPools_of_pool?_eq_none`). No other model module names a particular input class, a kind of transparent output or a size slot in code, or does case analysis on an input class, with one exception: `TransparentChange.lean` names the kind `postQuantum`. |
 | `InputSelection/TransparentChange.lean` | A transparent change output (`TransparentChange`) with the input class of an input that spends it (`TransparentChange.inputClass`), and the relay dust threshold of a transparent output (`relayDustThreshold`, `relayDustThreshold_pos`). The size and the size slot of a post-quantum change output (`PostQuantumChange`), the transparent change output of the kind `postQuantum` from them (`PostQuantumChange.toTransparentChange`), and the property of a transparent change output that its kind is `postQuantum` (`TransparentChange.IsPostQuantum`, `PostQuantumChange.isPostQuantum_toTransparentChange`). |
@@ -799,20 +741,6 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/AllFundsFreeInputs.lean` | The free inputs of an all-funds request (`AllFundsRequest.withFreeInputs`), by the procedure of a payment with another test of a new candidate; the value pools that take part are named (`AllFundsRequest.namedPool_of_searchesFreeNotes`); the facts of the proposal with free inputs, with those of its inputs in the view (`AllFundsRequest.IsFinal`, `AllFundsRequest.withFreeInputs_isFinal`); and a candidate with the mode fee of an admissible candidate, usable source value pools and input totals of at least the same sum never fails by its value (`AllFundsRequest.deliver?_isSome_iff_of_modeFee_eq`), as every new candidate of a step (`AllFundsRequest.deliver?_isSome_iff_of_step`). |
 | `InputSelection/AllFundsFinal.lean` | The final proposal of an all-funds request, after the choice of a split and the step with free inputs (`AllFundsRequest.finalProposal`), and the two functions for a whole request (`AllFundsRequest.maxSpendableFinal`, `AllFundsRequest.everythingFinal`) with the final proposal in the place of the first proposal, and with the same failures and errors; the facts of the final proposal (`AllFundsRequest.finalProposal_isFinal`), whose first inputs are those of the first proposal (`AllFundsRequest.IsUnswept.extends_first`, `AllFundsRequest.IsUnswept.freeValue_eq`), and which spends from the addresses of the first proposal (`AllFundsRequest.IsUnswept.sameAddresses`); and the facts for each of the two functions, with the greatest residual of the first proposal (`AllFundsRequest.maxSpendableFinal_isFinal`) and with every eligible input (`AllFundsRequest.everythingFinal_isFinal`). |
 | `InputSelection/FewestNotes.lean` | The fewest first notes of a list that are worth at least an amount (`fewestNotesWorth?`) and their number (`fewestCountWorth?`), by a binary search (`keptUpward_worth`): the least number along the list (`fewestCountWorth?_eq_some_iff`, `fewestNotesWorth?_eq_some_iff`), no note for the amount 0 (`fewestNotesWorth?_zero`), and no result exactly when the whole list is worth less (`fewestNotesWorth?_eq_none_iff`). For the first notes, as many as a cap, of a list ordered most valuable first: at most as many notes as every set of distinct notes that is worth the amount (`length_fewestNotesWorth?_le`), and more notes than the cap in every such set when there is no result (`cap_lt_length_of_fewestNotesWorth?_eq_none`). |
-| `InputSelection/ExcessRule.lean` | What the wallet does with an excess (`ExcessUse`, `excessUse?`), and the list of change modes for it (`excessModes`, `mem_excessModes_iff`): the rows for each dust action (`excessUse?_zero`, `excessUse?_none_of_pos`, `excessUse?_reject`, `excessUse?_allowDustChange`, `excessUse?_addDustToFee`), the values on which the result depends (`excessUse?_congr`), its three forms (`excessUse?_cases`), when the wallet refuses an excess (`excessUse?_eq_none_iff`), and the change mode, the change values and the amount added to the fee of a result (`ExcessUse.mode_mem`, `ExcessUse.sum_changeValues_add_addedToFee`, `ExcessUse.eq_and_pos_of_mem_changeValues`, `ExcessUse.addedToFee_cases`). Without a change memo, the results of rule V1 in each listed change mode are those of the function when the fee argument is the auxiliary fee too, so that the change output of the successor would hold the excess (`ruleV1_one_eq_some_iff_excessUse?`, `exists_excessUse?_withoutChange_iff`, `applyRuleV1_eq_some_iff_excessUse?`, `eq_of_applyRuleV1_eq_some`), and those with nothing added to the fee when there is no auxiliary fee (`applyRuleV1_none_eq_some_iff_excessUse?`). For an auxiliary fee of at least the fee, rule V1 has the result of the function in its change mode (`applyRuleV1_of_excessUse?_eq_some`). |
-| `InputSelection/ClassRequest.lean` | A request by class (`ClassRequest`): what the wallet takes from each value pool and from the legacy outputs (`ClassTake`, `MaxSpendMode`), its parts as all-funds requests (`ClassRequest.over`, `ClassRequest.namedPart`, `ClassRequest.allPart`, `ClassRequest.everythingPart`, `ClassRequest.maxSpendablePart`) with their input classes (`ClassRequest.mem_allPart_iff`, `ClassRequest.not_mem_everything_of_mem_maxSpendable`) and their numbers of eligible inputs (`ClassRequest.eligibleCounts_allPart`), the least value of its output (`ClassRequest.leastValue_eq`), the value pool of the change (`ClassRequest.changePool?`), its checks in their order with their errors (`ClassRequestError`, `ClassRequest.checkError?`, `ClassRequest.checkError?_eq_none_iff`), and the hypotheses of the theorems (`ClassRequest.Assumptions`), which give those of an all-funds request for each part (`ClassRequest.assumptions_over`). |
-| `InputSelection/ClassSelections.lean` | The two selections of a request by class (`ClassRequest.firstSelection`, `ClassRequest.secondSelection`): the notes of the exact classes (`ClassRequest.exactNotes?`), their excess and its use (`ClassRequest.excess`, `ClassRequest.exactUse?`), the reasons for which there is no proposal (`ClassReason`, `ChangeRefusal`), the stages of the function (`ClassRequest.reasonBeforeSelection?`, `ClassRequest.firstStage`, `ClassRequest.secondStage`, `ClassRequest.step`) with their values (`ClassStep`), and the selected inputs (`SelectedInputs`) with their candidate and the value that they leave to the output (`ClassRequest.candidateOf`, `ClassRequest.valueOf`). |
-| `InputSelection/ClassSelectionFacts.lean` | The theorems on the two selections of a request by class: the notes of the exact classes are the fewest first notes of each list (`ClassRequest.exactNotes?_eq_some_iff`), and for an exact class without notes from its list by value, every set of eligible notes that is worth the amount has more notes than the cap (`ClassRequest.cap_lt_length_of_worth`); without fixed inputs, the second selection is the selection of an all-funds request (`ClassRequest.secondSelection_eq_selection`); the greatest value of the second selection for its fixed inputs (`ClassRequest.secondSelection_greatest`); and the candidate of the selected inputs is the one for which the wallet computes the price (`ClassRequest.candidateOf_eq_firstSelection`, `ClassRequest.candidateOf_eq_secondSelection`). |
-| `InputSelection/ClassOutcome.lean` | The function for a request by class (`ClassRequest.outcome`), with its checks and stages (`ClassRequest.checkedStep`), the amount that the transaction pays (`ClassRequest.paid`), its balance and its proposal (`ClassRequest.balance?`, `ClassRequest.proposal?`), and the outcome for the value of the stages (`ClassRequest.stepOutcome`); the range of the input totals (`ClassRequest.sumClasses_totals_le_maxMoney`); and the facts of selected inputs (`ClassRequest.IsSelection`, `ClassRequest.isSelection_of_withinLimits`), among them the value of the inputs (`ClassRequest.IsSelection.sumClasses_totals_eq`) and the existence of a proposal (`ClassRequest.IsSelection.exists_proposal?`). |
-| `InputSelection/ClassReasons.lean` | What each reason states for a request by class (`ClassRequest.ClassStates`, with eight constructors for the seven reasons), with a proposition for each stage before it (`ClassRequest.PassesBeforeSelection`, `ClassRequest.FirstSelectionFails`, `ClassRequest.SecondInputs`), and the reasons that depend on no selection (`ClassRequest.reasonBeforeSelection?_eq_none_iff`, `ClassRequest.classStates_of_reasonBeforeSelection?`). |
-| `InputSelection/ClassStages.lean` | The values of the two stages of a request by class (`ClassRequest.firstStage_cases`, `ClassRequest.secondStage_cases`, `ClassRequest.SecondInputs.secondStage_eq_selected`), under the assumptions of a request by class, with the broken limit for an exact class whose list by value is worth less than its amount (`ClassRequest.exists_overCapReason?_eq_some`). |
-| `InputSelection/ClassOutcomes.lean` | The outcomes of a request by class, under its assumptions (`ClassRequest.Assumptions`): the function returns the failure with a reason exactly when the statement of the reason holds (`ClassRequest.outcome_eq_failure_iff`), and every request ends in a proposal, a failure with exactly one reason, or the error of the fee rule (`ClassRequest.outcome_cases`, `ClassRequest.outcome_cases_states`). |
-| `InputSelection/ClassRules.lean` | Rules V0, V2 and V3 for a request by class, with the table for the excess in the place of rule V1: the payouts and the mode fee for a value of the output (`ClassRequest.total_payouts_rules`, `ClassRequest.rules_hasModeFee`, `ClassRequest.modeFee_rules`), the change output in the open value pool of the change (`ClassRequest.of_changePool_eq_some`), the guarantees of the rule context (`ClassRequest.guarantees_rules`), the rules for a candidate (`ClassRequest.ruleV0_and_surplus_eq`, `ClassRequest.ruleV2`, `ClassRequest.ruleV3`), and the ordinary call of the balance function, with a condition on the auxiliary fee when the wallet adds to the fee (`ClassRequest.balanceCall_eq_ok`). |
-| `InputSelection/ClassAnswer.lean` | The facts of the first proposal of a request by class (`ClassRequest.IsAnswer`), for the stage that gives it (`ClassStage`, `ClassRequest.GivenBy`, `ClassRequest.exactLists`); the inputs of the proposal as those of the selected inputs (`ClassRequest.of_proposal?_eq_some`), which are distinct eligible inputs of the view (`ClassRequest.eligibleSelection_notesOf`); the number of eligible inputs of a class with `everything` in the two parts (`ClassRequest.eligibleCounts_allPart_of_mem_everything`); and every proposal of the function has the facts (`ClassRequest.exists_isAnswer`). |
-| `InputSelection/ClassAnswerFacts.lean` | The theorems on the first proposal of a request by class: the notes and the excess of each exact class (`ClassRequest.IsAnswer.exactNotes`), every eligible input of the classes with "all" or with `everything` (`ClassRequest.IsAnswer.mem_notes`, `ClassRequest.IsAnswer.mem_outputs`), the greatest value of the second stage, among the selections with an input and within the limits, and the first choice with it (`ClassRequest.IsAnswer.le_valueOf_of_second`, `ClassRequest.IsAnswer.firstGreatestChoice_of_second`), the value, the change and the fee paid (`ClassRequest.IsAnswer.balance`, `ClassRequest.IsAnswer.changeValues_eq`), the limits and the range (`ClassRequest.IsAnswer.withinLimits_and_inRange`), the open value pool of the change (`ClassRequest.IsAnswer.changePool_open`), rules V0, V2 and V3 (`ClassRequest.IsAnswer.rules`), and the ordinary call of the balance function (`ClassRequest.IsAnswer.balanceCall_eq`). |
-| `InputSelection/ClassFreeInputs.lean` | The free inputs of a request by class (`ClassRequest.withFreeInputs`), by the procedure of a payment with a test that keeps the balance (`ClassRequest.testFreeInputs`, `ClassRequest.exactNotesOf`); the wallet looks for them in the classes with "all" alone (`ClassRequest.mem_allPart_of_searchesFreeNotes`); and the facts of the proposal with free inputs, whose inputs have the facts of `SearchContext.FreeInputsInView` (`ClassRequest.IsFinal`, `ClassRequest.withFreeInputs_isFinal`, `ClassRequest.IsFinal.mem_allPart_of_mem_furtherNotes`, `ClassRequest.IsFinal.mem_allPart_of_mem_furtherOutputs`). |
-| `InputSelection/ClassFinal.lean` | The function for a whole request by class (`ClassRequest.outcomeFinal`), with the failures and the errors of the function for the first proposal (`ClassRequest.outcomeFinal_eq_failure_iff`, `ClassRequest.outcomeFinal_eq_error_iff`, `ClassRequest.outcomeFinal_eq_requestError_iff`); every final proposal has its facts (`ClassRequest.exists_isFinal`), the inputs of the first proposal come first (`ClassRequest.IsFinal.extends_first`), the final proposal spends from the addresses of the first proposal (`ClassRequest.IsFinal.sameAddresses`), each free transparent input has the class of a transparent input of the first proposal (`ClassRequest.IsFinal.exists_cls_eq_of_mem_furtherOutputs`), the output has at least its least value (`ClassRequest.IsFinal.balance`), rules V0, V2 and V3 hold (`ClassRequest.IsFinal.sourcesUsable`, `ClassRequest.IsFinal.rules`), and the ordinary call of the balance function returns the balance under a condition on the auxiliary fee of the final proposal (`ClassRequest.IsFinal.balanceCall_eq`). |
-| `InputSelection/ClassQuote.lean` | The quote for a request by class (`ClassRequest.quote`, `ClassRequest.stepQuote`) with its outcome (`QuoteOutcome`): the fee that the first and the final proposal pay (`ClassRequest.quote_eq_feePaid`, `ClassRequest.quote_eq_feePaid_final`), the fee for a missing value (`ClassRequest.quote_of_valueMissing`), the other failures and the errors (`ClassRequest.quote_of_failure`, `ClassRequest.quote_of_error`, `ClassRequest.quote_eq_requestError_iff`), and the quote of a proposal as an amount (`ClassRequest.ofNat?_quote_eq_feePaid`). |
 | `InputSelection/Examples/Fixtures.lean` | The values that several example modules use: the closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and with Sapling in the second stage of closure; payouts, among them payouts without a payment (`noPayouts`), settings of rule V1 and sets of value pools; change modes; spend counts and candidates; the contexts `nu8Context`, `nu8MemoContext`, which is `nu8Context` with a change memo, `orchardChangeContext` and `fee5000Context`; the styles of the bundles from NU5 until NU6.3 and from NU6.3 (`stylesUntilNU6_3`, `stylesFromNU6_3`), a partial size estimate after the formula of the wallet with the transparent input bytes, and the layout contexts `partialContext` and `nu8Layout`; the default limits (`defaultLimits`); amounts (`zat`); inputs of `balanceInMode` (`oneNoteInputs`); the two properties of the partial size estimate (`partialContext_validEstimate`); notes (`note`); a ZIP 317 rule with the marginal fee `MAX_MONEY / 3` (`thirdRule`); the fixed rule with the fee 10,000 (`fixedRule`); a fixed context of a search with the closure states from NU6.3 that lists one change output in Sapling and then one in Ironwood (`evalSearch`); an attempt with the source value pool Ironwood (`ironwoodAttempt`); the lock classes of attempts (`unlockedAlone`, `unlockedFirst`, `lockedAlone`, `lockedFirst`); a note list with an empty remainder (`listWith`); written-out note lists with unlocked notes alone, empty for the admitted-locked lock class alone (`unlockedLists`); the notes of each value pool (`notesOf`); a fixed context of the function for a request (`requestSearch`); two attempts of it (`payIronwood`, `generalSapling`); and a fixed context of the function for a request with the ZIP 317 rule whose change strategy lists change in Sapling for every set of source value pools with Sapling (`paySearch` with its guarantees). |
 | `InputSelection/Examples/BoundaryFixtures.lean` | The values at the boundary of the range of the mode fee that the modules `FeeErrorCases` and `ReportCases` use: an attempt of the function for a request in Sapling with both lock classes (`generalSaplingBoth`), two fixed contexts of the function for a request whose mode fee lies at the boundary of the range (`errorMemoSearch` with a change memo, and `stepSearch` without one), and note lists with one Sapling note of `4 * (MAX_MONEY / 5) + 1` (`boundarySaplingLists`). |
 | `InputSelection/Examples/SettingsFixtures.lean` | The settings of rule V1 with the dust action, the policy dust threshold and the cap as arguments, without a change memo (`settingsWith`). |
@@ -932,14 +860,6 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/AllFundsFreeInputCases.lean` | The free inputs of an all-funds request: no transparent input beside a transparent payout alone; an output at the address of a transparent input of the unswept proposal, and none at another address or of a class that the request does not name; the dust note of the value pool of the residual output; the bound of a coinbase shielding, and its free coinbase output for each policy for transparent change; the range of the input totals, and both lock classes; and the theorems, instantiated. |
 | `InputSelection/Examples/AllFundsFinalCases.lean` | The two functions for a whole all-funds request: a shielding with a split and then a free input that changes the value of every change output; a split that the wallet does not try again after the free inputs; a recipient of ZIP 320, whose ephemeral output grows, with a given fee of the second transaction and with one rule for both transactions; a request for everything with a free input; a transparent payout alone, without a free transparent input; a missing value that uneconomic inputs would supply; an eligible input that stays unspent beside a free input of another class; failures and errors, which stay the same; and the theorems, instantiated. |
 | `InputSelection/Examples/FewestNotesCases.lean` | The fewest first notes that are worth an amount: the same notes by age and by value, with two different numbers; a set that is worth the amount exactly and is no first part of a list; a list that is worth less; the amount 0; a cap that leaves too few notes, and the cap 0; and the theorems on sets of notes, instantiated. |
-| `InputSelection/Examples/ExcessRuleCases.lean` | What the wallet does with an excess: the boundaries under each dust action, with a threshold above the cap, a cap of 0 and a threshold of 0, without a value pool of the change, and for an excess of 6,000; when the wallet refuses an excess; rule V1 with and without an auxiliary fee; and the theorems on a result, instantiated. |
-| `InputSelection/Examples/ClassRequestFixtures.lean` | The requests by class of the examples: a request with the fee rule, the settings and what it takes from each class as arguments (`classRequest`), with other limits (`withLimits`, `bundleLimits`), for an account that cannot receive change (`withoutChangeReceiver`) and with another closure state of the value pool of the change (`withChangeClosure`); settings of rule V1 (`rejectFive`); and lists of notes with a remainder (`cappedList`, `listsOf`), and of unlocked notes with transparent outputs (`classLists`); and requests with their lists (`marginalFive`, `worked`, `workedLists`, `bothModes`, `bothModesLists`, `highMarginalFee`, `highMarginalFeeLists`, `exactThirty`, `exactThirtyLists`, `exactThirtyCapped`). |
-| `InputSelection/Examples/ClassRequestCases.lean` | The input classes of the parts of a request by class; an exact amount of 0; the least value of the output; the value pool of the change; the checks and their order; the test of the range for a value pool with the cap 0; and the theorems on the parts, instantiated, with the assumptions for the lists of a view. |
-| `InputSelection/Examples/ClassSelectionCases.lean` | The two selections of a request by class: an exact amount for which the wallet makes the second selection, also with a further note that pays exactly for its own bundle; the excess of two exact classes together; the causes for which the wallet refuses an excess; `everything` beside `maxSpendable`, also without an eligible input; an error of the fee rule in the first selection, and one in the second alone; and the theorems, instantiated. |
-| `InputSelection/Examples/ClassReasonCases.lean` | The outcomes of a request by class: proposals, also with an excess and beside a call of the ordinary balance function; each reason with its numbers, and examples of the priority among the reasons; the second and the third report of storage; a value pool of the change that is not active, and a threshold above `MAX_MONEY`; an instance in which neither selection is within the limits and other inputs would be; the errors; and the theorems on the outcomes, instantiated. |
-| `InputSelection/Examples/ClassAnswerCases.lean` | The first proposal of a request by class: a proposal of each stage with its selected inputs; a proposal that adds the excess to the fee, for which the ordinary call of the balance function has no auxiliary fee and refuses the balance; and the theorems, instantiated, one of them for the lists of a view. |
-| `InputSelection/Examples/ClassFinalCases.lean` | The final proposal of a request by class: an uneconomic legacy output at the same fee, at the address of a transparent input of the first proposal and at another address; dust in the value pool of the change beside a change output, an exact class without a free note, free inputs that the mode fee, the range or a limit refuses, a failure and an error that stay the same, a final proposal without an auxiliary fee although the first proposal has one, and the theorems, instantiated. |
-| `InputSelection/Examples/ClassQuoteCases.lean` | The quote of a request by class: for a proposal, also with free inputs; for a missing value, also with an excess that goes to the fee; a quote above `MAX_MONEY`, which is no amount; the failures and the errors that stay the same; and the theorems, instantiated. |
 
 ## Glossary
 
@@ -2474,9 +2394,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   (`SearchContext.requiresTransparentChange`), a class with coinbase outputs is not one
   (`SearchContext.isSourceClass`): by a consensus rule, a transaction that spends a coinbase output
   has no transparent output. An all-funds request does not depend on that policy
-  (`AllFundsRequest.contextWith_requiresTransparentChange`). Neither does a request by class: its
-  output is transparent, so it has no source class with coinbase outputs under any policy
-  (`ClassRequest.transparent_mem_over_iff`).
+  (`AllFundsRequest.contextWith_requiresTransparentChange`).
 - **Transparent outputs of a proposal.** The transparent outputs that the request fixes, and the
   transparent change output of the proposal (`SearchContext.proposalTransparentOutputs`). Each is
   worth at least its relay dust threshold (`SearchContext.proposeRequest_transparentOutputs`). A
@@ -2641,20 +2559,19 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Free input.** A dust note or an uneconomic output that the wallet spends in addition to the
   inputs of the result, where the mode fee with the spend is the mode fee without it. For a payment,
   its value goes to the change, and the wallet adds no free input to a proposal without a change
-  output. For an all-funds request, its value goes to the residual output, and for a request by
-  class to the output of the request, with or without a change output. For these two kinds of
-  request, the lock classes are all lock classes of the policy together, and there is no search and
-  no attempt of a search. A free input is not an eligible note and not an eligible output. A free
-  transparent input is at the address of a transparent input of the proposal without its free
-  inputs.
+  output. For an all-funds request, its value goes to the residual output, with or without a change
+  output. For such a request, the lock classes are all lock classes of the policy together, and
+  there is no search and no attempt of a search. A free input is not an eligible note and not an
+  eligible output. A free transparent input is at the address of a transparent input of the proposal
+  without its free inputs.
 - **Uneconomic output.** A spendable transparent output worth more than 0 and at most the floor of
   its class. The search selects no uneconomic output.
 - **Free output of a class.** An output of a transparent input class that can be a free input: an
   uneconomic output of the class at the address of a transparent input of the proposal without its
   free inputs. The free outputs are from the list of the class, in the order of the list
   (`SearchContext.freeOutputsIn`). For a payment, the list is that for the lock classes of the
-  attempt of the result. For an all-funds request and a request by class, it is that for all lock
-  classes of the policy together.
+  attempt of the result. For an all-funds request, it is that for all lock classes of the policy
+  together.
 - **Same addresses.** Two lists of transparent outputs have the same addresses when each output of
   either list is at the address of an output of the other (`SpendableOutput.SameAddresses`). The
   transparent inputs of a proposal with free inputs have the same addresses as those of the proposal
@@ -2787,7 +2704,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   amount in its fixed context, a residual output, a least value of that output and a bound on the
   spend counts. It does not depend on the policy of a change strategy for transparent change
   (`AllFundsRequest.contextWith_requiresTransparentChange`). The other requests of the model are
-  payments, whose payouts are fixed, and requests by class.
+  payments, whose payouts are fixed.
 - **Residual output.** The output of an all-funds request that has what the inputs leave after the
   other payouts, the ZIP 233 amount and the mode fee (`ResidualOutput`): a payment in a value pool,
   a transparent output of a given size, or the shielded change outputs of the transaction: one
@@ -3036,104 +2953,3 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   fewer notes (`length_fewestNotesWorth?_le`). The notes can be worth more than the amount, also
   when another set of notes is worth the amount exactly. The amount is no payout and has no fee in
   it, so this number is not a least covering count.
-- **Excess.** For a request by class: what the notes that the wallet spends for an exact amount are
-  worth above the amount. For several exact amounts, it is the sum over them. No fee has a part in
-  it. The request returns the excess, as change or as part of the fee.
-- **Use of an excess.** What the wallet does with an excess that it does not refuse (`ExcessUse`,
-  `excessUse?`): a change mode, the change values, and the amount that the transaction pays above
-  its mode fee. For the excess 0, there is no change output. A positive excess goes to one shielded
-  change output, or to the fee, or the wallet refuses it. That depends on the dust action, the
-  policy dust threshold and the cap `maxSurplusToFee`. The wallet refuses a positive excess without
-  a value pool of the change, and under `reject` a positive excess that is less than the threshold
-  (`excessUse?_eq_none_iff`). The use of an excess rests on an assumption: the request has an output
-  that has the rest of the inputs, and the wallet computes the value of that output again for each
-  change mode. When the mode fee rises, the value of the output falls by the same amount. So the
-  surplus is the excess in every change mode, and the change output of the successor would hold the
-  excess. Under this assumption, the use is that of rule V1 without a change memo
-  (`applyRuleV1_eq_some_iff_excessUse?`). The wallet needs no auxiliary fee for it. Without an
-  auxiliary fee, rule V1 has no result for an excess that the wallet adds to the fee here
-  (`applyRuleV1_none_eq_some_iff_excessUse?`).
-- **Change modes for an excess.** A change mode without a change output, and then one change output
-  in the value pool of the change, if there is one (`excessModes`).
-- **Request by class.** A request in which the caller says for each value pool what the wallet takes
-  from it, and whether the wallet takes all legacy outputs (`ClassRequest`). The transaction pays
-  one transparent output of the account, the output of the request. That output has the exact
-  amounts and the values of the inputs of the classes with "all", less the mode fee. The request has
-  no other payout.
-- **Exact class.** For a request by class: a value pool from which the request takes a positive
-  exact amount (`ClassRequest.exactAmount`). An exact amount of 0 is the same as none. The legacy
-  outputs can have no exact amount.
-- **Class with "all".** For a request by class: an input class of which the request takes all
-  inputs. Its mode is `everything` or `maxSpendable` (`MaxSpendMode`). With `everything`, the caller
-  asks for every input of the class. With `maxSpendable`, the caller asks for the inputs that one
-  transaction can spend.
-- **Part of a request by class.** The all-funds request over a set of the input classes that the
-  request names (`ClassRequest.over`). Its residual output is the output of the request. The model
-  has the parts over all named classes, over the classes with "all", and over the classes with each
-  mode. The lists, the numbers of eligible inputs and the test of the range of a part are those of
-  an all-funds request.
-- **Value pool of the change.** For a request by class: the one value pool that can have the change
-  output of the transaction. The transaction can have a change output only when the request has an
-  exact class, the account can receive change in the value pool, and the value pool is open
-  (`ClassRequest.changePool?`). When the transaction can have none, the wallet refuses every
-  positive excess.
-- **Cause of a refused excess.** For a request by class: why the wallet refuses a positive excess
-  (`ChangeRefusal`). When the transaction can have a change output, the cause is that the excess is
-  less than the change threshold. That threshold is a natural number, and can exceed `MAX_MONEY`.
-  Otherwise the cause is that the value pool of the change is closed, when it is in the first or the
-  second stage of closure. In every other state the cause is that the account cannot receive change
-  there. That includes a value pool that is not active.
-- **First selection.** For a request by class: the fewest first notes of each exact class by age
-  that are worth its amount, and every eligible input of the classes with "all"
-  (`ClassRequest.firstSelection`). The wallet makes no choice of counts. It goes on to the second
-  selection when an exact class gives no notes, when it refuses the excess, when the inputs break a
-  limit, or when the output of the request would have less than its least value. The numbers of
-  eligible inputs can be above the caps, and the wallet computes the fee only within the limits. An
-  error of the fee rule ends the request.
-- **Second selection.** For a request by class: a selection of counts over the classes with
-  `maxSpendable` (`ClassRequest.secondSelection`). The fixed inputs are the fewest first notes of
-  each exact class by value that are worth its amount, and every eligible input of the classes with
-  `everything`. The wallet tests the limits for the fixed inputs alone before it computes a fee. The
-  wallet does not try a third selection, with the notes by age in some exact class and the further
-  inputs of the second selection. The two orders of a list can give the same notes.
-- **Selected inputs.** For a request by class: the notes of the exact classes, the use of their
-  excess, and the number of first inputs of each class with "all" (`SelectedInputs`). The value that
-  they leave to the output is the input totals less the excess and the mode fee
-  (`ClassRequest.valueOf`). It can be less than 0.
-- **Reason of a request by class.** The reason for which a request by class has no proposal
-  (`ClassReason`). There are seven, and the relation of what they state has eight constructors, two
-  of them for a broken limit. The seven are: an input of a class with `everything` does not qualify;
-  the eligible notes of an exact class are worth less than its amount; no input is eligible; the
-  eligible notes of every exact class are worth its amount, and the amount of one needs more notes
-  than its cap; the wallet refuses the excess; a layout breaks a limit; and the output has less than
-  its least value. Under the assumptions of a request by class (`ClassRequest.Assumptions`), the
-  function returns the first that applies. What each states has the conditions of the stages before
-  it (`ClassRequest.ClassStates`).
-- **Stage of a request by class.** The first or the second selection of the request, as the origin
-  of a proposal (`ClassStage`, `ClassRequest.GivenBy`). The first stage takes the notes of the exact
-  classes from the lists by age, and the second from the lists by value (`ClassRequest.exactLists`).
-- **First proposal of a request by class.** The proposal of the selected inputs of a stage, before
-  free inputs (`ClassRequest.outcome`). Its facts are those of `ClassRequest.IsAnswer`. In the place
-  of rule V1, the wallet applies the table for the excess, and needs no auxiliary fee. When the
-  wallet adds the excess to the fee, the ordinary call of the balance function returns the same
-  balance if the auxiliary fee is available and is at least the mode fee
-  (`ClassRequest.IsAnswer.balanceCall_eq`).
-- **Auxiliary fee of the final proposal.** For a request by class whose excess goes to the fee: the
-  auxiliary fee for the spend counts with the free inputs. A free input can leave the mode fee as it
-  is, and make the auxiliary fee unavailable. The ordinary call of the balance function then refuses
-  the final proposal and not the first one. The wallet needs no auxiliary fee for the table
-  (`ClassRequest.IsFinal.balanceCall_eq`).
-- **Final proposal of a request by class.** The first proposal with free inputs
-  (`ClassRequest.withFreeInputs`, `ClassRequest.outcomeFinal`). The free inputs are of classes with
-  "all", under either mode, and an exact class gets none. A value pool of such a class takes part
-  when it has a spend of the first proposal or the change output, and its cap is at least 1. A free
-  transparent input is at the address of a transparent input of the first proposal. The notes of the
-  exact classes, the change mode, the change and the fee paid are those of the first proposal, and
-  the output of the request has the value of the free inputs too (`ClassRequest.IsFinal`).
-- **Quote.** For a request by class: the amount that the transaction would pay, from the same
-  selections as the proposal (`ClassRequest.quote`, `QuoteOutcome`). For a proposal, it is the fee
-  paid, and free inputs do not change it. When the output of the request would have less than its
-  least value, it is the mode fee of the inputs of the second selection and the amount that the
-  table adds to the fee. Every other failure and every error stays the same. The quote is a natural
-  number, and can exceed `MAX_MONEY`. It is then no amount (`Zatoshis.ofNat?`). The public function
-  returns an error of the request in that case, and the model does not have that step.
