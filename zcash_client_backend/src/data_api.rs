@@ -844,7 +844,9 @@ impl<A: Copy> Account for (A, UnifiedFullViewingKey, BlockHeight) {
     }
 
     fn uivk(&self) -> UnifiedIncomingViewingKey {
-        self.1.to_unified_incoming_viewing_key()
+        self.1
+            .to_unified_incoming_viewing_key()
+            .expect("the test account's UFVK has a derivable UIVK")
     }
 }
 

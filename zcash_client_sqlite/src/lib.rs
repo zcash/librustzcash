@@ -2627,7 +2627,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                 ),
                 key_source: key_source.map(|s| s.to_owned()),
             },
-            wallet::ViewingKey::Full(Box::new(ufvk)),
+            wallet::ViewingKey::full(ufvk)?,
             birthday,
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
@@ -2677,7 +2677,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                 ),
                 key_source: key_source.map(|s| s.to_owned()),
             },
-            wallet::ViewingKey::Full(Box::new(ufvk)),
+            wallet::ViewingKey::full(ufvk)?,
             birthday,
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
@@ -2711,7 +2711,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                 purpose,
                 key_source: key_source.map(|s| s.to_owned()),
             },
-            wallet::ViewingKey::Full(Box::new(ufvk.to_owned())),
+            wallet::ViewingKey::full(ufvk.to_owned())?,
             birthday,
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
@@ -5997,7 +5997,7 @@ mod tests {
         let usk =
             UnifiedSpendingKey::from_seed(st.network(), &seed, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
-        let full_uivk = ufvk.to_unified_incoming_viewing_key();
+        let full_uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         // Create a UIVK with only the Sapling component (a subset of the full UIVK).
         let sapling_only_uivk = UnifiedIncomingViewingKey::new(
@@ -6116,6 +6116,61 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn a_wallet_refuses_to_import_a_ufvk_with_an_unsupported_zip273_item() {
+        use zcash_address::unified::{
+            Encoding as _, Fvk, Revision, Typecode, Ufvk, Uitem, Zip273Fvk, Zip273Scheme,
+            Zip273ScriptPattern,
+        };
+        use zcash_keys::keys::IncomingViewingKeyError;
+
+        /// A script pattern that no ZIP assigns.
+        const UNASSIGNED_PATTERN: Zip273ScriptPattern = Zip273ScriptPattern::from_u8(0xFF);
+
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .build();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
+            None,
+        );
+        let usk =
+            UnifiedSpendingKey::from_seed(st.network(), &[0; 32], zip32::AccountId::ZERO).unwrap();
+        let orchard_fvk = usk
+            .to_unified_full_viewing_key()
+            .orchard()
+            .unwrap()
+            .to_bytes();
+        let pq_item =
+            Zip273Fvk::from_parts(Zip273Scheme::BONSAI, UNASSIGNED_PATTERN, 1, &[7; 32]).unwrap();
+        let container = Ufvk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Fvk::Orchard(orchard_fvk)),
+                Uitem::Data(Fvk::Zip273(pq_item)),
+            ],
+        )
+        .unwrap();
+        let ufvk = UnifiedFullViewingKey::parse(&container).unwrap();
+
+        let result = st.wallet_mut().import_account_ufvk(
+            "",
+            &ufvk,
+            &birthday,
+            AccountPurpose::ViewOnly,
+            None,
+        );
+
+        assert!(matches!(
+            result,
+            Err(SqliteClientError::UnsupportedViewingKey(
+                IncomingViewingKeyError::UnsupportedItem(Typecode::ZIP273)
+            ))
+        ));
+        assert_eq!(st.wallet().get_account_ids().unwrap(), vec![]);
+    }
+
     /// A UIVK-only account (imported via `ViewingKey::Incoming`, so it has no
     /// UFVK) whose UIVK includes a transparent component must be able to generate
     /// new unified addresses that require a transparent receiver.
@@ -6135,7 +6190,7 @@ mod tests {
         let usk =
             UnifiedSpendingKey::from_seed(st.network(), &seed, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
-        let full_uivk = ufvk.to_unified_incoming_viewing_key();
+        let full_uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         assert!(
             full_uivk.p2pkh().is_some(),
             "the test requires the UIVK to have a transparent component"
@@ -6222,7 +6277,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    crate::wallet::ViewingKey::Full(Box::new(ufvk)),
+                    crate::wallet::ViewingKey::full(ufvk)?,
                     &birthday,
                     &GapLimits::default(),
                 )
@@ -6272,7 +6327,7 @@ mod tests {
         let usk =
             UnifiedSpendingKey::from_seed(st.network(), &seed, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
-        let full_uivk = ufvk.to_unified_incoming_viewing_key();
+        let full_uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         // Create a UIVK with only Sapling (a strict subset of the full UIVK).
         let sapling_only_uivk = UnifiedIncomingViewingKey::new(

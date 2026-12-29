@@ -11,7 +11,9 @@ use zcash_keys::keys::{
 use zcash_protocol::{consensus};
 
 use super::orchard_received_notes;
-use crate::{UA_ORCHARD, UA_TRANSPARENT, wallet::init::WalletMigrationError};
+use crate::{
+    UA_ORCHARD, UA_TRANSPARENT, error::SqliteClientError, wallet::init::WalletMigrationError,
+};
 
 /// This migration ensures that an Orchard receiver exists in the wallet's default Unified address.
 pub const MIGRATION_ID: Uuid = Uuid::from_u128(0x604349c7_5ce5_4768_bea6_12d106ccda93);
@@ -59,6 +61,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                         WalletMigrationError::CorruptedData("Unable to decode UFVK".to_string())
                     })?
                     .to_unified_incoming_viewing_key()
+                    .map_err(SqliteClientError::UnsupportedViewingKey)?
             } else {
                 let uivk_str: String = row.get("uivk")?;
                 UnifiedIncomingViewingKey::decode(&self.params, &uivk_str[..]).map_err(|_| {

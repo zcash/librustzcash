@@ -1662,6 +1662,7 @@ mod tests {
             .unwrap()
             .to_unified_full_viewing_key()
             .to_unified_incoming_viewing_key()
+            .unwrap()
     }
 
     /// A UIVK whose only item is the post-quantum list `receivers`. Under ZIP 273, a key that

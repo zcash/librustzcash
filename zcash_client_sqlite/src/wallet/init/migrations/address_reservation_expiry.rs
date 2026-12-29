@@ -190,7 +190,7 @@ mod tests {
                 named_params![
                     ":uuid": uuid::Uuid::new_v4().as_bytes(),
                     ":ufvk": ufvk.encode(&network).unwrap(),
-                    ":uivk": ufvk.to_unified_incoming_viewing_key().encode(&network).unwrap(),
+                    ":uivk": ufvk.to_unified_incoming_viewing_key().unwrap().encode(&network).unwrap(),
                     ":birthday_height": u32::from(H0),
                 ],
                 |row| row.get(0),

@@ -66,7 +66,7 @@ pub(crate) fn import_account<P: consensus::Parameters>(
             purpose: AccountPurpose::ViewOnly,
             key_source: key_source.map(|s| s.to_owned()),
         },
-        ViewingKey::Full(Box::new(ufvk)),
+        ViewingKey::full(ufvk)?,
         birthday,
         gap_limits,
     )?;
@@ -3368,6 +3368,7 @@ pub(crate) mod tests {
             .to_bytes();
         let sapling_ivk = sapling_test_ufvk(&st)
             .to_unified_incoming_viewing_key()
+            .unwrap()
             .sapling()
             .as_ref()
             .unwrap()

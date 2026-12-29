@@ -186,6 +186,30 @@ impl Display for BirthdayHeightError {
 #[cfg(feature = "std")]
 impl std::error::Error for BirthdayHeightError {}
 
+/// An error returned when this crate cannot derive the incoming viewing key of a unified full
+/// viewing key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IncomingViewingKeyError {
+    /// The full viewing key holds an item with this typecode, and this crate cannot derive the
+    /// incoming viewing key of the item.
+    UnsupportedItem(Typecode),
+}
+
+impl Display for IncomingViewingKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IncomingViewingKeyError::UnsupportedItem(t) => write!(
+                f,
+                "Deriving the incoming viewing key of an item of type {t:?} is not supported"
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for IncomingViewingKeyError {}
+
 /// A version identifier for the encoding of unified spending keys.
 ///
 /// Each era corresponds to a range of block heights. During an era, the unified spending key
@@ -772,6 +796,16 @@ impl fmt::Display for AddressGenerationError {
 
 #[cfg(feature = "std")]
 impl std::error::Error for AddressGenerationError {}
+
+impl From<IncomingViewingKeyError> for AddressGenerationError {
+    fn from(e: IncomingViewingKeyError) -> Self {
+        match e {
+            IncomingViewingKeyError::UnsupportedItem(t) => {
+                AddressGenerationError::ReceiverTypeNotSupported(t)
+            }
+        }
+    }
+}
 
 #[cfg(feature = "transparent-inputs")]
 impl From<bip32::Error> for AddressGenerationError {
@@ -1472,8 +1506,7 @@ impl UnifiedFullViewingKey {
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
                 // This crate cannot derive the receivers of this item, so it keeps the item as
-                // opaque data. An incoming viewing key derived from this key reports the
-                // typecode among the items that it lacks.
+                // opaque data, and refuses to derive an incoming viewing key.
                 Uitem::Data(unified::Fvk::Zip273(item)) => {
                     unknown.push((u32::from(Typecode::ZIP273), item.as_bytes().to_vec()));
                 }
@@ -1620,7 +1653,41 @@ impl UnifiedFullViewingKey {
     }
 
     /// Derives a Unified Incoming Viewing Key from this Unified Full Viewing Key.
-    pub fn to_unified_incoming_viewing_key(&self) -> UnifiedIncomingViewingKey {
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the incoming viewing key, without the items that this crate cannot interpret.
+    /// Returns [`IncomingViewingKeyError::UnsupportedItem`] if this key holds a post-quantum
+    /// P2SH item. This crate cannot compute the receivers of that item, and [ZIP 316] requires
+    /// the derivation to fail in that case.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316#pq-viewing-key-items
+    pub fn to_unified_incoming_viewing_key(
+        &self,
+    ) -> Result<UnifiedIncomingViewingKey, IncomingViewingKeyError> {
+        let zip273_typecode = u32::from(Typecode::ZIP273);
+        if self.unknown.iter().any(|(t, _)| *t == zip273_typecode) {
+            Err(IncomingViewingKeyError::UnsupportedItem(Typecode::ZIP273))
+        } else {
+            Ok(self.derive_supported_ivk_items())
+        }
+    }
+
+    /// Derives the incoming viewing key of each item that this crate can interpret.
+    ///
+    /// Preconditions: the caller does not expose the result outside this crate, because the
+    /// result has no receivers for a post-quantum P2SH item of this key.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the incoming viewing key, without the items that this crate cannot interpret.
+    ///
+    /// Side effects: None.
+    fn derive_supported_ivk_items(&self) -> UnifiedIncomingViewingKey {
         UnifiedIncomingViewingKey {
             #[cfg(feature = "transparent-inputs")]
             transparent: self.transparent.as_ref().map(|t| match t {
@@ -1765,7 +1832,7 @@ impl UnifiedFullViewingKey {
     /// `other` has a matching item derivable from `self`. The UFVK may have additional
     /// items representing capabilities not present in the UIVK.
     pub fn subsumes_uivk(&self, other: &UnifiedIncomingViewingKey) -> bool {
-        self.to_unified_incoming_viewing_key().subsumes(other)
+        self.derive_supported_ivk_items().subsumes(other)
     }
 
     /// Returns `true` if this UFVK subsumes `other`: every FVK item in `other` has a
@@ -1818,13 +1885,15 @@ impl UnifiedFullViewingKey {
 
     /// Attempts to derive the Unified Address for the given diversifier index and receiver types.
     ///
-    /// Returns `None` if the specified index does not produce a valid diversifier.
+    /// Returns an error if the specified index does not produce a valid diversifier, and
+    /// [`AddressGenerationError::ReceiverTypeNotSupported`] if
+    /// [`Self::to_unified_incoming_viewing_key`] does not support an item of this key.
     pub fn address(
         &self,
         j: DiversifierIndex,
         request: UnifiedAddressRequest,
     ) -> Result<UnifiedAddress, AddressGenerationError> {
-        self.to_unified_incoming_viewing_key().address(j, request)
+        self.to_unified_incoming_viewing_key()?.address(j, request)
     }
 
     /// Searches the diversifier space starting at diversifier index `j` for one which will produce
@@ -1838,7 +1907,7 @@ impl UnifiedFullViewingKey {
         j: DiversifierIndex,
         request: UnifiedAddressRequest,
     ) -> Result<(UnifiedAddress, DiversifierIndex), AddressGenerationError> {
-        self.to_unified_incoming_viewing_key()
+        self.to_unified_incoming_viewing_key()?
             .find_address(j, request)
     }
 
@@ -3315,7 +3384,7 @@ mod tests {
 
             // The UIVK form of the P2SH item derived from the UFVK must match the
             // vector's UIVK item.
-            let derived_uivk = ufvk.to_unified_incoming_viewing_key();
+            let derived_uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
             assert_eq!(
                 derived_uivk.p2sh().map(|p| p.to_bytes()).as_deref(),
                 tv.p2sh_ivk_bytes,
@@ -3513,7 +3582,8 @@ mod tests {
             let d_idx = DiversifierIndex::from(tv.diversifier_index);
             let uivk = usk
                 .to_unified_full_viewing_key()
-                .to_unified_incoming_viewing_key();
+                .to_unified_incoming_viewing_key()
+                .unwrap();
 
             // The test vectors contain some diversifier indices that do not generate
             // valid Sapling addresses, so skip those.
@@ -3676,13 +3746,13 @@ mod tests {
             .unwrap();
 
         // The UIVK for A recovers the diversifier index used to derive A's own UA.
-        let uivk_a = ufvk_a.to_unified_incoming_viewing_key();
+        let uivk_a = ufvk_a.to_unified_incoming_viewing_key().unwrap();
         let ua_a_dis = uivk_a.decrypt_diversifiers(&ua_a);
         assert_eq!(ua_a_dis.len(), 1);
         assert_eq!(ua_a_dis.first(), Some(di_a).as_ref());
 
         // The UIVK for B, which did not derive A's UA, returns None.
-        let uivk_b = ufvk_b.to_unified_incoming_viewing_key();
+        let uivk_b = ufvk_b.to_unified_incoming_viewing_key().unwrap();
         assert_eq!(uivk_b.decrypt_diversifiers(&ua_a).len(), 0);
 
         // A frankenstein UA combining A's Sapling receiver with B's Orchard receiver is
@@ -3746,7 +3816,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         let requirements = uivk
             .to_receiver_requirements()
@@ -3855,6 +3925,7 @@ mod tests {
 
         assert_eq!(
             ufvk.to_unified_incoming_viewing_key()
+                .unwrap()
                 .to_receiver_requirements()
                 .err(),
             Some(ReceiverRequirementError::NoShieldedReceiver)
@@ -3961,7 +4032,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         // The requirements derived from the key require its Sapling receiver.
         let requirements = uivk.to_receiver_requirements().unwrap();
@@ -4035,7 +4106,7 @@ mod tests {
         assert!(ufvk.p2sh().is_some());
         assert!(ufvk.p2pkh().is_none());
 
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         assert!(uivk.p2sh().is_some());
         assert!(uivk.p2pkh().is_none());
         assert!(uivk.has_transparent());
@@ -4136,6 +4207,7 @@ mod tests {
             assert_eq!(
                 parsed
                     .to_unified_incoming_viewing_key()
+                    .unwrap()
                     .unconverted_typecodes,
                 vec![P2SH_TYPECODE]
             );
@@ -4264,7 +4336,7 @@ mod tests {
         let usk =
             super::UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &seed, AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         // A UFVK subsumes the UIVK derived from it.
         assert!(ufvk.subsumes_uivk(&uivk));
@@ -4334,7 +4406,7 @@ mod tests {
         use crate::{
             encoding::{UnifiedDecodingError, UnifiedEncodingError},
             keys::{
-                AddressGenerationError, DecodingError,
+                AddressGenerationError, DecodingError, IncomingViewingKeyError,
                 ReceiverRequirement::{Allow, Omit, Require},
                 ReceiverRequirementError, ReceiverRequirements, UnifiedAddressRequest,
                 UnifiedFullViewingKey, UnifiedIncomingViewingKey,
@@ -4391,7 +4463,7 @@ mod tests {
         }
 
         #[test]
-        fn ufvk_with_a_pq_p2sh_item_keeps_the_item_and_its_uivk_reports_the_item_as_missing() {
+        fn ufvk_with_a_pq_p2sh_item_keeps_the_item_and_derives_no_uivk() {
             let typecode = u32::from(unified::DataTypecode::Zip273);
             let item = pq_fvk_item();
             let container = unified::Ufvk::try_from_items(
@@ -4406,12 +4478,20 @@ mod tests {
 
             let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &encoded)
                 .expect("the decoder keeps the item as opaque data");
-            let uivk = ufvk.to_unified_incoming_viewing_key();
+            let address = ufvk.address(DiversifierIndex::new(), UnifiedAddressRequest::ALLOW_ALL);
 
             assert!(ufvk.unknown.contains(&(typecode, item.as_bytes().to_vec())));
             assert_eq!(ufvk.encode(&MAIN_NETWORK), Ok(encoded));
-            assert_eq!(uivk.pq_p2sh(), None);
-            assert!(uivk.unconverted_typecodes.contains(&typecode));
+            assert!(matches!(
+                ufvk.to_unified_incoming_viewing_key(),
+                Err(IncomingViewingKeyError::UnsupportedItem(Typecode::ZIP273))
+            ));
+            assert!(matches!(
+                address,
+                Err(AddressGenerationError::ReceiverTypeNotSupported(
+                    Typecode::ZIP273
+                ))
+            ));
         }
 
         #[test]
@@ -4956,7 +5036,8 @@ mod tests {
                     orchard.clone().filter(|_| has_o),
                 )
                 .expect("the key has an item")
-                .to_unified_incoming_viewing_key();
+                .to_unified_incoming_viewing_key()
+                .unwrap();
                 shapes.push((uivk, has_t && !has_s && !has_o));
             }
 
@@ -4968,14 +5049,16 @@ mod tests {
 
             let orchard_only = UnifiedFullViewingKey::new(None, None, orchard)
                 .expect("the key has an item")
-                .to_unified_incoming_viewing_key();
+                .to_unified_incoming_viewing_key()
+                .unwrap();
             let mut orchard_and_list = items_of(&orchard_only);
             orchard_and_list.push(Ivk::Zip273(list));
             shapes.push((uivk_from_items(orchard_and_list), false));
 
             let transparent_only = UnifiedFullViewingKey::new(transparent, None, None)
                 .expect("the key has an item")
-                .to_unified_incoming_viewing_key();
+                .to_unified_incoming_viewing_key()
+                .unwrap();
             let mut transparent_and_unknown = items_of(&transparent_only);
             transparent_and_unknown.push(Ivk::Unknown {
                 typecode: EXPERIMENTAL_TYPECODE,
@@ -5062,7 +5145,7 @@ mod tests {
                 let external = ufvk.p2pkh().expect("the key has a transparent item").clone();
                 let uivk = UnifiedFullViewingKey::new(Some(external.clone()), None, None)
                     .expect("the key has an item")
-                    .to_unified_incoming_viewing_key();
+                    .to_unified_incoming_viewing_key().unwrap();
                 prop_assert!(uivk.is_transparent_only());
 
                 let ua = uivk
@@ -5111,7 +5194,7 @@ mod tests {
         let ufvk_decoded = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &ufvk_encoded).unwrap();
         assert_eq!(ufvk_decoded.birthday_height(), Some(birthday_height));
 
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         assert_eq!(uivk.birthday_height(), Some(birthday_height));
         let uivk_encoded = uivk.encode(&MAIN_NETWORK).unwrap();
         assert_eq!(
@@ -5166,7 +5249,7 @@ mod tests {
             birthday_height: later_height,
             expiry_height,
         });
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         assert_eq!(
             uivk.clone()
                 .with_birthday_height(Some(later_height))

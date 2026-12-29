@@ -3494,7 +3494,8 @@ impl InputSource for MockWalletDb {
     fn get_change_receivers(&self, account: Self::AccountId) -> Result<ChangeReceivers, ()> {
         self.ufvks_by_account
             .get(&account)
-            .map(|ufvk| ChangeReceivers::from_uivk(&ufvk.to_unified_incoming_viewing_key()))
+            .and_then(|ufvk| ufvk.to_unified_incoming_viewing_key().ok())
+            .map(|uivk| ChangeReceivers::from_uivk(&uivk))
             .ok_or(())
     }
 

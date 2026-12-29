@@ -875,7 +875,8 @@ pub(crate) mod tests {
             )
             .unwrap()
             .to_unified_full_viewing_key()
-            .to_unified_incoming_viewing_key(),
+            .to_unified_incoming_viewing_key()
+            .unwrap(),
         )
     }
 

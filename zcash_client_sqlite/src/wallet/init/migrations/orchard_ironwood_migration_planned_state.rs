@@ -165,7 +165,7 @@ mod tests {
         let uivk = UnifiedSpendingKey::from_seed(&network, &seed, zip32::AccountId::ZERO)
             .unwrap()
             .to_unified_full_viewing_key()
-            .to_unified_incoming_viewing_key()
+            .to_unified_incoming_viewing_key().unwrap()
             .encode(&network)
             .unwrap();
         db.conn

@@ -22,7 +22,7 @@ use zcash_client_backend::data_api::ll::wallet::PutBlocksError;
 use zcash_client_backend::wallet::OutputRef;
 use zcash_keys::address::UnifiedAddress;
 use zcash_keys::encoding::UnifiedEncodingError;
-use zcash_keys::keys::AddressGenerationError;
+use zcash_keys::keys::{AddressGenerationError, IncomingViewingKeyError};
 #[cfg(feature = "zip-48")]
 use zcash_keys::keys::{DerivationError, transparent::zip48::MultipathDescriptorError};
 use zcash_protocol::{PoolType, ShieldedPool, TxId, consensus::BlockHeight, value::BalanceError};
@@ -127,6 +127,10 @@ pub enum SqliteClientError {
 
     /// A unified address or viewing key could not be encoded for storage.
     UnifiedEncoding(UnifiedEncodingError),
+
+    /// `zcash_keys` cannot derive an incoming viewing key from the full viewing key of an
+    /// account, so the wallet cannot detect every payment to the account.
+    UnsupportedViewingKey(IncomingViewingKeyError),
 
     /// The account for which information was requested does not belong to the wallet.
     AccountUnknown,
@@ -557,6 +561,7 @@ impl error::Error for SqliteClientError {
             SqliteClientError::BalanceError(e) => Some(e),
             SqliteClientError::AddressGeneration(e) => Some(e),
             SqliteClientError::UnifiedEncoding(e) => Some(e),
+            SqliteClientError::UnsupportedViewingKey(e) => Some(e),
             #[cfg(feature = "orchard")]
             SqliteClientError::HistoricalFrontierInvalid(e) => Some(e),
             #[cfg(feature = "transparent-inputs")]
@@ -631,6 +636,7 @@ impl fmt::Display for SqliteClientError {
             ),
             SqliteClientError::AddressGeneration(e) => write!(f, "{e}"),
             SqliteClientError::UnifiedEncoding(e) => write!(f, "{e}"),
+            SqliteClientError::UnsupportedViewingKey(e) => write!(f, "{e}"),
             SqliteClientError::AccountUnknown => write!(
                 f,
                 "The account with the given ID does not belong to this wallet."

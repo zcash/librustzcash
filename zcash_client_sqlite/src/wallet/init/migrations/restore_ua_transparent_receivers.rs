@@ -255,7 +255,7 @@ mod tests {
                      0, :ufvk, :uivk, 1, 1)",
                     named_params![
                         ":ufvk": ufvk.encode(&NETWORK).unwrap(),
-                        ":uivk": ufvk.to_unified_incoming_viewing_key().encode(&NETWORK).unwrap(),
+                        ":uivk": ufvk.to_unified_incoming_viewing_key().unwrap().encode(&NETWORK).unwrap(),
                     ],
                 )
                 .unwrap();

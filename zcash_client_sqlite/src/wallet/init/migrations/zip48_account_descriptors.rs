@@ -240,7 +240,7 @@ mod tests {
         let ufvk =
             UnifiedFullViewingKey::from_p2sh(testnet_2_of_3_fvk().to_p2sh_full_viewing_key())
                 .unwrap();
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         db_data
             .conn
             .execute(
@@ -357,7 +357,7 @@ mod tests {
         )
         .unwrap();
 
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         let (_, revision, raw_uivk) = Uivk::decode(&uivk.encode(&network).unwrap()).unwrap();
         let raw_uivk = Uivk::try_from_items(
             revision,
@@ -390,7 +390,7 @@ mod tests {
     fn migrate_caches_the_canonical_p2sh_item() {
         let network = Network::TestNetwork;
         let ufvk = p2sh_only_ufvk();
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         let (non_canonical_ufvk, non_canonical_uivk) = non_canonical_encodings(&ufvk);
         assert_ne!(non_canonical_uivk, uivk.encode(&network).unwrap());
 
@@ -426,7 +426,7 @@ mod tests {
     fn migrate_caches_a_shared_p2sh_item_for_the_first_account() {
         let network = Network::TestNetwork;
         let ufvk = p2sh_only_ufvk();
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         let (_, revision, raw_uivk) = Uivk::decode(&uivk.encode(&network).unwrap()).unwrap();
 
         // A second UIVK carrying the same P2SH item, made distinct by an additional item.
@@ -472,7 +472,7 @@ mod tests {
             AccountRow {
                 uuid: first,
                 ufvk: Some(ufvk.encode(&network).unwrap()),
-                uivk: ufvk.to_unified_incoming_viewing_key().encode(&network).unwrap(),
+                uivk: ufvk.to_unified_incoming_viewing_key().unwrap().encode(&network).unwrap(),
             },
             AccountRow {
                 uuid: second,
@@ -483,7 +483,7 @@ mod tests {
         assert_matches!(result, Ok(()));
         assert_eq!(
             cached_p2sh_item(&data_file, first),
-            Some(ufvk.to_unified_incoming_viewing_key().p2sh().unwrap().to_bytes())
+            Some(ufvk.to_unified_incoming_viewing_key().unwrap().p2sh().unwrap().to_bytes())
         );
         assert_eq!(cached_p2sh_item(&data_file, second), None);
 
@@ -544,7 +544,7 @@ mod tests {
         let network = Network::TestNetwork;
         let ufvk = p2sh_only_ufvk();
         let n_keys = ufvk.p2sh().unwrap().key_info().len();
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         let (_, revision, raw_uivk) = Uivk::decode(&uivk.encode(&network).unwrap()).unwrap();
         let raw_uivk = Uivk::try_from_items(
@@ -621,7 +621,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         ivk_keys.sort_unstable();
-        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         let (_, revision, raw_uivk) = Uivk::decode(&uivk.encode(&network).unwrap()).unwrap();
         let raw_uivk = Uivk::try_from_items(
             revision,
