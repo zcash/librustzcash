@@ -339,14 +339,11 @@ fn proposal_input_refs<FeeRuleT, NoteRef>(
                         )
                     })
                 })
-                .chain(step.transparent_inputs().iter().map(|utxo| {
-                    let outpoint = utxo.outpoint();
-                    OutputRef::new(
-                        TxId::from_bytes(*outpoint.hash()),
-                        PoolType::LEGACY_TRANSPARENT,
-                        outpoint.n(),
-                    )
-                }))
+                .chain(
+                    step.transparent_inputs()
+                        .iter()
+                        .map(|utxo| utxo.output_ref()),
+                )
         })
         .collect()
 }
