@@ -100,6 +100,16 @@ pub fn minimum_fee<P: consensus::Parameters>(params: &P, target_height: BlockHei
 /// [ZIP 317]: https://zips.z.cash/zip-0317
 pub const GRACE_ACTIONS: usize = 2;
 
+/// The multiple of the fee of [`FeeRule::standard`] that is the fee of [`FeeRule::priority`].
+///
+/// The value is the weight ratio cap of [ZIP 317] Revision 2 ([ZIP 2009]). In the recommended
+/// algorithm for block template construction, a transaction that pays this multiple of the
+/// conventional fee has the greatest weight, and a higher fee has the same weight.
+///
+/// [ZIP 317]: https://zips.z.cash/zip-0317
+/// [ZIP 2009]: https://zips.z.cash/zip-2009
+pub const PRIORITY_FEE_MULTIPLIER: u64 = 10;
+
 /// The standard size of a P2PKH input in a transaction of version 6 or earlier, in bytes,
 /// according to [ZIP 317].
 ///
@@ -181,6 +191,9 @@ enum Schedule {
     ///
     /// [ZIP 317]: https://zips.z.cash/zip-0317
     Standard,
+    /// [`PRIORITY_FEE_MULTIPLIER`] times the marginal fee of [`Schedule::Standard`], and the
+    /// legacy input bytes per action of that schedule.
+    Priority,
     /// Values that do not depend on the height, from [`FeeRule::non_standard`].
     #[cfg(feature = "non-standard-fees")]
     Fixed {
@@ -198,6 +211,21 @@ impl FeeRule {
     pub fn standard() -> Self {
         Self {
             schedule: Schedule::Standard,
+            grace_actions: GRACE_ACTIONS,
+            p2pkh_standard_output_size: P2PKH_STANDARD_OUTPUT_SIZE,
+        }
+    }
+
+    /// The priority rule: the fee of a transaction is [`PRIORITY_FEE_MULTIPLIER`] times the fee
+    /// of [`FeeRule::standard`] for the same transaction at the same height.
+    ///
+    /// A transaction that pays this fee is distinguishable from the transactions that pay the
+    /// [ZIP 317] conventional fee.
+    ///
+    /// [ZIP 317]: https://zips.z.cash/zip-0317
+    pub fn priority() -> Self {
+        Self {
+            schedule: Schedule::Priority,
             grace_actions: GRACE_ACTIONS,
             p2pkh_standard_output_size: P2PKH_STANDARD_OUTPUT_SIZE,
         }
@@ -249,6 +277,10 @@ impl FeeRule {
     ) -> Zatoshis {
         match self.schedule {
             Schedule::Standard => marginal_fee(params, target_height),
+            // Cannot overflow: the product is at most `MARGINAL_FEE * PRIORITY_FEE_MULTIPLIER`,
+            // which is far below `MAX_MONEY`.
+            Schedule::Priority => (marginal_fee(params, target_height) * PRIORITY_FEE_MULTIPLIER)
+                .expect("MARGINAL_FEE * PRIORITY_FEE_MULTIPLIER is below MAX_MONEY"),
             #[cfg(feature = "non-standard-fees")]
             Schedule::Fixed { marginal_fee, .. } => marginal_fee,
         }
@@ -267,9 +299,9 @@ impl FeeRule {
     /// - `params`: the consensus parameters of the network.
     /// - `target_height`: the height at which the transaction is expected to be mined.
     ///
-    /// Outputs: for the standard rule, [`P2PKH_STANDARD_INPUT_SIZE`] before the NU8 activation
-    /// height and [`REVISION_3_INPUT_BYTES_PER_ACTION`] from it; for a rule from
-    /// `FeeRule::non_standard` (with the `non-standard-fees` feature), its
+    /// Outputs: for the standard rule and the priority rule, [`P2PKH_STANDARD_INPUT_SIZE`]
+    /// before the NU8 activation height and [`REVISION_3_INPUT_BYTES_PER_ACTION`] from it; for
+    /// a rule from `FeeRule::non_standard` (with the `non-standard-fees` feature), its
     /// `p2pkh_standard_input_size` at every height.
     ///
     /// Side effects: None.
@@ -279,10 +311,12 @@ impl FeeRule {
         target_height: BlockHeight,
     ) -> usize {
         match self.schedule {
-            Schedule::Standard if revision_3_applies(params, target_height) => {
+            Schedule::Standard | Schedule::Priority
+                if revision_3_applies(params, target_height) =>
+            {
                 REVISION_3_INPUT_BYTES_PER_ACTION
             }
-            Schedule::Standard => P2PKH_STANDARD_INPUT_SIZE,
+            Schedule::Standard | Schedule::Priority => P2PKH_STANDARD_INPUT_SIZE,
             #[cfg(feature = "non-standard-fees")]
             Schedule::Fixed {
                 legacy_input_bytes_per_action,
@@ -422,15 +456,18 @@ mod tests {
 
     use proptest::prelude::*;
     use zcash_protocol::{
-        consensus::{BlockHeight, MAIN_NETWORK, NetworkUpgrade, Parameters, TEST_NETWORK},
+        consensus::{
+            BlockHeight, MAIN_NETWORK, NetworkUpgrade, Parameters, TEST_NETWORK,
+            testing::arb_block_height,
+        },
         local_consensus::LocalNetwork,
         value::{BalanceError, Zatoshis},
     };
 
     use super::{
         FeeRule, GRACE_ACTIONS, MAINNET_FEE_REDUCTION_HEIGHT, MARGINAL_FEE, MINIMUM_FEE,
-        REVISION_2_MARGINAL_FEE, TESTNET_FEE_REDUCTION_HEIGHT, marginal_fee, minimum_fee,
-        revision_2_height,
+        PRIORITY_FEE_MULTIPLIER, REVISION_2_MARGINAL_FEE, TESTNET_FEE_REDUCTION_HEIGHT,
+        marginal_fee, minimum_fee, revision_2_height,
     };
     use crate::transaction::fees::{FeeRule as _, transparent::InputSize};
 
@@ -565,6 +602,71 @@ mod tests {
                 expected((legacy_bytes + pq_bytes).div_ceil(150))
             );
         }
+    }
+
+    /// The bound on each transparent byte count of [`priority_fee_is_a_multiple_of_the_standard_fee`];
+    /// greater than the size of a block.
+    const MAX_ARB_TRANSPARENT_BYTES: usize = 10_000_000;
+
+    /// The bound on each shielded count of [`priority_fee_is_a_multiple_of_the_standard_fee`];
+    /// greater than the count that fits in a block.
+    const MAX_ARB_SHIELDED_COUNT: usize = 100_000;
+
+    proptest! {
+        /// The fee of the priority rule is [`PRIORITY_FEE_MULTIPLIER`] times the fee of the
+        /// standard rule, for the same transaction at the same height.
+        #[test]
+        fn priority_fee_is_a_multiple_of_the_standard_fee(
+            height in arb_block_height(),
+            legacy_input_bytes in 0..MAX_ARB_TRANSPARENT_BYTES,
+            pq_input_bytes in 0..MAX_ARB_TRANSPARENT_BYTES,
+            output_bytes in 0..MAX_ARB_TRANSPARENT_BYTES,
+            sapling_input_count in 0..MAX_ARB_SHIELDED_COUNT,
+            sapling_output_count in 0..MAX_ARB_SHIELDED_COUNT,
+            orchard_action_count in 0..MAX_ARB_SHIELDED_COUNT,
+            ironwood_action_count in 0..MAX_ARB_SHIELDED_COUNT,
+        ) {
+            let fee = |rule: FeeRule| {
+                rule.fee_required(
+                    &TEST_NETWORK,
+                    height,
+                    [
+                        InputSize::Legacy(legacy_input_bytes),
+                        InputSize::Pq(pq_input_bytes),
+                    ],
+                    [output_bytes],
+                    sapling_input_count,
+                    sapling_output_count,
+                    orchard_action_count,
+                    ironwood_action_count,
+                )
+                .unwrap()
+            };
+            let exp_fee = (fee(FeeRule::standard()) * PRIORITY_FEE_MULTIPLIER).unwrap();
+
+            let priority_fee = fee(FeeRule::priority());
+
+            prop_assert_eq!(priority_fee, exp_fee);
+        }
+    }
+
+    /// From Revision 2, the priority fee of a transaction of [`GRACE_ACTIONS`] logical actions is
+    /// the upper end of the range of fees that [ZIP 2009] gives as influencing inclusion.
+    ///
+    /// [ZIP 2009]: https://zips.z.cash/zip-2009
+    #[test]
+    fn minimum_priority_fee_is_the_fee_at_the_weight_ratio_cap() {
+        /// The upper end of the "2,000 - 20,000" range of ZIP 2009, in zatoshis.
+        const EXP_FEE: Zatoshis = Zatoshis::const_from_u64(20_000);
+
+        let fee = fee_at(
+            &FeeRule::priority(),
+            &MAIN_NETWORK,
+            MAINNET_FEE_REDUCTION_HEIGHT,
+            GRACE_ACTIONS,
+        );
+
+        assert_eq!(fee, EXP_FEE);
     }
 
     #[test]
