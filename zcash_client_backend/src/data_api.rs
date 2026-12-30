@@ -5781,6 +5781,7 @@ mod tests {
         address::{Address, UnifiedAddress},
         keys::UnifiedAddressRequest,
     };
+    use zcash_protocol::zip315::Epoch;
 
     use super::*;
 
@@ -6237,7 +6238,7 @@ mod tests {
         );
 
         let (ua, _) = ufvk
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .expect("default address must be derivable");
 
         let result = wallet.find_account_for_address(
@@ -6258,7 +6259,7 @@ mod tests {
         // A UA derived from a different seed — no account in the wallet owns any of its
         // shielded receivers.
         let (ua_from_other_seed, _) = test_ufvk(99)
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .expect("default address must be derivable");
 
         let result = wallet.find_account_for_address(
@@ -6280,7 +6281,7 @@ mod tests {
         );
 
         let (ua, _) = ufvk
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .expect("default address must be derivable");
         let sapling_pa = *ua.sapling().expect("sapling receiver");
 
@@ -6326,10 +6327,10 @@ mod tests {
         );
 
         let (ua1, _) = ufvk1
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .expect("default address must be derivable");
         let (ua2, _) = ufvk2
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .expect("default address must be derivable");
 
         // A frankenstein UA whose Sapling receiver is from account 1 and whose Orchard

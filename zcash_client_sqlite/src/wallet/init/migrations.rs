@@ -896,7 +896,10 @@ pub(crate) mod tests {
     use tempfile::NamedTempFile;
     use uuid::Uuid;
     use zcash_keys::keys::{UnifiedAddressRequest, UnifiedIncomingViewingKey, UnifiedSpendingKey};
-    use zcash_protocol::consensus::{BlockHeight, Network, NetworkUpgrade, Parameters};
+    use zcash_protocol::{
+        consensus::{BlockHeight, Network, NetworkUpgrade, Parameters},
+        zip315::Epoch,
+    };
 
     #[cfg(feature = "transparent-inputs")]
     use zcash_keys::{
@@ -1285,7 +1288,7 @@ pub(crate) mod tests {
         // of the migrations still pending at V_0_22_0_RC6, rebuilds the `addresses` table
         // and copies every existing row through tightened CHECK constraints.
         let (address, d_idx) = uivk
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .unwrap();
 
         // Mirrors the transparent bookkeeping in `wallet::upsert_address`, which upholds the

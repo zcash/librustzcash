@@ -719,6 +719,7 @@ pub(crate) mod tests {
         local_consensus::LocalNetwork,
         memo::MemoBytes,
         value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
+        zip315::Epoch,
     };
     use zcash_script::script;
     use zip32::{AccountId, DiversifierIndex};
@@ -1260,7 +1261,7 @@ pub(crate) mod tests {
         let (ua, index) = ufvk
             .find_address(
                 DiversifierIndex::from(100u32),
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap();
         let late = *ua
@@ -1318,7 +1319,11 @@ pub(crate) mod tests {
             let account = st.test_account().unwrap().id();
             for _ in 0..2 {
                 st.wallet_mut()
-                    .get_address_for_index(account, index, UnifiedAddressRequest::AllAvailableKeys)
+                    .get_address_for_index(
+                        account,
+                        index,
+                        UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+                    )
                     .unwrap()
                     .unwrap();
             }
@@ -1339,7 +1344,7 @@ pub(crate) mod tests {
                     wdb.get_address_for_index(
                         account,
                         index,
-                        UnifiedAddressRequest::AllAvailableKeys,
+                        UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
                     )?;
                     assert_eq!(received_outputs(wdb.conn.0).len(), 2);
                     Err(SqliteClientError::ChainHeightUnknown)
@@ -1360,7 +1365,11 @@ pub(crate) mod tests {
             assert_eq!(stored, 0);
 
             st.wallet_mut()
-                .get_address_for_index(account, index, UnifiedAddressRequest::AllAvailableKeys)
+                .get_address_for_index(
+                    account,
+                    index,
+                    UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+                )
                 .unwrap()
                 .unwrap();
         });

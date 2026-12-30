@@ -24,6 +24,16 @@ use crate::encoding::{UnifiedDecodingError, UnifiedEncodingError};
 #[cfg(feature = "sapling")]
 use sapling::PaymentAddress;
 
+#[cfg(any(
+    feature = "orchard",
+    feature = "sapling",
+    feature = "transparent-inputs"
+))]
+use crate::keys::{
+    ReceiverRequirement::{Allow, Omit, Require},
+    UnifiedAddressRequest,
+};
+
 /// An error that prevents pruning a [`UnifiedAddress`] to a set of item types.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -501,6 +511,85 @@ impl UnifiedAddress {
             .to_container(Revision::R2)
             .map_err(PruneError::NotRepresentable)?;
         Ok(Some(pruned))
+    }
+
+    /// Returns a copy of this address that holds only the receivers that the given request
+    /// includes.
+    ///
+    /// Use this to share an address that the wallet gave out in an earlier [`Epoch`] without the
+    /// receivers that new addresses omit by default. The wallet still receives payments to the
+    /// original address.
+    ///
+    /// - **Preconditions:** None.
+    /// - **Inputs:** `request` is the request to apply to the receivers of this address.
+    ///   [`UnifiedAddressRequest::AllAvailableKeys`] keeps every receiver, with one exception. It
+    ///   removes the Sapling receiver if [`Epoch::omits_sapling_receiver`] returns `true` for the
+    ///   epoch of the request and this address has an Orchard receiver.
+    ///   [`UnifiedAddressRequest::Custom`] removes each receiver that the request omits, and each
+    ///   receiver of an unknown type. A requirement for a P2PKH receiver applies equally to a P2SH
+    ///   receiver.
+    /// - **Outputs:** The address, with the metadata of this address. Returns `None` if this
+    ///   address lacks a receiver that the request requires, or if no receiver remains.
+    /// - **Side effects:** None.
+    ///
+    /// [`Epoch`]: zcash_protocol::zip315::Epoch
+    /// [`Epoch::omits_sapling_receiver`]: zcash_protocol::zip315::Epoch::omits_sapling_receiver
+    #[cfg(any(
+        feature = "orchard",
+        feature = "sapling",
+        feature = "transparent-inputs"
+    ))]
+    pub fn prune_to_request(&self, request: UnifiedAddressRequest) -> Option<Self> {
+        let (orchard, sapling, p2pkh, pq_p2sh, unknown) = match request {
+            UnifiedAddressRequest::AllAvailableKeys(epoch) => {
+                let sapling = if epoch.omits_sapling_receiver() && self.has_orchard() {
+                    Omit
+                } else {
+                    Allow
+                };
+                (Allow, sapling, Allow, Allow, self.unknown.clone())
+            }
+            UnifiedAddressRequest::Custom(requirements) => (
+                requirements.orchard(),
+                requirements.sapling(),
+                requirements.p2pkh(),
+                requirements.pq_p2sh(),
+                vec![],
+            ),
+        };
+
+        let has_legacy = self
+            .transparent
+            .is_some_and(|receiver| receiver.is_legacy());
+        let is_satisfied = [
+            (orchard, self.has_orchard()),
+            (sapling, self.has_sapling()),
+            (p2pkh, has_legacy),
+            (pq_p2sh, self.has_pq_p2sh()),
+        ]
+        .into_iter()
+        .all(|(requirement, is_present)| is_present || requirement != Require);
+
+        let pruned = Self {
+            #[cfg(feature = "orchard")]
+            orchard: self.orchard.filter(|_| orchard != Omit),
+            #[cfg(feature = "sapling")]
+            sapling: self.sapling.filter(|_| sapling != Omit),
+            transparent: self.transparent.filter(|receiver| match receiver {
+                TransparentReceiver::Legacy(_) => p2pkh != Omit,
+                TransparentReceiver::PqP2sh(_) => pq_p2sh != Omit,
+            }),
+            unknown,
+            expiry_height: self.expiry_height,
+            expiry_time: self.expiry_time,
+            unknown_metadata: self.unknown_metadata.clone(),
+        };
+        let has_receiver = pruned.has_orchard()
+            || pruned.has_sapling()
+            || pruned.has_transparent()
+            || !pruned.unknown.is_empty();
+
+        (is_satisfied && has_receiver).then_some(pruned)
     }
 
     /// Parses a [`UnifiedAddress`] from its [ZIP 316] string encoding at any revision.

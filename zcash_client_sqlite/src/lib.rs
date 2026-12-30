@@ -4758,7 +4758,9 @@ mod tests {
         },
     };
     use zcash_primitives::block::BlockHash;
-    use zcash_protocol::{consensus, local_consensus::LocalNetwork, value::Zatoshis};
+    use zcash_protocol::{
+        consensus, local_consensus::LocalNetwork, value::Zatoshis, zip315::Epoch,
+    };
     use zip32::DiversifierIndex;
     #[cfg(feature = "orchard")]
     use {zcash_client_backend::data_api::error::Error, zcash_protocol::PoolType};
@@ -5304,14 +5306,17 @@ mod tests {
             .wallet()
             .get_last_generated_address_matching(
                 account.id(),
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap();
         assert!(current_addr.is_some());
 
         let addr2 = st
             .wallet_mut()
-            .get_next_available_address(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+            .get_next_available_address(
+                account.id(),
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+            )
             .unwrap()
             .map(|(a, _)| a);
         assert!(addr2.is_some());
@@ -5321,7 +5326,7 @@ mod tests {
             .wallet()
             .get_last_generated_address_matching(
                 account.id(),
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap();
         assert_eq!(addr2, addr2_cur);
@@ -5863,7 +5868,7 @@ mod tests {
             .wallet()
             .get_last_generated_address_matching(
                 account.id(),
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .expect("the default address was stored");
@@ -5943,7 +5948,10 @@ mod tests {
         st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
         let next = st
             .wallet_mut()
-            .get_next_available_address(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+            .get_next_available_address(
+                account.id(),
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+            )
             .unwrap()
             .expect("a further address can be allocated")
             .0;
@@ -6283,7 +6291,7 @@ mod tests {
             .unwrap();
 
         let (default_address, _) = account
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .unwrap();
         let taddr = *default_address
             .transparent()
@@ -6489,7 +6497,7 @@ mod tests {
         // The receiver for the default UA should be in the set.
         assert!(
             receivers.contains_key(
-                ufvk.default_address(UnifiedAddressRequest::AllAvailableKeys)
+                ufvk.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
                     .expect("A valid default address exists for the UFVK")
                     .0
                     .transparent()
@@ -6750,7 +6758,7 @@ mod tests {
             UnifiedSpendingKey::from_seed(&state.network(), &[99u8; 32], zip32::AccountId::ZERO)
                 .expect("valid seed")
                 .to_unified_full_viewing_key()
-                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
                 .expect("default address must be derivable")
                 .0
                 .sapling()
@@ -6861,7 +6869,7 @@ mod tests {
 
         let o_external = usk_external
             .to_unified_full_viewing_key()
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .expect("default address must be derivable")
             .0
             .orchard()
@@ -7053,7 +7061,10 @@ mod tests {
     ) -> (UnifiedAddress, DiversifierIndex) {
         state
             .wallet_mut()
-            .get_next_available_address(account_id, UnifiedAddressRequest::AllAvailableKeys)
+            .get_next_available_address(
+                account_id,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+            )
             .unwrap()
             .expect("address generation for account 1 must succeed")
     }

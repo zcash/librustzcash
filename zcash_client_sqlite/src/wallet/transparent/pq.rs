@@ -1435,7 +1435,7 @@ mod tests {
         consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters as _},
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
-        zip315::default_tx_expiry_delta,
+        zip315::{Epoch, default_tx_expiry_delta},
     };
     use zip32::DiversifierIndex;
 
@@ -2169,7 +2169,7 @@ mod tests {
             .get_address_for_index(
                 account,
                 DiversifierIndex::from(1u32),
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap();
@@ -2206,7 +2206,7 @@ mod tests {
             .get_address_for_index(
                 account,
                 DiversifierIndex::from(1u32),
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap();
@@ -2526,7 +2526,10 @@ mod tests {
             .unwrap();
         let (address, index) = st
             .wallet_mut()
-            .get_next_available_address(account, UnifiedAddressRequest::AllAvailableKeys)
+            .get_next_available_address(
+                account,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(index, DiversifierIndex::from(1u32));
@@ -2768,7 +2771,7 @@ mod tests {
         let mut st = setup();
         let uivk = pq_only_uivk(&st, &[receiver(0), receiver(1)]);
         let (default_address, _) = uivk
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .unwrap();
         let account = import_uivk_account(&mut st, uivk);
 
@@ -2780,7 +2783,7 @@ mod tests {
             .get_address_for_index(
                 account,
                 DiversifierIndex::from(1u32),
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap();
@@ -2812,7 +2815,7 @@ mod tests {
             .get_address_for_index(
                 account,
                 DiversifierIndex::from(1u32),
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap();
@@ -2827,7 +2830,7 @@ mod tests {
         let mut st = setup();
         let uivk = pq_only_uivk(&st, &[receiver(0), receiver(1)]);
         let (default_address, _) = uivk
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .unwrap();
         let account = import_uivk_account(&mut st, uivk);
 
@@ -2835,7 +2838,7 @@ mod tests {
         // holds that address; the post-quantum row of the same receiver is not exposed.
         assert_eq!(exposure_height(&st, account, KeyScope::PqExternal, 0), None);
         for request in [
-            UnifiedAddressRequest::AllAvailableKeys,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             UnifiedAddressRequest::PQ_P2SH_ONLY,
         ] {
             assert_eq!(
@@ -5606,7 +5609,7 @@ mod tests {
                 .wallet()
                 .get_last_generated_address_matching(
                     account,
-                    UnifiedAddressRequest::AllAvailableKeys,
+                    UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
                 )
                 .unwrap()
                 .unwrap()

@@ -143,6 +143,7 @@ use zcash_protocol::{
     consensus::{self, BlockHeight, BranchId, NetworkUpgrade, Parameters, TxIndex},
     memo::{Memo, MemoBytes},
     value::{ZatBalance, Zatoshis},
+    zip315::Epoch,
 };
 use zip32::{DiversifierIndex, fingerprint::SeedFingerprint};
 
@@ -444,15 +445,17 @@ pub(crate) fn seed_matches_derived_account<P: consensus::Parameters>(
 
     // `UnifiedIncomingViewingKey`s are not comparable with `Eq`, but Unified Address
     // components are, so we derive corresponding addresses for each key and use
-    // those to check whether any components match.
+    // those to check whether any components match. The addresses are not given out, so we use
+    // the epoch in which an address has a receiver for each component.
     let uivk_match = {
         let usk = UnifiedSpendingKey::from_seed(params, &seed.expose_secret()[..], account_index)
             .map_err(|_| SqliteClientError::KeyDerivationError(account_index))?;
 
         let (seed_addr, _) = usk
             .to_unified_full_viewing_key()
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)?;
-        let (uivk_addr, _) = uivk.default_address(UnifiedAddressRequest::AllAvailableKeys)?;
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))?;
+        let (uivk_addr, _) =
+            uivk.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))?;
 
         #[cfg(not(feature = "orchard"))]
         let orchard_match = false;
@@ -753,7 +756,8 @@ pub(crate) fn add_account<P: consensus::Parameters>(
     // Always derive the default Unified Address for the account. If the account's viewing
     // key has fewer components than the wallet supports (most likely due to this being an
     // imported viewing key), derive an address containing the common subset of receivers.
-    let (address, d_idx) = account.default_address(UnifiedAddressRequest::AllAvailableKeys)?;
+    let (address, d_idx) =
+        account.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))?;
     upsert_address(
         conn,
         params,
@@ -1348,7 +1352,7 @@ pub(crate) fn pq_requirements(
 ) -> Option<ReceiverRequirements> {
     let requirements = match request {
         UnifiedAddressRequest::Custom(requirements) => Some(requirements),
-        UnifiedAddressRequest::AllAvailableKeys => {
+        UnifiedAddressRequest::AllAvailableKeys(_) => {
             account.uivk().receiver_requirements(request).ok()
         }
     };
@@ -7016,7 +7020,7 @@ mod tests {
         },
         local_consensus::LocalNetwork,
         value::{ZatBalance, Zatoshis},
-        zip315::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA},
+        zip315::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, Epoch, NU7_DEFAULT_TX_EXPIRY_DELTA},
         zip318::{Zip318Classification, Zip318TxKind},
     };
     use zip321::{Payment, TransactionRequest};
@@ -7424,7 +7428,7 @@ mod tests {
         assert_matches!(
             st.wallet().get_last_generated_address_matching(
                 account.id(),
-                UnifiedAddressRequest::AllAvailableKeys
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)
             ),
             Ok(Some(_))
         );
@@ -7433,7 +7437,7 @@ mod tests {
         assert_matches!(
             st.wallet().get_last_generated_address_matching(
                 AccountUuid(Uuid::nil()),
-                UnifiedAddressRequest::AllAvailableKeys
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)
             ),
             Err(SqliteClientError::AccountUnknown)
         );

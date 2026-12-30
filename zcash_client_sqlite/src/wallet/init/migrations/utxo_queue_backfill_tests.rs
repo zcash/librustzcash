@@ -15,7 +15,9 @@ use zcash_keys::{
     keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
 };
 use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion};
-use zcash_protocol::{TxId, consensus::BranchId, local_consensus::LocalNetwork, value::Zatoshis};
+use zcash_protocol::{
+    TxId, consensus::BranchId, local_consensus::LocalNetwork, value::Zatoshis, zip315::Epoch,
+};
 
 use crate::{
     AccountUuid, GapLimits, TxRef,
@@ -48,7 +50,10 @@ fn utxo_only_wallet() -> (
     let mined_at = birthday.height() + 100;
     let address = *st
         .wallet()
-        .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            account_id,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap()
         .transparent()

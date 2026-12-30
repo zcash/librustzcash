@@ -25,6 +25,7 @@ use zcash_protocol::{
     local_consensus::LocalNetwork,
     value::Zatoshis,
     zip218::SAPLING_BLOCK_IO_LIMIT,
+    zip315::Epoch,
 };
 
 use crate::{
@@ -141,7 +142,10 @@ fn funded_wallet_on<Dsf: DataStoreFactory, C: TestCache>(
     let account = st.test_account().unwrap().id();
     let legacy = *st
         .wallet()
-        .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            account,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap()
         .transparent()
@@ -396,7 +400,10 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let target_height = TargetHeight::from(height + 1);
     let legacy = st
         .wallet()
-        .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            account,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap();
     let legacy = *legacy

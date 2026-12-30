@@ -3849,6 +3849,7 @@ pub(crate) mod tests {
                 address::TransparentReceiver,
                 keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
             },
+            zcash_protocol::zip315::Epoch,
         };
 
         /// Asserts that the queue covers `[start, end_exclusive)` with no absent height, and
@@ -4007,7 +4008,7 @@ pub(crate) mod tests {
                 .wallet()
                 .get_last_generated_address_matching(
                     account_id,
-                    UnifiedAddressRequest::AllAvailableKeys,
+                    UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
                 )
                 .unwrap()
                 .unwrap()
@@ -4101,7 +4102,7 @@ pub(crate) mod tests {
                 .wallet()
                 .get_last_generated_address_matching(
                     account_id,
-                    UnifiedAddressRequest::AllAvailableKeys,
+                    UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
                 )
                 .unwrap()
                 .unwrap()

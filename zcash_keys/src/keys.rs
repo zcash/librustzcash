@@ -12,7 +12,7 @@ use {
 };
 
 use zcash_address::unified::{self, Container, Encoding, MetadataItem, Revision, Typecode, Uitem};
-use zcash_protocol::{PoolType, consensus};
+use zcash_protocol::{PoolType, consensus, zip315::Epoch};
 use zip32::{AccountId, DiversifierIndex};
 
 use crate::{
@@ -891,7 +891,15 @@ impl ReceiverRequirement {
 /// Specification for how a unified address should be generated from a unified viewing key.
 #[derive(Clone, Copy, Debug)]
 pub enum UnifiedAddressRequest {
-    AllAvailableKeys,
+    /// A request for the receivers that a new address has by default in the given [`Epoch`],
+    /// among those that the viewing key can derive.
+    ///
+    /// See [`UnifiedIncomingViewingKey::to_receiver_requirements`] for the receivers that the
+    /// request requires. Use the [`zip315::Parameters`] trait to get the epoch at a block height.
+    ///
+    /// [`zip315::Parameters`]: zcash_protocol::zip315::Parameters
+    AllAvailableKeys(Epoch),
+    /// A request for the receivers that the given requirements permit, in every epoch.
     Custom(ReceiverRequirements),
 }
 
@@ -2862,8 +2870,8 @@ impl UnifiedIncomingViewingKey {
         request: UnifiedAddressRequest,
     ) -> Result<ReceiverRequirements, AddressGenerationError> {
         match request {
-            UnifiedAddressRequest::AllAvailableKeys => self
-                .to_receiver_requirements()
+            UnifiedAddressRequest::AllAvailableKeys(epoch) => self
+                .to_receiver_requirements(epoch)
                 .map_err(|_| AddressGenerationError::NoSatisfiableReceiver),
             UnifiedAddressRequest::Custom(req) => {
                 if req.orchard() == Require && !self.has_orchard() {
@@ -2903,9 +2911,15 @@ impl UnifiedIncomingViewingKey {
         !self.unknown.is_empty() || !self.unconverted_typecodes.is_empty()
     }
 
-    /// Constructs the [`ReceiverRequirements`] that requires a receiver for each supported
-    /// data item of this UIVK, except as follows for a key with a list of post-quantum P2SH
-    /// receivers.
+    /// Constructs the [`ReceiverRequirements`] that a new address has by default in the given
+    /// [`Epoch`]. The result requires a receiver for each supported data item of this UIVK, with
+    /// two exceptions: the Sapling item in some epochs, and a key with a list of post-quantum
+    /// P2SH receivers.
+    ///
+    /// If [`Epoch::omits_sapling_receiver`] returns `true` for the epoch, and this key can derive
+    /// an Orchard receiver, the result omits the Sapling receiver. If this key can derive no
+    /// Orchard receiver, the result requires the Sapling receiver in every epoch, because the
+    /// address would otherwise have no shielded receiver.
     ///
     /// For a key with such a list, the result requires a post-quantum P2SH receiver, and an
     /// Orchard receiver if the key has an Orchard item. The result omits the Sapling and
@@ -2929,9 +2943,15 @@ impl UnifiedIncomingViewingKey {
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_receiver_requirements(
         &self,
+        epoch: Epoch,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
         let orchard = if self.has_orchard() { Require } else { Omit };
-        let sapling = if self.has_sapling() { Require } else { Omit };
+        let epoch_omits_sapling = epoch.omits_sapling_receiver() && self.has_orchard();
+        let sapling = if self.has_sapling() && !epoch_omits_sapling {
+            Require
+        } else {
+            Omit
+        };
         let p2pkh = if self.has_transparent() {
             Require
         } else {
@@ -3088,6 +3108,7 @@ mod tests {
         },
         alloc::{string::ToString, vec::Vec},
         zcash_address::unified::Revision,
+        zcash_protocol::zip315::Epoch,
     };
 
     use zcash_protocol::consensus::MAIN_NETWORK;
@@ -3511,7 +3532,7 @@ mod tests {
             let ua = decoded
                 .address(
                     DiversifierIndex::from(tv.diversifier_index),
-                    UnifiedAddressRequest::AllAvailableKeys,
+                    UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
                 )
                 .unwrap_or_else(|e| {
                     panic!("UA derivation failed for account {}: {e:?}", tv.account)
@@ -3751,7 +3772,7 @@ mod tests {
             .to_unified_full_viewing_key();
 
         let (ua_a, mut di_a) = ufvk_a
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .unwrap();
 
         // The UIVK for A recovers the diversifier index used to derive A's own UA.
@@ -3767,7 +3788,7 @@ mod tests {
         // A frankenstein UA combining A's Sapling receiver with B's Orchard receiver is
         // attributed to A (matched via Sapling, tried first).
         let (ua_b, di_b) = ufvk_b
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .unwrap();
         let franken = UnifiedAddress::from_receivers(
             Some(*ua_b.orchard().unwrap()),
@@ -3789,7 +3810,7 @@ mod tests {
         di_a.increment()
             .expect("diversifier space is not exhausted");
         let (next_ua_a, _) = ufvk_a
-            .find_address(di_a, UnifiedAddressRequest::AllAvailableKeys)
+            .find_address(di_a, UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .unwrap();
         let mixed_ua = UnifiedAddress::from_receivers(
             Some(*ua_a.orchard().unwrap()),
@@ -3828,17 +3849,17 @@ mod tests {
         let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         let requirements = uivk
-            .to_receiver_requirements()
+            .to_receiver_requirements(Epoch::Zip252)
             .expect("a transparent item is a receiver requirement");
         assert_eq!(requirements.orchard(), Omit);
         assert_eq!(requirements.sapling(), Omit);
         assert_eq!(requirements.p2pkh(), Require);
 
         let (ufvk_addr, _) = ufvk
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .expect("a transparent-only key has a default address");
         let (uivk_addr, _) = uivk
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .expect("a transparent-only key has a default address");
         assert_eq!(ufvk_addr, uivk_addr);
 
@@ -3907,11 +3928,11 @@ mod tests {
         );
 
         assert_eq!(
-            uivk.to_receiver_requirements().err(),
+            uivk.to_receiver_requirements(Epoch::Zip252).err(),
             Some(ReceiverRequirementError::NoShieldedReceiver)
         );
         assert!(matches!(
-            uivk.default_address(UnifiedAddressRequest::AllAvailableKeys),
+            uivk.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)),
             Err(AddressGenerationError::NoSatisfiableReceiver)
         ));
 
@@ -3935,12 +3956,12 @@ mod tests {
         assert_eq!(
             ufvk.to_unified_incoming_viewing_key()
                 .unwrap()
-                .to_receiver_requirements()
+                .to_receiver_requirements(Epoch::Zip252)
                 .err(),
             Some(ReceiverRequirementError::NoShieldedReceiver)
         );
         assert!(matches!(
-            ufvk.default_address(UnifiedAddressRequest::AllAvailableKeys),
+            ufvk.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)),
             Err(AddressGenerationError::NoSatisfiableReceiver)
         ));
 
@@ -3958,7 +3979,7 @@ mod tests {
         );
 
         let requirements = with_metadata
-            .to_receiver_requirements()
+            .to_receiver_requirements(Epoch::Zip252)
             .expect("metadata items do not prevent address generation");
         assert_eq!(requirements.orchard(), Omit);
         assert_eq!(requirements.sapling(), Omit);
@@ -4002,7 +4023,7 @@ mod tests {
 
             assert!(
                 matches!(
-                    ufvk.default_address(UnifiedAddressRequest::AllAvailableKeys),
+                    ufvk.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)),
                     Err(AddressGenerationError::NoSatisfiableReceiver)
                 ),
                 "account {} produced an address that discards its Orchard receiver",
@@ -4044,7 +4065,7 @@ mod tests {
         let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         // The requirements derived from the key require its Sapling receiver.
-        let requirements = uivk.to_receiver_requirements().unwrap();
+        let requirements = uivk.to_receiver_requirements(Epoch::Zip252).unwrap();
         assert_eq!(requirements.sapling(), Require);
 
         // A shielded-less request cannot be constructed through the ordinary request path.
@@ -4085,7 +4106,7 @@ mod tests {
         // The address generated for all of the key's available items retains the Sapling
         // receiver.
         let (addr, _) = ufvk
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
             .unwrap();
         assert!(addr.has_sapling());
         assert!(addr.has_transparent());
@@ -4409,7 +4430,10 @@ mod tests {
             self, Container, Encoding, Ivk, MetadataItem, ParseError, Revision, Typecode, Uitem,
             Zip273Receiver, Zip273Receivers, Zip273Scheme,
         };
-        use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType};
+        use zcash_protocol::{
+            consensus::{MAIN_NETWORK, NetworkType},
+            zip315::Epoch,
+        };
         use zip32::{AccountId, DiversifierIndex, Scope};
 
         use crate::{
@@ -4653,7 +4677,7 @@ mod tests {
             for (exp_orchard, mut items) in keys {
                 items.push(Ivk::Zip273(receivers(&[1])));
                 let (ua, j) = uivk_from_items(items)
-                    .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                    .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
                     .expect("index 0 is within the list");
                 assert_eq!(j, DiversifierIndex::new());
                 assert!(!ua.has_sapling());
@@ -4703,7 +4727,7 @@ mod tests {
             assert_eq!(imported.encode(&MAIN_NETWORK), Ok(encoded));
 
             // A consumer ignores the unknown item when deriving an address.
-            let request = UnifiedAddressRequest::AllAvailableKeys;
+            let request = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252);
             let (default_address, default_index) = imported
                 .default_address(request)
                 .expect("the unknown item does not prevent address derivation");
@@ -4765,11 +4789,11 @@ mod tests {
 
             for key in [imported, derived] {
                 assert_eq!(
-                    key.to_receiver_requirements().err(),
+                    key.to_receiver_requirements(Epoch::Zip252).err(),
                     Some(ReceiverRequirementError::NoShieldedReceiver)
                 );
                 assert!(matches!(
-                    key.default_address(UnifiedAddressRequest::AllAvailableKeys),
+                    key.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)),
                     Err(AddressGenerationError::NoSatisfiableReceiver)
                 ));
             }
@@ -4867,14 +4891,14 @@ mod tests {
         #[test]
         fn requirements_of_orchard_and_pq_p2sh_key_require_both_receivers() {
             let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1]))]);
-            let requirements = uivk.to_receiver_requirements().unwrap();
+            let requirements = uivk.to_receiver_requirements(Epoch::Zip252).unwrap();
             assert_eq!(requirements.orchard(), Require);
             assert_eq!(requirements.sapling(), Omit);
             assert_eq!(requirements.p2pkh(), Omit);
             assert_eq!(requirements.pq_p2sh(), Require);
 
             let (ua, j) = uivk
-                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
                 .unwrap();
             assert_eq!(j, DiversifierIndex::new());
             assert!(ua.has_orchard());
@@ -4885,7 +4909,7 @@ mod tests {
         fn all_available_keys_of_pq_p2sh_only_key_give_pq_p2sh_only_address() {
             let uivk = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2]))]);
             let (ua, j) = uivk
-                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
                 .expect("index 0 is within the list");
             assert_eq!(j, DiversifierIndex::new());
             assert!(!ua.has_orchard());
@@ -5016,6 +5040,169 @@ mod tests {
         }
     }
 
+    /// Tests of the receivers that an address has by default in each epoch, and of
+    /// [`UnifiedAddress::prune_to_request`].
+    #[cfg(all(
+        feature = "orchard",
+        feature = "sapling",
+        feature = "transparent-inputs"
+    ))]
+    mod epochs {
+        use proptest::prelude::*;
+        use zcash_address::unified::testing::arb_zip273_receiver;
+        use zcash_protocol::{
+            consensus::{Network, testing::arb_block_height},
+            zip315::{Epoch, testing::arb_epoch},
+        };
+        use zip32::DiversifierIndex;
+
+        use crate::{
+            address::UnifiedAddress,
+            keys::{
+                ReceiverRequirement::{self, Allow, Omit, Require},
+                UnifiedAddressRequest, UnifiedFullViewingKey,
+                testing::arb_unified_spending_key,
+            },
+        };
+
+        fn arb_requirement() -> impl Strategy<Value = ReceiverRequirement> {
+            prop_oneof![Just(Allow), Just(Omit), Just(Require)]
+        }
+
+        fn arb_custom_request() -> impl Strategy<Value = UnifiedAddressRequest> {
+            (arb_requirement(), arb_requirement(), arb_requirement()).prop_filter_map(
+                "a request allows a shielded receiver",
+                |(orchard, sapling, p2pkh)| {
+                    UnifiedAddressRequest::custom(orchard, sapling, p2pkh).ok()
+                },
+            )
+        }
+
+        proptest! {
+            #[test]
+            fn a_new_address_omits_the_sapling_receiver_only_in_the_zip_219_epoch(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                epoch in arb_epoch(),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+
+                let (address, _) = ufvk
+                    .default_address(UnifiedAddressRequest::AllAvailableKeys(epoch))
+                    .unwrap();
+
+                prop_assert!(address.has_orchard());
+                prop_assert_eq!(address.has_sapling(), epoch == Epoch::Zip252);
+                prop_assert!(address.has_transparent());
+            }
+
+            #[test]
+            fn a_key_without_an_orchard_item_keeps_its_sapling_receiver_in_every_epoch(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                epoch in arb_epoch(),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let without_orchard = UnifiedFullViewingKey::new(
+                    ufvk.p2pkh().cloned(),
+                    ufvk.sapling().cloned(),
+                    None,
+                )
+                .unwrap();
+                let request = UnifiedAddressRequest::AllAvailableKeys(epoch);
+
+                let (address, _) = without_orchard.default_address(request).unwrap();
+                let pruned = address.prune_to_request(request);
+
+                prop_assert!(address.has_sapling());
+                prop_assert!(address.has_transparent());
+                prop_assert_eq!(pruned, Some(address));
+            }
+
+            /// Pruning an address that was generated in an earlier epoch gives the address that
+            /// the key derives at the same diversifier index in the later epoch.
+            #[test]
+            fn an_address_pruned_to_an_epoch_equals_the_address_derived_in_that_epoch(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                start in any::<u64>(),
+                epoch in arb_epoch(),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let earlier = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252);
+                let request = UnifiedAddressRequest::AllAvailableKeys(epoch);
+                let (address, index) = ufvk
+                    .find_address(DiversifierIndex::from(start % (1 << 31)), earlier)
+                    .unwrap();
+                let exp_address = ufvk.address(index, request).unwrap();
+
+                let pruned = address.prune_to_request(request);
+
+                prop_assert_eq!(pruned, Some(exp_address));
+            }
+
+            #[test]
+            fn an_address_pruned_to_a_custom_request_equals_the_address_derived_for_that_request(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                request in arb_custom_request(),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let all_receivers = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252);
+                let (address, index) = ufvk.default_address(all_receivers).unwrap();
+                let exp_address = ufvk.address(index, request).unwrap();
+
+                let pruned = address.prune_to_request(request);
+
+                prop_assert_eq!(pruned, Some(exp_address));
+            }
+
+            #[test]
+            fn an_address_that_lacks_a_required_receiver_has_no_pruned_form(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let (address, _) = ufvk.default_address(UnifiedAddressRequest::ORCHARD).unwrap();
+
+                for request in [
+                    UnifiedAddressRequest::unsafe_custom(Allow, Require, Allow),
+                    UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
+                    UnifiedAddressRequest::unsafe_custom(Omit, Allow, Allow),
+                    UnifiedAddressRequest::PQ_P2SH_ONLY,
+                ] {
+                    prop_assert_eq!(address.prune_to_request(request), None);
+                }
+            }
+
+            #[test]
+            fn pruning_keeps_the_expiry_metadata_and_the_post_quantum_receiver(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                pq_p2sh in arb_zip273_receiver(),
+                expiry_height in proptest::option::of(arb_block_height()),
+                expiry_time in proptest::option::of(any::<u64>()),
+                epoch in arb_epoch(),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let (source, _) = ufvk.default_address(UnifiedAddressRequest::ORCHARD).unwrap();
+                let with_both = UnifiedAddress::from_pq_p2sh_receiver(
+                    source.orchard().copied(),
+                    pq_p2sh,
+                    expiry_height,
+                    expiry_time,
+                );
+                let exp_pq_only = UnifiedAddress::from_pq_p2sh_receiver(
+                    None,
+                    pq_p2sh,
+                    expiry_height,
+                    expiry_time,
+                );
+
+                let for_epoch =
+                    with_both.prune_to_request(UnifiedAddressRequest::AllAvailableKeys(epoch));
+                let pq_only = with_both.prune_to_request(UnifiedAddressRequest::PQ_P2SH_ONLY);
+
+                prop_assert_eq!(for_epoch, Some(with_both));
+                prop_assert_eq!(pq_only, Some(exp_pq_only));
+            }
+        }
+    }
+
     /// Tests of [`UnifiedIncomingViewingKey::is_transparent_only`] and
     /// [`UnifiedIncomingViewingKey::derives_at_transparent_index`].
     #[cfg(all(
@@ -5030,7 +5217,10 @@ mod tests {
         use zcash_address::unified::{
             self, Container, Encoding, Ivk, Zip273Receiver, Zip273Receivers, Zip273Scheme,
         };
-        use zcash_protocol::consensus::{MAIN_NETWORK, Network};
+        use zcash_protocol::{
+            consensus::{MAIN_NETWORK, Network},
+            zip315::testing::arb_epoch,
+        };
         use zip32::DiversifierIndex;
 
         use super::pq_p2sh::uivk_from_items;
@@ -5149,11 +5339,12 @@ mod tests {
                 commitments in uniform32(any::<u8>()).prop_flat_map(|a| {
                     uniform32(any::<u8>()).prop_map(move |b| [a, b])
                 }),
+                epoch in arb_epoch(),
             ) {
                 for (uivk, exp_transparent_only) in key_shapes(&usk, &commitments) {
                     prop_assert_eq!(uivk.is_transparent_only(), exp_transparent_only);
                     let requirements_are_transparent_only = matches!(
-                        uivk.to_receiver_requirements(),
+                        uivk.to_receiver_requirements(epoch),
                         Ok(r) if r.orchard() == Omit && r.sapling() == Omit && r.p2pkh() == Require
                     );
                     prop_assert_eq!(requirements_are_transparent_only, exp_transparent_only);

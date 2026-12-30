@@ -849,6 +849,7 @@ mod tests {
         zcash_client_backend::data_api::{AccountBirthday, AccountSource, WalletRead, WalletWrite},
         zcash_keys::address::TransparentReceiver,
         zcash_primitives::block::BlockHash,
+        zcash_protocol::zip315::Epoch,
         zip32::DiversifierIndex,
     };
 
@@ -1751,7 +1752,7 @@ mod tests {
                     &db_data.params,
                     account_id,
                     if tv.diversifier_index == 0 {
-                        UnifiedAddressRequest::AllAvailableKeys
+                        UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)
                     } else {
                         ua_request
                     },

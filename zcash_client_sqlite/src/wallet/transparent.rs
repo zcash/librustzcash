@@ -4823,7 +4823,7 @@ mod tests {
         local_consensus::LocalNetwork,
         testing::arb_txid,
         value::{Zatoshis, testing::arb_zatoshis},
-        zip315::NU7_DEFAULT_TX_EXPIRY_DELTA,
+        zip315::{Epoch, NU7_DEFAULT_TX_EXPIRY_DELTA},
     };
     #[cfg(feature = "zip-48")]
     use {
@@ -5058,7 +5058,7 @@ mod tests {
             .wallet()
             .get_last_generated_address_matching(
                 account_id,
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap()
@@ -5142,7 +5142,7 @@ mod tests {
             .wallet()
             .get_last_generated_address_matching(
                 account_id,
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap()
@@ -5212,7 +5212,7 @@ mod tests {
             .wallet()
             .get_last_generated_address_matching(
                 account_id,
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap()
@@ -5221,7 +5221,10 @@ mod tests {
             .unwrap();
         let observed_before = *st
             .wallet_mut()
-            .get_next_available_address(account_id, UnifiedAddressRequest::AllAvailableKeys)
+            .get_next_available_address(
+                account_id,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+            )
             .unwrap()
             .unwrap()
             .0
@@ -5332,7 +5335,7 @@ mod tests {
             .wallet()
             .get_last_generated_address_matching(
                 account_id,
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap()
@@ -5441,7 +5444,7 @@ mod tests {
             .wallet()
             .get_last_generated_address_matching(
                 account_id,
-                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
             )
             .unwrap()
             .unwrap()
@@ -7564,6 +7567,7 @@ mod tests {
         use zcash_protocol::{
             consensus::{self, BlockHeight},
             value::Zatoshis,
+            zip315::Epoch,
         };
 
         use crate::{
@@ -7647,7 +7651,7 @@ mod tests {
                     .wallet()
                     .get_last_generated_address_matching(
                         account_a_uuid,
-                        UnifiedAddressRequest::AllAvailableKeys,
+                        UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
                     )
                     .unwrap()
                     .unwrap()

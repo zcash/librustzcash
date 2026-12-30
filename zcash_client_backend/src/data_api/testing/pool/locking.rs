@@ -55,6 +55,7 @@ use {
         address::TransparentReceiver,
         keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
     },
+    zcash_protocol::zip315::Epoch,
 };
 
 pub fn spend_fails_on_locked_notes<T: ShieldedPoolTester>(
@@ -1117,7 +1118,10 @@ where
     let account_id = st.test_account().unwrap().id();
     let uaddr = st
         .wallet()
-        .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            account_id,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap();
     let taddr = uaddr

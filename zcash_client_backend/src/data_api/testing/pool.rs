@@ -32,7 +32,8 @@ use zcash_protocol::{
     memo::{Memo, MemoBytes},
     value::{COIN, MAX_MONEY, Zatoshis},
     zip315::{
-        BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA, default_tx_expiry_delta,
+        BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, Epoch, NU7_DEFAULT_TX_EXPIRY_DELTA,
+        default_tx_expiry_delta,
     },
 };
 use zip32::{DiversifierIndex, Scope};
@@ -3089,7 +3090,10 @@ pub fn insufficient_funds_counts_transparent_inputs<T: ShieldedPoolTester>(
     let account = st.test_account().cloned().unwrap();
     let uaddr = st
         .wallet()
-        .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            account.id(),
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap();
     let taddr = uaddr
@@ -5136,7 +5140,10 @@ where
 
     let uaddr = st
         .wallet()
-        .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            account.id(),
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap();
     let taddr = uaddr
@@ -5306,7 +5313,10 @@ where
     let dfvk = T::test_account_fvk(&st);
     let taddr = *st
         .wallet()
-        .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            account_id,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap()
         .transparent()
@@ -5851,7 +5861,10 @@ pub fn shield_transparent_to_pool_consolidates_source_addresses<T: ShieldedPoolT
     let account = st.test_account().cloned().unwrap();
     let mut next_taddrs = (0..2).map(|_| {
         *st.wallet_mut()
-            .get_next_available_address(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+            .get_next_available_address(
+                account.id(),
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+            )
             .unwrap()
             .unwrap()
             .0
@@ -6163,7 +6176,10 @@ pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, 
         .id();
     let foreign_taddr = *st
         .wallet()
-        .get_last_generated_address_matching(other_id, UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            other_id,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap()
         .transparent()
@@ -6258,7 +6274,10 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
         .id();
     let foreign_taddr = *st
         .wallet()
-        .get_last_generated_address_matching(other_id, UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            other_id,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap()
         .transparent()
@@ -6685,7 +6704,10 @@ where
 
     let taddr = *st
         .wallet()
-        .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(
+            account_id,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap()
         .transparent()
@@ -6767,7 +6789,7 @@ where
         .wallet()
         .get_last_generated_address_matching(
             transparent_id,
-            UnifiedAddressRequest::AllAvailableKeys,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
         )
         .unwrap()
         .unwrap()
@@ -7473,7 +7495,10 @@ where
     <DbT as WalletRead>::Error: std::fmt::Debug,
 {
     *wallet
-        .get_next_available_address(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .get_next_available_address(
+            account_id,
+            UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+        )
         .unwrap()
         .unwrap()
         .0
@@ -15539,7 +15564,7 @@ pub fn create_to_address_respects_recipient_expiry<T: ShieldedPoolTester>(
     let (default_addr, _) = account
         .usk()
         .to_unified_full_viewing_key()
-        .default_address(UnifiedAddressRequest::AllAvailableKeys)
+        .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
         .unwrap();
     let with_expiry = |expiry_height: Option<BlockHeight>, expiry_time: Option<u64>| {
         UnifiedAddress::from_receivers(
