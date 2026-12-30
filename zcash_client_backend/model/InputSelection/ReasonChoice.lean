@@ -172,16 +172,15 @@ theorem chooseReason_eq_surplusHasNoDestination_iff (sc : SearchContext) (lists 
 /-- The reason "closed value pool". The choice returns `.closedValuePool x` exactly when the layout
 of every entry that covers the payouts is within the limits, the result of no entry is an error
 `.changeBelowThreshold s`, and the list is `pre ++ e :: post`, the result of no entry of `pre` is an
-error `.closedPoolDeposit y r`, and the result of `e` is the error `.closedPoolDeposit x r` for some
-amount `r`. -/
+error `.closedPoolDeposit y`, and the result of `e` is the error `.closedPoolDeposit x`. -/
 theorem chooseReason_eq_closedValuePool_iff (sc : SearchContext) (lists : SearchLists)
     (entries : List AllNotesEntry) (x : Pool) :
     sc.chooseReason lists entries = some (.closedValuePool x) ↔
       (∀ e ∈ entries, e.CoversPayouts → sc.limits.WithinLimits sc.layout (sc.entryLayout e)) ∧
         (∀ e ∈ entries, ∀ s, e.result ≠ .error (.changeBelowThreshold s)) ∧
         ∃ pre e post, entries = pre ++ e :: post ∧
-          (∀ e' ∈ pre, ∀ y r, e'.result ≠ .error (.closedPoolDeposit y r)) ∧
-          ∃ r, e.result = .error (.closedPoolDeposit x r) := by
+          (∀ e' ∈ pre, ∀ y, e'.result ≠ .error (.closedPoolDeposit y)) ∧
+          e.result = .error (.closedPoolDeposit x) := by
   rw [← sc.limitExceeded?_eq_none_iff, ← AllNotesEntry.surplusHasNoDestination?_eq_none_iff,
     ← AllNotesEntry.closedValuePool?_eq_some_iff,
     chooseReason_eq_some_iff]
@@ -211,7 +210,7 @@ theorem chooseReason_nil (sc : SearchContext) (lists : SearchLists) :
 `.insufficientFunds a r` exactly when `e.shortfall?` is not `none` for every entry `e` of the list,
 and the list is `pre ++ e :: post` with `e.shortfall? = some (a, r)`, the rank of `e` at most the
 rank of every entry of the list, and less than the rank of every entry of `pre`. Then no entry
-covers the payouts, and the result of no entry is an error `.closedPoolDeposit y r'`, so no earlier
+covers the payouts, and the result of no entry is an error `.closedPoolDeposit y`, so no earlier
 reason applies. -/
 theorem chooseReason_eq_insufficientFunds_iff (sc : SearchContext) (lists : SearchLists)
     {entries : List AllNotesEntry} (hne : entries ≠ []) (a : Zatoshis) (r : Option Zatoshis) :
@@ -301,7 +300,7 @@ theorem chooseReason_insufficientFunds_facts {entries : List AllNotesEntry} (hne
 
 /-- No reason applies. The choice returns `none` exactly when the list is not empty, the layout of
 every entry that covers the payouts is within the limits, the result of no entry is an error
-`.changeBelowThreshold s` or `.closedPoolDeposit y r`, and `e.shortfall?` is `none` for some entry
+`.changeBelowThreshold s` or `.closedPoolDeposit y`, and `e.shortfall?` is `none` for some entry
 `e`. -/
 theorem chooseReason_eq_none_iff (sc : SearchContext) (lists : SearchLists)
     (entries : List AllNotesEntry) :
@@ -309,7 +308,7 @@ theorem chooseReason_eq_none_iff (sc : SearchContext) (lists : SearchLists)
       entries ≠ [] ∧
         (∀ e ∈ entries, e.CoversPayouts → sc.limits.WithinLimits sc.layout (sc.entryLayout e)) ∧
         (∀ e ∈ entries, ∀ s, e.result ≠ .error (.changeBelowThreshold s)) ∧
-        (∀ e ∈ entries, ∀ y r, e.result ≠ .error (.closedPoolDeposit y r)) ∧
+        (∀ e ∈ entries, ∀ y, e.result ≠ .error (.closedPoolDeposit y)) ∧
         ∃ e ∈ entries, e.shortfall? = none := by
   rw [← sc.limitExceeded?_eq_none_iff, ← AllNotesEntry.surplusHasNoDestination?_eq_none_iff,
     ← AllNotesEntry.closedValuePool?_eq_none_iff, chooseReason, Option.or_eq_none_iff,

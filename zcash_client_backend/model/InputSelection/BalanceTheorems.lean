@@ -57,8 +57,7 @@ inductive Outcome (ctx : RuleContext) (m : ChangeMode) (inputs : BalanceInputs)
       (hv0 : ctx.payouts.total + fee.val ≤ sumClasses inputs.toCandidate.totals)
       (hfirst : ctx.firstRuleV2Failure? inputs.toCandidate m
         (ctx.surplusWith inputs.toCandidate fee.val) = some x) :
-      Outcome ctx m inputs aux? (some fee)
-        (.error (.closedPoolDeposit x (ctx.depositRequired? m x)))
+      Outcome ctx m inputs aux? (some fee) (.error (.closedPoolDeposit x))
   /-- Rule V3 holds, the sum of the input totals is at most `MAX_MONEY`, the sum is at
   least `ctx.payouts.total + fee.val`, rule V2 holds for the surplus `r`, and rule V1 does
   not admit `r`. The amount `s` has the value `r`. -/

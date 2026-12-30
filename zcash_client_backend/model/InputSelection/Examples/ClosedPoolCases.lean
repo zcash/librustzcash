@@ -12,12 +12,13 @@ Under the guarantees of a context of the rules, a closed value pool holds no pay
 
 * the payments in a closed value pool are worth 0, and every output there is a change output; a
   value pool that holds a payment is open;
-* rule V2 holds at every value pool to which the change does not go, and at every value pool when
-  the change goes to an open value pool;
+* when every source value pool of the candidate is usable and rule V3 holds, rule V2 holds at every
+  value pool to which the change does not go, and at every value pool when the change goes to an
+  open value pool;
 * for change in a value pool in the first stage of closure, rule V2 holds for one candidate and
   fails for another, by the input total of the other source value pool;
-* the error `closedPoolDeposit` of `balanceInMode` holds the value pool of the change and no
-  required amount;
+* when every source value pool of the candidate is usable, the error `closedPoolDeposit` of
+  `balanceInMode` holds the value pool of the change;
 * a request with a payment in an open value pool and change in a source value pool in the first
   stage of closure: one more zatoshi in the other source value pool changes a result to the report
   "closed value pool";
@@ -100,14 +101,11 @@ example :
 
 /-- The value pool of the error `closedPoolDeposit`. In `orchardChangeContext`, every value pool is
 usable. For every change mode `m`, the inputs `inputs` and the fees `fee?` and `aux?`, the error
-holds the value pool of the change of `m`, which is in the first stage of closure, and no required
-amount, by `balanceInMode_closedPoolDeposit_changePool`. -/
+holds the value pool of the change of `m`, which is in the first stage of closure, by
+`balanceInMode_closedPoolDeposit_changePool`. -/
 example (m : ChangeMode) (inputs : BalanceInputs) (fee? aux? : Option Zatoshis) (x : Pool)
-    (required : Option Zatoshis)
-    (h : balanceInMode orchardChangeContext m inputs fee? aux? =
-      .error (.closedPoolDeposit x required)) :
-    orchardChangeContext.closures x = .firstStage ∧ changePool m.destination = some x ∧
-      required = none :=
+    (h : balanceInMode orchardChangeContext m inputs fee? aux? = .error (.closedPoolDeposit x)) :
+    orchardChangeContext.closures x = .firstStage ∧ changePool m.destination = some x :=
   balanceInMode_closedPoolDeposit_changePool (by decide) (fun _ _ => rfl) h
 
 /-! ## A request with its change in a value pool in the first stage of closure -/
@@ -166,18 +164,18 @@ change in Ironwood, and the error `closedPoolDeposit` for Ironwood. For the cand
 the payouts with the ZIP 233 amount plus the mode fee are at most the sum of the input totals of the
 input classes other than the notes of Ironwood. -/
 example :
-    ∃ entries e r,
+    ∃ entries e,
       closedChangeSearch.allNotesCalls (oneSaplingOneIronwood 50_000 20_000) = .ok entries ∧
-      e ∈ entries ∧ e.result = .error (.closedPoolDeposit .ironwood r) ∧
+      e ∈ entries ∧ e.result = .error (.closedPoolDeposit .ironwood) ∧
       e.attempt.kind = .general ∧ changePool e.changeMode.destination = some .ironwood ∧
       closedChangeSearch.payouts.total +
           (closedChangeSearch.attemptContext e.attempt).modeFee e.changeMode e.candidate.counts ≤
         sumClassesExcept e.candidate.totals (.notes .ironwood) := by
-  obtain ⟨entries, _, e, _, r, hf⟩ := SearchContext.runRequestReport_closedValuePool_facts
+  obtain ⟨entries, _, e, _, hf⟩ := SearchContext.runRequestReport_closedValuePool_facts
     (x := .ironwood) (saplingIronwoodView_agreesWith 50_000 (by decide))
     (partialContext_validEstimate stylesFromNU6_3) (by decide)
   have hg := closedChangeSearch_guarantees
-  refine ⟨entries, e, r, hf.calls, ?_, hf.resultEq, hf.entry.kindEq hg, hf.entry.changePoolEq hg,
+  refine ⟨entries, e, hf.calls, ?_, hf.resultEq, hf.entry.kindEq hg, hf.entry.changePoolEq hg,
     hf.entry.outflowLe hg⟩
   rw [hf.entriesEq]
   exact List.mem_append_cons_self

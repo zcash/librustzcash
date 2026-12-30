@@ -192,15 +192,14 @@ Ironwood note of 20,000. The only attempt has the source value pools Sapling and
 change goes to Ironwood, in the first stage of closure. The Sapling input total 60,000 is not less
 than the payment of 40,000 plus the fee 10,000, so rule V2 fails at Ironwood: the change output is
 worth 30,000, and the note of Ironwood is worth 20,000. The search has no result and no record, and
-the all-notes call fails with the error `closedPoolDeposit` for Ironwood, without a required
-amount. -/
+the all-notes call fails with the error `closedPoolDeposit` for Ironwood. -/
 example :
     (closedChangeSearch.runRequest (oneSaplingOneIronwood 60_000 20_000)).map
         (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =
         .ok (true, false) ∧
       closedChangeSearch.allNotesCall (oneSaplingOneIronwood 60_000 20_000)
           generalSaplingIronwood ironwoodOne =
-        .fails (.closedPoolDeposit .ironwood none) ∧
+        .fails (.closedPoolDeposit .ironwood) ∧
       closedChangeSearch.runRequestReport (oneSaplingOneIronwood 60_000 20_000) =
         .ok (.failure (some (.closedValuePool .ironwood))) := by
   decide
@@ -338,7 +337,7 @@ so the reason is "the surplus has no destination" with the surplus 100, and with
 for every entry. That reason comes after "limit exceeded" (`manySpendsEntry`), and before "closed
 value pool" and "insufficient funds", also when the entry comes last. -/
 example :
-    let closedEntry := { passingEntry with result := .error (.closedPoolDeposit .ironwood none) }
+    let closedEntry := { passingEntry with result := .error (.closedPoolDeposit .ironwood) }
     requestSearch.chooseReason emptyLists [refusedEntry] =
         some (.surplusHasNoDestination (zat 100) true) ∧
       requestSearch.chooseReason emptyLists [refusedEntry, manySpendsEntry] =

@@ -156,14 +156,14 @@ theorem counts_transparent_of_mem_allNotesCalls (h : sc.allNotesCalls lists = .o
 
 /-- The four results of an entry. Let the lists agree with the view and pass the test of the range,
 and let the all-notes calls return the entries `entries`. Then the result of every entry of
-`entries` is a balance, or the error `.changeBelowThreshold s`, `.closedPoolDeposit x r` or
+`entries` is a balance, or the error `.changeBelowThreshold s`, `.closedPoolDeposit x` or
 `.valueTooLow r`. It is none of the errors `.changeModeNotPermitted`, `.feeUnavailable` and
 `.inputTotalOutOfRange`. -/
 theorem result_cases_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) :
     (∃ b, e.result = .ok b) ∨ (∃ s, e.result = .error (.changeBelowThreshold s)) ∨
-      (∃ x r, e.result = .error (.closedPoolDeposit x r)) ∨
+      (∃ x, e.result = .error (.closedPoolDeposit x)) ∨
       ∃ r, e.result = .error (.valueTooLow r) := by
   obtain ⟨ha, hm, hns⟩ := entry_pair_of_mem_allNotesCalls h he
   cases hr : e.result with
@@ -172,7 +172,7 @@ theorem result_cases_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params
     have hs := searchError?_eq_none_of_mem_allNotesCalls h he hr
     cases err with
     | changeBelowThreshold s => exact Or.inr (Or.inl ⟨s, rfl⟩)
-    | closedPoolDeposit x r => exact Or.inr (Or.inr (Or.inl ⟨x, r, rfl⟩))
+    | closedPoolDeposit x => exact Or.inr (Or.inr (Or.inl ⟨x, rfl⟩))
     | valueTooLow r => exact Or.inr (Or.inr (Or.inr ⟨r, rfl⟩))
     | feeUnavailable => nomatch hs
     | inputTotalOutOfRange => nomatch hs

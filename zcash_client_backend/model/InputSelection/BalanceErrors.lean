@@ -15,9 +15,8 @@ The theorems about the last three errors have the hypothesis `RuleContext.FeeAgr
 fee that the fee argument holds equals the mode fee of the context.
 
 Under the guarantees of the context, and when every source value pool of the candidate is usable,
-the value pool of the error `closedPoolDeposit` is the value pool of the change, and the error holds
-no required amount (`balanceInMode_closedPoolDeposit_changePool`).
--/
+the value pool of the error `closedPoolDeposit` is in the first stage of closure and is the value
+pool of the change (`balanceInMode_closedPoolDeposit_changePool`). -/
 
 namespace InputSelection
 
@@ -32,8 +31,7 @@ theorem balanceInMode_cases (ctx : RuleContext) (m : ChangeMode) (inputs : Balan
       balanceInMode ctx m inputs fee? aux? = .error .feeUnavailable ∨
       balanceInMode ctx m inputs fee? aux? = .error .inputTotalOutOfRange ∨
       (∃ required, balanceInMode ctx m inputs fee? aux? = .error (.valueTooLow required)) ∨
-      (∃ x required,
-        balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x required)) ∨
+      (∃ x, balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x)) ∨
       (∃ s, balanceInMode ctx m inputs fee? aux? = .error (.changeBelowThreshold s)) := by
   have ho := BalanceInMode.outcome ctx m inputs fee? aux?
   generalize balanceInMode ctx m inputs fee? aux? = out at ho ⊢
@@ -43,7 +41,7 @@ theorem balanceInMode_cases (ctx : RuleContext) (m : ChangeMode) (inputs : Balan
   | inputTotalOutOfRange => exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
   | valueTooLow => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨_, rfl⟩))))
   | closedPoolDeposit =>
-    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨_, _, rfl⟩)))))
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨_, rfl⟩)))))
   | changeBelowThreshold =>
     exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, rfl⟩)))))
   | ok => exact Or.inl ⟨_, rfl⟩
@@ -129,26 +127,24 @@ theorem balanceInMode_eq_valueTooLow_iff {ctx : RuleContext} {m : ChangeMode}
       exact balanceInMode_of_sumClasses_lt aux? hv3 hmax (by omega)
 
 /-- Let the fee argument agree with the mode fee. `balanceInMode` returns
-`.error (.closedPoolDeposit x required)` exactly when these conditions hold:
+`.error (.closedPoolDeposit x)` exactly when these conditions hold:
 
 * rule V3 holds, the fee argument holds a fee, and the sum of the input totals is at most
   `MAX_MONEY`;
 * rule V0 holds;
 * rule V2 at the surplus fails at `x`, and holds at every value pool before `x` in the
-  pool order;
-* `required` is `ctx.depositRequired? m x`. -/
+  pool order. -/
 theorem balanceInMode_eq_closedPoolDeposit_iff {ctx : RuleContext} {m : ChangeMode}
     {inputs : BalanceInputs} {fee? aux? : Option Zatoshis}
-    (hfee : ctx.FeeAgrees m inputs.counts fee?) (x : Pool) (required : Option Zatoshis) :
-    balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x required) ↔
+    (hfee : ctx.FeeAgrees m inputs.counts fee?) (x : Pool) :
+    balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x) ↔
       (RuleV3 ctx inputs.toCandidate m ∧ fee?.isSome ∧
         sumClasses inputs.toCandidate.totals ≤ MAX_MONEY ∧ RuleV0 ctx inputs.toCandidate m ∧
         ¬ RuleV2At ctx.closures inputs.toCandidate.counts inputs.toCandidate.totals
           ctx.payouts m.destination (ctx.surplus inputs.toCandidate m) x ∧
-        (∀ y, y.index < x.index →
+        ∀ y, y.index < x.index →
           RuleV2At ctx.closures inputs.toCandidate.counts inputs.toCandidate.totals
-            ctx.payouts m.destination (ctx.surplus inputs.toCandidate m) y) ∧
-        required = ctx.depositRequired? m x) := by
+            ctx.payouts m.destination (ctx.surplus inputs.toCandidate m) y) := by
   constructor
   · intro h
     have ho := BalanceInMode.outcome ctx m inputs fee? aux?
@@ -159,8 +155,8 @@ theorem balanceInMode_eq_closedPoolDeposit_iff {ctx : RuleContext} {m : ChangeMo
         ← RuleContext.surplus_eq_surplusWith hfee] at hfirst
       obtain ⟨hfail, hbefore⟩ := hfirst
       exact ⟨hv3, rfl, hmax, (RuleContext.ruleV0_iff_of_feeAgrees hfee).mpr hv0, hfail,
-        hbefore, rfl⟩
-  · intro ⟨hv3, hsome, hmax, hv0, hfail, hbefore, hreq⟩
+        hbefore⟩
+  · intro ⟨hv3, hsome, hmax, hv0, hfail, hbefore⟩
     cases fee? with
     | none => cases hsome
     | some fee =>
@@ -170,7 +166,6 @@ theorem balanceInMode_eq_closedPoolDeposit_iff {ctx : RuleContext} {m : ChangeMo
         rw [RuleContext.firstRuleV2Failure?_eq_some_iff,
           ← RuleContext.surplus_eq_surplusWith hfee]
         exact ⟨hfail, hbefore⟩
-      rw [hreq]
       exact balanceInMode_of_firstRuleV2Failure? aux? hv3 hmax hv0 hfirst
 
 /-- Let the fee argument agree with the mode fee, and let `aux?` be the auxiliary fee.
@@ -267,104 +262,17 @@ theorem balanceInMode_valueTooLow_none {ctx : RuleContext} {m : ChangeMode}
     omega
   exact ⟨hlt, hv0, fun c hc hadm => hv0 c hc hadm.inRange hadm.v0⟩
 
-/-! ## The values that the error "closed pool deposit" carries -/
-
-/-- If `balanceInMode` returns `.error (.closedPoolDeposit x required)`, then `required`
-is `ctx.depositRequired? m x`, and for some fee `fee` of the fee argument, rule V2 for the
-surplus `ctx.surplusWith inputs.toCandidate fee.val` fails at `x`. -/
-theorem balanceInMode_closedPoolDeposit_fails {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee? aux? : Option Zatoshis} {x : Pool}
-    {required : Option Zatoshis}
-    (h : balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x required)) :
-    required = ctx.depositRequired? m x ∧
-      ∃ fee, fee? = some fee ∧
-        ¬ RuleV2At ctx.closures inputs.toCandidate.counts inputs.toCandidate.totals
-          ctx.payouts m.destination (ctx.surplusWith inputs.toCandidate fee.val) x := by
-  have ho := BalanceInMode.outcome ctx m inputs fee? aux?
-  rw [h] at ho
-  cases ho with
-  | @closedPoolDeposit fee _ _ _ _ hfirst =>
-    rw [RuleContext.firstRuleV2Failure?_eq_some_iff] at hfirst
-    exact ⟨rfl, fee, rfl, hfirst.1⟩
-
-/-- The first failure in the pool order. Let the fee argument agree with the mode fee. If
-`balanceInMode` returns `.error (.closedPoolDeposit x required)`, then rule V2 at the
-surplus fails at `x`, and holds at every value pool before `x` in the pool order. -/
-theorem balanceInMode_closedPoolDeposit_first {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee? aux? : Option Zatoshis} {x : Pool}
-    {required : Option Zatoshis} (hfee : ctx.FeeAgrees m inputs.counts fee?)
-    (h : balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x required)) :
-    ¬ RuleV2At ctx.closures inputs.toCandidate.counts inputs.toCandidate.totals
-        ctx.payouts m.destination (ctx.surplus inputs.toCandidate m) x ∧
-      ∀ y, y.index < x.index →
-        RuleV2At ctx.closures inputs.toCandidate.counts inputs.toCandidate.totals
-          ctx.payouts m.destination (ctx.surplus inputs.toCandidate m) y := by
-  obtain ⟨_, _, _, _, hfail, hbefore, _⟩ :=
-    (balanceInMode_eq_closedPoolDeposit_iff hfee x required).mp h
-  exact ⟨hfail, hbefore⟩
-
-/-- The least input total for which the rule of the closure state of the value pool holds.
-Let `balanceInMode` return `.error (.closedPoolDeposit x (some z))`. Then the value of `z` is
-`ctx.payouts.paymentValue x + 1`. The rule of the closure state of `x` holds for an input
-total of `x` exactly when that input total is at least the value of `z`.
-
-The closure states `ctx.closures`, the payouts `ctx.payouts` and the change destination
-`m.destination` stay fixed. The spend counts `n`, the input totals `t` and the surplus `r`
-are arbitrary. A change of the input total of `x` changes the sum of the input totals,
-and so the surplus. The rule of `x` does not depend on the surplus, on the spend counts,
-or on the input totals of the other input classes. -/
-theorem balanceInMode_closedPoolDeposit_some {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee? aux? : Option Zatoshis} {x : Pool} {z : Zatoshis}
-    (h : balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x (some z))) :
-    z.val = ctx.payouts.paymentValue x + 1 ∧
-      ∀ (n : SpendCounts) (t : InputTotals) (r : Nat),
-        RuleV2At ctx.closures n t ctx.payouts m.destination r x ↔ z.val ≤ t (.notes x) := by
-  obtain ⟨hreq, fee, _, hfail⟩ := balanceInMode_closedPoolDeposit_fails h
-  obtain ⟨hfirst, hdest, hz⟩ := RuleContext.depositRequired?_eq_some_iff.mp hreq.symm
-  rw [ruleV2At_form1_iff hfirst hdest] at hfail
-  refine ⟨hz, ?_⟩
-  intro n t r
-  rw [ruleV2At_form1_iff hfirst hdest]
-  constructor
-  · intro hrule
-    omega
-  · intro hle
-    omega
-
-/-- No input total within the range. Let `balanceInMode` return
-`.error (.closedPoolDeposit x none)`, let `x` be in the first stage of closure, and let
-the change of `m` not go to `x`. Then `ctx.payouts.paymentValue x + 1` exceeds
-`MAX_MONEY`. For every input total of `x` that is at most `MAX_MONEY`, the rule of the
-closure state of `x` fails, for all spend counts `n`, input totals `t` and surplus `r`. -/
-theorem balanceInMode_closedPoolDeposit_none_of_form1 {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee? aux? : Option Zatoshis} {x : Pool}
-    (h : balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x none))
-    (hx : ctx.closures x = .firstStage) (hdest : changePool m.destination ≠ some x) :
-    MAX_MONEY < ctx.payouts.paymentValue x + 1 ∧
-      ∀ (n : SpendCounts) (t : InputTotals) (r : Nat), t (.notes x) ≤ MAX_MONEY →
-        ¬ RuleV2At ctx.closures n t ctx.payouts m.destination r x := by
-  obtain ⟨hreq, _⟩ := balanceInMode_closedPoolDeposit_fails h
-  have hlt : MAX_MONEY < ctx.payouts.paymentValue x + 1 := by
-    rcases (RuleContext.depositRequired?_eq_none_iff ctx m x).mp hreq.symm with
-      hne | hd | hlt
-    · exact absurd hx hne
-    · exact absurd hd hdest
-    · exact hlt
-  refine ⟨hlt, ?_⟩
-  intro n t r hmax
-  have hpos : 0 < MAX_MONEY := by decide
-  rw [ruleV2At_form1_iff hx hdest]
-  omega
+/-! ## The value pool that the error "closed pool deposit" carries -/
 
 /-- The value pool of the error under the guarantees. Let `ctx.Guarantees` hold for the context
 `ctx`, and let every source value pool of the candidate `inputs.toCandidate` be usable. If
-`balanceInMode` returns `.error (.closedPoolDeposit x required)`, then `x` is in the first stage of
-closure, the change of `m` goes to `x`, and `required` is `none`. -/
+`balanceInMode` returns `.error (.closedPoolDeposit x)`, then `x` is in the first stage of closure,
+and the change of `m` goes to `x`. -/
 theorem balanceInMode_closedPoolDeposit_changePool {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee? aux? : Option Zatoshis} {x : Pool} {required : Option Zatoshis}
+    {inputs : BalanceInputs} {fee? aux? : Option Zatoshis} {x : Pool}
     (hguar : ctx.Guarantees) (husable : ctx.SourcesUsable inputs.toCandidate)
-    (h : balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x required)) :
-    ctx.closures x = .firstStage ∧ changePool m.destination = some x ∧ required = none := by
+    (h : balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x)) :
+    ctx.closures x = .firstStage ∧ changePool m.destination = some x := by
   have ho := BalanceInMode.outcome ctx m inputs fee? aux?
   rw [h] at ho
   cases ho with
@@ -372,8 +280,7 @@ theorem balanceInMode_closedPoolDeposit_changePool {ctx : RuleContext} {m : Chan
     have hfail := ((RuleContext.firstRuleV2Failure?_eq_some_iff ..).mp hfirst).1
     have hdest : changePool m.destination = some x := Decidable.byContradiction fun hne =>
       hfail (ruleV2At_of_changePool_ne hguar husable hv3 hne _)
-    exact ⟨closures_eq_firstStage_of_not_ruleV2At hguar husable hv3 hfail, hdest,
-      (RuleContext.depositRequired?_eq_none_iff ctx m x).mpr (Or.inr (Or.inl hdest))⟩
+    exact ⟨closures_eq_firstStage_of_not_ruleV2At hguar husable hv3 hfail, hdest⟩
 
 /-! ## The two consequences of the order of the tests -/
 

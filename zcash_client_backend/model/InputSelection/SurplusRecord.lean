@@ -51,6 +51,6 @@ theorem SurplusRecord.ofError?_eq_some_iff (c : Candidate) (m : ChangeMode) (err
   | feeUnavailable => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
   | inputTotalOutOfRange => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
   | valueTooLow r => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
-  | closedPoolDeposit x r => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
+  | closedPoolDeposit x => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
 
 end InputSelection

@@ -166,7 +166,7 @@ theorem record_laterModes_of_runRequest (hg : sc.Guarantees) (hagree : lists.Agr
   | valueTooLow r =>
     obtain ⟨_, _, _, hv0, _⟩ := Candidate.balanceCall_eq_fails_valueTooLow hfee herr
     exact Or.inl hv0
-  | closedPoolDeposit x r =>
+  | closedPoolDeposit x =>
     obtain ⟨_, _, _, hv2, _⟩ := Candidate.balanceCall_eq_fails_closedPoolDeposit hfee herr
     exact Or.inr fun hall => hv2 (hall x)
   | changeBelowThreshold s =>
@@ -267,7 +267,7 @@ theorem EntrySurplusFacts.not_ruleV0_or_not_ruleV2 (hg : sc.Guarantees)
       (h.within e' he' hcov)).1 (hmode ▸ hchange)
   have hfee := sc.ruleContext_hasModeFee e.attempt.kind
   rcases result_cases_of_mem_allNotesCalls hagree hpass h.calls he' with
-    hr | hr | ⟨x, r, hr⟩ | ⟨r, hr⟩
+    hr | hr | ⟨x, hr⟩ | ⟨r, hr⟩
   · exact absurd (Or.inl hr) hnot
   · exact absurd (Or.inr hr) hnot
   · have hcall := balanceCall_eq_fails_of_mem_allNotesCalls h.calls he' hr

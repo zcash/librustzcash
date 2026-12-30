@@ -108,46 +108,41 @@ theorem insufficientFunds?_eq_some_iff (entries : List AllNotesEntry)
     refine ⟨fun h => (nomatch h), fun ⟨hsome, _⟩ => absurd (List.all_eq_true.mpr hsome) hall⟩
 
 /-- The value pool of the reason "closed value pool" for a list of entries is `some x` exactly when
-the list is `pre ++ e :: post`, the result of no entry of `pre` is an error
-`.closedPoolDeposit y r`, and the result of `e` is the error `.closedPoolDeposit x r` for some
-amount `r`. -/
+the list is `pre ++ e :: post`, the result of no entry of `pre` is an error `.closedPoolDeposit y`,
+and the result of `e` is the error `.closedPoolDeposit x`. -/
 theorem closedValuePool?_eq_some_iff (entries : List AllNotesEntry) (x : Pool) :
     closedValuePool? entries = some x ↔
       ∃ pre e post, entries = pre ++ e :: post ∧
-        (∀ e' ∈ pre, ∀ y r, e'.result ≠ .error (.closedPoolDeposit y r)) ∧
-        ∃ r, e.result = .error (.closedPoolDeposit x r) := by
+        (∀ e' ∈ pre, ∀ y, e'.result ≠ .error (.closedPoolDeposit y)) ∧
+        e.result = .error (.closedPoolDeposit x) := by
   rw [closedValuePool?, List.findSome?_eq_some_iff]
   constructor
   · intro ⟨pre, e, post, hl, he, hpre⟩
-    refine ⟨pre, e, post, hl, fun e' he' y r hr => ?_, (e.closedPool?_eq_some_iff x).mp he⟩
-    have hsome := (e'.closedPool?_eq_some_iff y).mpr ⟨r, hr⟩
+    refine ⟨pre, e, post, hl, fun e' he' y hr => ?_, (e.closedPool?_eq_some_iff x).mp he⟩
+    have hsome := (e'.closedPool?_eq_some_iff y).mpr hr
     rw [hpre e' he'] at hsome
     nomatch hsome
   · intro ⟨pre, e, post, hl, hpre, he⟩
     refine ⟨pre, e, post, hl, (e.closedPool?_eq_some_iff x).mpr he, fun e' he' => ?_⟩
     cases hc : e'.closedPool? with
     | none => rfl
-    | some y =>
-      obtain ⟨r, hr⟩ := (e'.closedPool?_eq_some_iff y).mp hc
-      exact absurd hr (hpre e' he' y r)
+    | some y => exact absurd ((e'.closedPool?_eq_some_iff y).mp hc) (hpre e' he' y)
 
 /-- The value pool of the reason "closed value pool" for a list of entries is `none` exactly when
-the result of no entry of the list is an error `.closedPoolDeposit y r`. -/
+the result of no entry of the list is an error `.closedPoolDeposit y`. -/
 theorem closedValuePool?_eq_none_iff (entries : List AllNotesEntry) :
     closedValuePool? entries = none ↔
-      ∀ e ∈ entries, ∀ y r, e.result ≠ .error (.closedPoolDeposit y r) := by
+      ∀ e ∈ entries, ∀ y, e.result ≠ .error (.closedPoolDeposit y) := by
   rw [closedValuePool?, List.findSome?_eq_none_iff]
   constructor
-  · intro h e he y r hr
-    have hsome := (e.closedPool?_eq_some_iff y).mpr ⟨r, hr⟩
+  · intro h e he y hr
+    have hsome := (e.closedPool?_eq_some_iff y).mpr hr
     rw [h e he] at hsome
     nomatch hsome
   · intro h e he
     cases hc : e.closedPool? with
     | none => rfl
-    | some y =>
-      obtain ⟨r, hr⟩ := (e.closedPool?_eq_some_iff y).mp hc
-      exact absurd hr (h e he y r)
+    | some y => exact absurd ((e.closedPool?_eq_some_iff y).mp hc) (h e he y)
 
 /-- The values of the reason "insufficient funds" for a list of entries are `none` exactly when the
 list is empty or `e.shortfall?` is `none` for some entry `e` of the list. -/

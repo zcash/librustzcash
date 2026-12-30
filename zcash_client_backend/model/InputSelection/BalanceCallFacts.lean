@@ -20,7 +20,7 @@ of the candidate:
 * a call returns a balance exactly when the candidate is admissible
   (`Candidate.balanceCall_isOk_iff`); a failed test means that the candidate is not admissible
   (`Candidate.not_admissible_of_balanceCall_eq_fails`); and the facts of the failed tests
-  `.changeBelowThreshold s`, `.valueTooLow required` and `.closedPoolDeposit x required`
+  `.changeBelowThreshold s`, `.valueTooLow required` and `.closedPoolDeposit x`
   (`Candidate.balanceCall_eq_fails_changeBelowThreshold`,
   `Candidate.balanceCall_eq_fails_valueTooLow`, `Candidate.balanceCall_eq_fails_closedPoolDeposit`).
 -/
@@ -295,22 +295,20 @@ theorem balanceCall_eq_fails_valueTooLow {required : Option Zatoshis}
   rw [hfee.modeFee_eq] at hreq
   exact ⟨hv3, hsome, hmax, hv0, hreq⟩
 
-/-- Let `ctx` have the mode fee under `rule`. If a call returns
-`.fails (.closedPoolDeposit x required)`, then rule V3 holds, the sum of the input totals is at
-most `MAX_MONEY`, rule V0 holds, rule V2 at the surplus of `c` in `m` fails at `x` and holds at
-every value pool before `x` in the pool order, and `required` is `ctx.depositRequired? m x`. -/
-theorem balanceCall_eq_fails_closedPoolDeposit {x : Pool} {required : Option Zatoshis}
-    (hfee : ctx.HasModeFee lctx rule)
-    (h : c.balanceCall lctx rule ctx m = .fails (.closedPoolDeposit x required)) :
+/-- Let `ctx` have the mode fee under `rule`. If a call returns `.fails (.closedPoolDeposit x)`,
+then rule V3 holds, the sum of the input totals is at most `MAX_MONEY`, rule V0 holds, and rule V2
+at the surplus of `c` in `m` fails at `x` and holds at every value pool before `x` in the pool
+order. -/
+theorem balanceCall_eq_fails_closedPoolDeposit {x : Pool} (hfee : ctx.HasModeFee lctx rule)
+    (h : c.balanceCall lctx rule ctx m = .fails (.closedPoolDeposit x)) :
     RuleV3 ctx c m ∧ sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧
       ¬ RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m) x ∧
-      (∀ y, y.index < x.index →
-        RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m) y) ∧
-      required = ctx.depositRequired? m x := by
+      ∀ y, y.index < x.index →
+        RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m) y := by
   obtain ⟨inputs, hcand, hagree, hb⟩ := exists_balanceInMode_of_balanceCall_eq_fails hfee h
   rw [balanceInMode_eq_closedPoolDeposit_iff hagree, hcand] at hb
-  obtain ⟨hv3, _, hmax, hv0, hfail, hbefore, hreq⟩ := hb
-  exact ⟨hv3, hmax, hv0, hfail, hbefore, hreq⟩
+  obtain ⟨hv3, _, hmax, hv0, hfail, hbefore⟩ := hb
+  exact ⟨hv3, hmax, hv0, hfail, hbefore⟩
 
 end Candidate
 

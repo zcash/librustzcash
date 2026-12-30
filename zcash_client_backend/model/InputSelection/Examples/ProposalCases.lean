@@ -347,7 +347,7 @@ example :
     (closedOrchardSearch.evaluate orchardIronwood orchardIronwoodCandidate .empty).outcome =
         .passes ironwoodOne { changeValues := [zat 30_000], feePaid := zat 20_000 } ∧
       closedOrchardSearch.balanceCall orchardIronwood orchardIronwoodCandidate orchardOne =
-        .fails (.closedPoolDeposit .orchard none) ∧
+        .fails (.closedPoolDeposit .orchard) ∧
       ListWithSplits [orchardOne, ironwoodOne] [orchardSplit, orchardOne, ironwoodOne] ∧
       closedOrchardSearch.chooseChangeMode orchardIronwood orchardIronwoodCandidate
           [orchardSplit, orchardOne, ironwoodOne] =
@@ -377,7 +377,7 @@ example :
         .ok (.result saplingOrchardAttempt (notesOf [note 70_000 0] [note 30_000 0] [])
           saplingOne { changeValues := [zat 30_000], feePaid := zat 30_000 }) ∧
       closedSourcesSearch.balanceCall saplingOrchardAttempt seventyThirtyCandidate orchardOne =
-        .fails (.closedPoolDeposit .orchard none) ∧
+        .fails (.closedPoolDeposit .orchard) ∧
       ListWithSplits [orchardOne, saplingOne] [orchardSplitEleven, orchardOne, saplingOne] ∧
       ChangeOutputs.Listable closedSourcesSearch.settings.dustPolicy
         (splitOutputs [11_000, 11_000]) ∧

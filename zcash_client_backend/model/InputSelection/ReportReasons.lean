@@ -47,13 +47,13 @@ theorem chooseReason_ne_none (hagree : lists.AgreesWith v sc.params)
   intro hnone
   obtain ⟨_, hwithin, hnoSurplus, hclosed, e, he, hshort⟩ :=
     (sc.chooseReason_eq_none_iff lists entries).mp hnone
-  rcases result_cases_of_mem_allNotesCalls hagree hpass h he with hb | hs | ⟨x, r, hr⟩ | ⟨r, hr⟩
+  rcases result_cases_of_mem_allNotesCalls hagree hpass h he with hb | hs | ⟨x, hr⟩ | ⟨r, hr⟩
   · obtain ⟨_, ⟨s, hs⟩, _⟩ := noChangeOutput_of_entryLayout_withinLimits hagree hvalid hrun hno hrec
       h he (Or.inl hb) (hwithin e he (Or.inl hb))
     exact hnoSurplus e he s hs
   · obtain ⟨s, hs⟩ := hs
     exact hnoSurplus e he s hs
-  · exact hclosed e he x r hr
+  · exact hclosed e he x hr
   · have hsome : e.shortfall? = some (⟨sumClasses e.candidate.totals,
         sumClasses_le_of_mem_allNotesCalls hagree hpass h he⟩, r) :=
       (e.shortfall?_eq_some_iff _ r).mpr ⟨hr, rfl⟩

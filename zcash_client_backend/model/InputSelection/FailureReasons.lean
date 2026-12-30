@@ -103,7 +103,7 @@ instance instDecidableCoversPayouts (e : AllNotesEntry) : Decidable e.CoversPayo
   | .error .feeUnavailable => isFalse (not_coversPayouts_of_error h fun _ h' => nomatch h')
   | .error .inputTotalOutOfRange => isFalse (not_coversPayouts_of_error h fun _ h' => nomatch h')
   | .error (.valueTooLow _) => isFalse (not_coversPayouts_of_error h fun _ h' => nomatch h')
-  | .error (.closedPoolDeposit _ _) =>
+  | .error (.closedPoolDeposit _) =>
     isFalse (not_coversPayouts_of_error h fun _ h' => nomatch h')
 
 /-- The surplus of an entry for the reason "the surplus has no destination". The argument `e` is the
@@ -137,26 +137,26 @@ theorem refusedSurplus?_eq_none_iff (e : AllNotesEntry) :
   exact forall_congr' fun s => not_congr (e.refusedSurplus?_eq_some_iff s)
 
 /-- The value pool of an entry for the reason "closed value pool". The argument `e` is the entry.
-The result is `some x` when the result of `e` is the error `.closedPoolDeposit x r`, and `none`
+The result is `some x` when the result of `e` is the error `.closedPoolDeposit x`, and `none`
 otherwise. -/
 def closedPool? (e : AllNotesEntry) : Option Pool :=
   match e.result with
-  | .error (.closedPoolDeposit x _) => some x
+  | .error (.closedPoolDeposit x) => some x
   | _ => none
 
-/-- `e.closedPool?` is `some x` exactly when the result of `e` is the error `.closedPoolDeposit x r`
-for some amount `r`. -/
+/-- `e.closedPool?` is `some x` exactly when the result of `e` is the error
+`.closedPoolDeposit x`. -/
 theorem closedPool?_eq_some_iff (e : AllNotesEntry) (x : Pool) :
-    e.closedPool? = some x ↔ ∃ r, e.result = .error (.closedPoolDeposit x r) := by
+    e.closedPool? = some x ↔ e.result = .error (.closedPoolDeposit x) := by
   constructor
   · intro h
     unfold closedPool? at h
     split at h
-    next y r hres =>
+    next y hres =>
       rw [Option.some.injEq] at h
-      exact ⟨r, by rw [hres, h]⟩
+      rw [hres, h]
     next => nomatch h
-  · intro ⟨r, h⟩
+  · intro h
     rw [closedPool?, h]
 
 /-- The values of an entry for the reason "insufficient funds". The argument `e` is the entry. When
@@ -202,10 +202,9 @@ theorem not_coversPayouts_of_shortfall?_isSome {e : AllNotesEntry}
   exact not_coversPayouts_of_error hr fun _ h' => nomatch h'
 
 /-- The result of an entry for which `e.shortfall?` is not `none` is not an error
-`.closedPoolDeposit y r'`. -/
+`.closedPoolDeposit y`. -/
 theorem result_ne_closedPoolDeposit_of_shortfall?_isSome {e : AllNotesEntry}
-    (h : e.shortfall?.isSome = true) (y : Pool) (r' : Option Zatoshis) :
-    e.result ≠ .error (.closedPoolDeposit y r') := by
+    (h : e.shortfall?.isSome = true) (y : Pool) : e.result ≠ .error (.closedPoolDeposit y) := by
   obtain ⟨r, hr⟩ := exists_result_eq_valueTooLow h
   rw [hr]
   exact fun h' => nomatch h'

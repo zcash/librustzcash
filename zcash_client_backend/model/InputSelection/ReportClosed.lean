@@ -93,7 +93,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 /-! ## An entry with the error "closed pool deposit" -/
 
-/-- The facts of an entry `e` with the error `.closedPoolDeposit x r`. The arguments are the fixed
+/-- The facts of an entry `e` with the error `.closedPoolDeposit x`. The arguments are the fixed
 context `sc`, the view `v`, the entry `e` and the value pool `x`. Write `a` for the attempt of `e`,
 `m` for its change mode, and `A` for its candidate. The facts hold in the rule context of `a`. -/
 structure ClosedEntryFacts (sc : SearchContext) (v : WalletView) (e : AllNotesEntry) (x : Pool) :
@@ -133,18 +133,18 @@ structure ClosedEntryFacts (sc : SearchContext) (v : WalletView) (e : AllNotesEn
       ¬ RuleV2At sc.closures s.candidate.counts s.candidate.totals sc.payouts
         e.changeMode.destination ((sc.attemptContext e.attempt).surplus s.candidate e.changeMode) x
 
-/-- The facts of an entry with the error `.closedPoolDeposit x r`. Let the lists agree with the view
+/-- The facts of an entry with the error `.closedPoolDeposit x`. Let the lists agree with the view
 and pass the test of the range, let the all-notes calls return the entries `entries`, and let the
-result of the entry `e` of `entries` be the error `.closedPoolDeposit x r`. Then the facts of
+result of the entry `e` of `entries` be the error `.closedPoolDeposit x`. Then the facts of
 `SearchContext.ClosedEntryFacts` hold for `e` and `x`. -/
 theorem closedPoolDeposit_facts_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (h : sc.allNotesCalls lists = .ok entries)
-    (he : e ∈ entries) {x : Pool} {r : Option Zatoshis}
-    (hr : e.result = .error (.closedPoolDeposit x r)) : sc.ClosedEntryFacts v e x := by
+    (he : e ∈ entries) {x : Pool}
+    (hr : e.result = .error (.closedPoolDeposit x)) : sc.ClosedEntryFacts v e x := by
   obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls h he
   have hfee := sc.ruleContext_hasModeFee e.attempt.kind
   have hcand := candidate_eq_of_mem_allNotesCalls hagree hpass h he
-  obtain ⟨hv3, _, hv0, hfail, hbefore, _⟩ := Candidate.balanceCall_eq_fails_closedPoolDeposit hfee
+  obtain ⟨hv3, _, hv0, hfail, hbefore⟩ := Candidate.balanceCall_eq_fails_closedPoolDeposit hfee
     (balanceCall_eq_fails_of_mem_allNotesCalls h he hr)
   have hsrc : e.candidate.sources = e.attempt.sources := by
     rw [hcand]
@@ -181,21 +181,21 @@ theorem closedPoolDeposit_facts_of_mem_allNotesCalls (hagree : lists.AgreesWith 
 
 /-- The facts of a report "closed value pool" with the value pool `x`. The arguments are the fixed
 context `sc`, the lists of the search `lists`, the view `v`, the value pool `x`, the entries
-`entries` of the all-notes calls, their decomposition `pre ++ e :: post` at the entry `e` that the
-wallet reads, and the required amount `r` of the error of `e`. -/
+`entries` of the all-notes calls, and their decomposition `pre ++ e :: post` at the entry `e` that
+the wallet reads. -/
 structure ClosedReportFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView) (x : Pool)
-    (entries pre : List AllNotesEntry) (e : AllNotesEntry) (post : List AllNotesEntry)
-    (r : Option Zatoshis) : Prop where
+    (entries pre : List AllNotesEntry) (e : AllNotesEntry) (post : List AllNotesEntry) :
+    Prop where
   /-- The all-notes calls return the entries `entries`. -/
   calls : sc.allNotesCalls lists = .ok entries
   /-- No entry covers the payouts. -/
   noneCovers : ∀ e' ∈ entries, ¬ e'.CoversPayouts
   /-- The entries are `pre ++ e :: post`. -/
   entriesEq : entries = pre ++ e :: post
-  /-- The result of no entry of `pre` is an error `.closedPoolDeposit y r'`. -/
-  before : ∀ e' ∈ pre, ∀ y r', e'.result ≠ .error (.closedPoolDeposit y r')
-  /-- The result of `e` is the error `.closedPoolDeposit x r`. -/
-  resultEq : e.result = .error (.closedPoolDeposit x r)
+  /-- The result of no entry of `pre` is an error `.closedPoolDeposit y`. -/
+  before : ∀ e' ∈ pre, ∀ y, e'.result ≠ .error (.closedPoolDeposit y)
+  /-- The result of `e` is the error `.closedPoolDeposit x`. -/
+  resultEq : e.result = .error (.closedPoolDeposit x)
   /-- The candidate of `e` is the candidate of all eligible notes of its attempt in the view. -/
   candidateEq : e.candidate =
     (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks
@@ -211,16 +211,16 @@ with the reason "closed value pool" and the value pool `x`.
 
 Conclusion: the all-notes calls return entries `entries`, and `entries` is `pre ++ e :: post` with
 the facts of `SearchContext.ClosedReportFacts`: no entry covers the payouts, `e` is the first entry
-with the error `.closedPoolDeposit x r`, its candidate is the candidate of all eligible notes of its
+with the error `.closedPoolDeposit x`, its candidate is the candidate of all eligible notes of its
 attempt, and the facts of `SearchContext.ClosedEntryFacts` hold for it. -/
 theorem runRequestReport_closedValuePool_facts (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {x : Pool}
     (h : sc.runRequestReport lists = .ok (.failure (some (.closedValuePool x)))) :
-    ∃ entries pre e post r, sc.ClosedReportFacts lists v x entries pre e post r := by
+    ∃ entries pre e post, sc.ClosedReportFacts lists v x entries pre e post := by
   obtain ⟨run, entries, hrun, hno, hrec, hpass, hcalls, hchoice⟩ :=
     exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h')
       (fun _ _ h' => FailureReason.noConfusion h') h
-  obtain ⟨hwithin, hnoSurplus, pre, e, post, hl, hpre, r, hr⟩ :=
+  obtain ⟨hwithin, hnoSurplus, pre, e, post, hl, hpre, hr⟩ :=
     (sc.chooseReason_eq_closedValuePool_iff lists entries x).mp hchoice
   have hnone : ∀ e' ∈ entries, ¬ e'.CoversPayouts := fun e' he' hcov => by
     obtain ⟨_, ⟨s, hs⟩, _⟩ := noChangeOutput_of_entryLayout_withinLimits hagree hvalid hrun hno hrec
@@ -229,7 +229,7 @@ theorem runRequestReport_closedValuePool_facts (hagree : lists.AgreesWith v sc.p
   have he : e ∈ entries := by
     rw [hl]
     exact List.mem_append_cons_self
-  exact ⟨entries, pre, e, post, r,
+  exact ⟨entries, pre, e, post,
     { calls := hcalls
       noneCovers := hnone
       entriesEq := hl

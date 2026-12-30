@@ -4,10 +4,10 @@ import InputSelection.Examples.SplitFixtures
 /-!
 # Examples for `balanceInMode`
 
-Calls of `balanceInMode` that return each of the six errors, calls in which two tests
-fail, the values that the errors carry at the boundary of the range of `Zatoshis`, and
-results for one change output under each dust action, for a split, and with a ZIP 233
-amount.
+Calls of `balanceInMode` that return each of the six errors, calls in which two tests fail, the
+values that the errors carry at the boundary of the range of `Zatoshis`, the value pool of the error
+`closedPoolDeposit`, and results for one change output under each dust action, for a split, and with
+a ZIP 233 amount.
 
 The main context `nu8Context` has the closure states from NU8: Sapling and Orchard are in
 the first stage of closure, and Ironwood is open. The other contexts change one or two of
@@ -146,11 +146,11 @@ example :
   decide
 
 /-- Rule V2 fails in Sapling: the payment of 20 in Sapling is not less than the input
-total 20 of Sapling. The amount `required` is 21. -/
+total 20 of Sapling. -/
 example :
     balanceInMode saplingPaymentContext ironwoodOne
         (twoNotes .sapling (zat 20) .ironwood (zat 100)) fee10 none =
-      .error (.closedPoolDeposit .sapling (some (zat 21))) := by
+      .error (.closedPoolDeposit .sapling) := by
   decide
 
 /-- Rule V1 fails: with a note of 72, the surplus is 2, which is positive and less than
@@ -244,7 +244,7 @@ example :
     ¬ saplingPaymentContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
       ¬ saplingPaymentContext.RuleV1Holds inputs.toCandidate ironwoodOne ∧
       balanceInMode saplingPaymentContext ironwoodOne inputs fee10 none =
-        .error (.closedPoolDeposit .sapling (some (zat 21))) := by
+        .error (.closedPoolDeposit .sapling) := by
   decide
 
 /-- The range of the sum of the input totals and rule V2 fail. A note of 10 in Sapling is
@@ -309,58 +309,34 @@ example :
       .error (.valueTooLow none) := by
   decide
 
-/-! ## The amount `required` of "closed pool deposit" -/
+/-! ## The value pool of "closed pool deposit" -/
 
-/-- The amount `required` is absent because Sapling is in the second stage of closure.
-Sapling holds a payment of the value zero, which breaks the guarantee
-`NoClosedPoolPayment`. -/
+/-- Rule V2 fails in Sapling, which is in the second stage of closure. Sapling holds a payment of
+the value zero, which breaks the guarantee `NoClosedPoolPayment`. -/
 example :
     let ctx := { nu8Context with
       closures := saplingSecondStage, payouts := payouts [0] [] [60] 0 }
     balanceInMode ctx ironwoodOne (oneNoteInputs .ironwood (zat 100)) fee10 none =
-      .error (.closedPoolDeposit .sapling none) := by
+      .error (.closedPoolDeposit .sapling) := by
   decide
 
-/-- The amount `required` is absent because Ironwood is not active. The closure states are
-those from NU5 until NU6.3, the change goes to Sapling, and the candidate spends a note of
-Ironwood, which is not usable. -/
+/-- Rule V2 fails in Ironwood, which is not active. The closure states are those from NU5 until
+NU6.3, the change goes to Sapling, and the candidate spends a note of Ironwood, which is not
+usable. -/
 example :
     let ctx := { nu8Context with
       closures := fromNU5UntilNU6_3, changeModes := fun _ => [saplingOne] }
     balanceInMode ctx saplingOne (twoNotes .sapling (zat 100) .ironwood (zat 5)) fee10 none =
-      .error (.closedPoolDeposit .ironwood none) := by
+      .error (.closedPoolDeposit .ironwood) := by
   decide
 
-/-- The amount `required` is absent because the change goes to Orchard. With notes of 50
-in Orchard and 80 in Ironwood, the input total 80 of Ironwood is not less than the value
-70 that leaves the transaction apart from the payments in Orchard, so form 3 fails. -/
+/-- Rule V2 fails in Orchard, which is in the first stage of closure and to which the change goes.
+With notes of 50 in Orchard and 80 in Ironwood, the input total 80 of Ironwood is not less than the
+value 70 that leaves the transaction apart from the payments in Orchard, so form 3 fails. -/
 example :
     let ctx := { nu8Context with changeModes := fun _ => [orchardOne] }
     balanceInMode ctx orchardOne (twoNotes .orchard (zat 50) .ironwood (zat 80)) fee10 none =
-      .error (.closedPoolDeposit .orchard none) := by
-  decide
-
-/-- The context `nu8Context` with one payment of `MAX_MONEY` in Sapling and the mode fee 0. A
-request with these payouts does not pass the checks of a request, because Sapling is in the first
-stage of closure and holds a payment (`RuleContext.NoClosedPoolPayment`). -/
-def maxSaplingPaymentContext : RuleContext :=
-  { nu8Context with payouts := payouts [MAX_MONEY] [] [] 0, modeFee := fun _ _ => 0 }
-
-/-- The fee argument `some 0` agrees with the mode fee of `maxSaplingPaymentContext`, for
-every change mode and all spend counts. -/
-example (m : ChangeMode) (counts : SpendCounts) :
-    maxSaplingPaymentContext.FeeAgrees m counts (some (zat 0)) := by
-  intro fee hfee
-  cases hfee
-  rfl
-
-/-- The amount `required` is absent because the payment of `MAX_MONEY` in Sapling plus 1
-exceeds `MAX_MONEY`. The fee is 0, and a note worth `MAX_MONEY` in Ironwood pays the
-payment. -/
-example :
-    balanceInMode maxSaplingPaymentContext ironwoodOne (oneNoteInputs .ironwood (zat MAX_MONEY))
-        (some (zat 0)) none =
-      .error (.closedPoolDeposit .sapling none) := by
+      .error (.closedPoolDeposit .orchard) := by
   decide
 
 /-- Rule V2 fails in Sapling and in Orchard. The error holds Sapling, the first of the two
@@ -376,25 +352,38 @@ example :
       ¬ RuleV2At ctx.closures c.counts c.totals ctx.payouts ironwoodOne.destination
         (ctx.surplus c ironwoodOne) .orchard ∧
       balanceInMode ctx ironwoodOne inputs fee10 none =
-        .error (.closedPoolDeposit .sapling (some (zat 21))) := by
+        .error (.closedPoolDeposit .sapling) := by
   decide
 
-/-- An input total of Sapling of at least the amount `required` can make rule V2 fail in
-another value pool. The change goes to Orchard, which is in the first stage of closure.
-The payment of 20 in Sapling and the fee 10 leave the transaction apart from the payments
-in Orchard. With notes of 10 in Sapling, 100 in Orchard and 9 in Ironwood, rule V2 fails
-first in Sapling, and the amount `required` is 21. With a note of 21 in Sapling instead,
-the rule of Sapling holds. The input totals 21 and 9 of the other value pools then sum to
-30, which is not less than 30, so rule V2 fails in Orchard. A request with these payouts
-does not pass the checks of a request, because Sapling is in the first stage of closure
-and holds a payment (`RuleContext.NoClosedPoolPayment`). -/
+/-- A greater input total of the value pool of the error can make rule V2 fail in another value
+pool. The change goes to Orchard, which is in the first stage of closure. The payment of 20 in
+Sapling and the fee 10 leave the transaction apart from the payments in Orchard. With notes of 10 in
+Sapling, 100 in Orchard and 9 in Ironwood, rule V2 fails first in Sapling. With a note of 21 in
+Sapling instead, the rule of Sapling holds. The input totals 21 and 9 of the other value pools then
+sum to 30, which is not less than 30, so rule V2 fails in Orchard. A request with these payouts does
+not pass the checks of a request, because Sapling is in the first stage of closure and holds a
+payment (`RuleContext.NoClosedPoolPayment`). -/
 example :
     let ctx := { nu8Context with
       payouts := payouts [20] [] [] 0, changeModes := fun _ => [orchardOne] }
     balanceInMode ctx orchardOne (threeNotes (zat 10) (zat 100) (zat 9)) fee10 none =
-        .error (.closedPoolDeposit .sapling (some (zat 21))) ∧
+        .error (.closedPoolDeposit .sapling) ∧
       balanceInMode ctx orchardOne (threeNotes (zat 21) (zat 100) (zat 9)) fee10 none =
-        .error (.closedPoolDeposit .orchard none) := by
+        .error (.closedPoolDeposit .orchard) := by
+  decide
+
+/-- With a greater input total of the value pool of the error, the result can be a balance. The
+payments are 20 in Sapling and 60 in Ironwood, the fee is 10, the change goes to Ironwood, and the
+candidate has a note of 100 in Ironwood. With a note of 20 in Sapling, rule V2 fails in Sapling.
+With a note of 21 in Sapling instead, the result is a balance with the change 31 and the fee 10. The
+result can also be the error for another value pool, as in the example before this one. -/
+example :
+    balanceInMode saplingPaymentContext ironwoodOne
+        (twoNotes .sapling (zat 20) .ironwood (zat 100)) fee10 none =
+        .error (.closedPoolDeposit .sapling) ∧
+      balanceInMode saplingPaymentContext ironwoodOne
+        (twoNotes .sapling (zat 21) .ironwood (zat 100)) fee10 none =
+        .ok { changeValues := [zat 31], feePaid := zat 10 } := by
   decide
 
 /-! ## Results -/

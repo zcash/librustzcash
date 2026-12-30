@@ -484,7 +484,7 @@ example :
       closedSourcesSearch.balanceCall threePoolAttempt
           (Candidate.ofNotes (notesOf [note 70_000 0] [note 30_000 0] [note 5_000 0]))
           orchardSplitEleven =
-        .fails (.closedPoolDeposit .orchard none) ∧
+        .fails (.closedPoolDeposit .orchard) ∧
       closedSourcesSearch.addFreeInputs closedSourcesLists (some closedSourcesSplits)
           saplingOrchardAttempt closedSourcesNotes orchardSplitEleven
           { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 } =
