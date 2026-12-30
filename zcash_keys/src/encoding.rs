@@ -192,6 +192,12 @@ pub enum UnifiedDecodingError {
         actual: consensus::NetworkType,
     },
     /// The data of the item with this typecode is not a valid item of its type.
+    ///
+    /// For a viewing key, this error also reports an index mapping of a post-quantum P2SH
+    /// item, with [`unified::MetadataTypecode::Zip273IndexMapping`]. This crate cannot apply the
+    /// mapping, and [ZIP 316] requires such a consumer to stop processing the viewing key.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
     InvalidItem(unified::Typecode),
 }
 

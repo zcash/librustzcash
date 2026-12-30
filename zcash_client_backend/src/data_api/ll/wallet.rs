@@ -1883,7 +1883,7 @@ mod sent_output_tests {
             let TransparentReceiver::PqP2sh(receiver) = output.recipient() else {
                 panic!("the output pays a PQ receiver");
             };
-            items.push(Uitem::Data(Receiver::PqP2sh(receiver)));
+            items.push(Uitem::Data(Receiver::Zip273(receiver)));
             let address = UnifiedAddress::try_from_items(Revision::R2, items).unwrap();
             let exp_address = ZcashAddress::from_unified(MAIN_NETWORK.network_type(), address);
             let exp_output_pool = PoolType::ZIP273_TRANSPARENT;

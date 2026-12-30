@@ -114,7 +114,7 @@ use {
         address::TransparentAddress,
         bundle::{OutPoint, TxOut, pq::bonsai},
     },
-    zcash_address::{ZcashAddress, unified::PqP2shReceiver},
+    zcash_address::{ZcashAddress, unified::Zip273Receiver},
     zcash_keys::{
         address::TransparentReceiver,
         keys::transparent::{
@@ -844,7 +844,9 @@ impl<A: Copy> Account for (A, UnifiedFullViewingKey, BlockHeight) {
     }
 
     fn uivk(&self) -> UnifiedIncomingViewingKey {
-        self.1.to_unified_incoming_viewing_key()
+        self.1
+            .to_unified_incoming_viewing_key()
+            .expect("the test account's UFVK has a derivable UIVK")
     }
 }
 
@@ -2946,7 +2948,7 @@ pub trait WalletRead {
         &self,
         account: Self::AccountId,
         index: PqKeyIndex,
-    ) -> Result<Option<PqP2shReceiver>, Self::Error>;
+    ) -> Result<Option<Zip273Receiver>, Self::Error>;
 
     /// Returns the public key and the key origin of each post-quantum spending key registered
     /// for the given account.
@@ -5136,7 +5138,7 @@ pub trait WalletWrite:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         start: PqKeyIndex,
-        receivers: &[PqP2shReceiver],
+        receivers: &[Zip273Receiver],
     ) -> Result<(), <Self as WalletRead>::Error>;
 
     /// Registers the public key and derivation mode of a provisioned ZIP 333 external receiver.

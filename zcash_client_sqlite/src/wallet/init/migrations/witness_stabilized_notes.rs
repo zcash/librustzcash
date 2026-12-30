@@ -188,7 +188,7 @@ mod tests {
             UnifiedSpendingKey::from_seed(&network, &seed_bytes, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
         let ufvk_str = ufvk.encode(&network).unwrap();
-        let uivk_str = ufvk.to_unified_incoming_viewing_key().encode(&network).unwrap();
+        let uivk_str = ufvk.to_unified_incoming_viewing_key().unwrap().encode(&network).unwrap();
         db_data
             .conn
             .execute(
@@ -401,7 +401,7 @@ mod tests {
             UnifiedSpendingKey::from_seed(&network, &seed_bytes, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
         let ufvk_str = ufvk.encode(&network).unwrap();
-        let uivk_str = ufvk.to_unified_incoming_viewing_key().encode(&network).unwrap();
+        let uivk_str = ufvk.to_unified_incoming_viewing_key().unwrap().encode(&network).unwrap();
         db_data
             .conn
             .execute(

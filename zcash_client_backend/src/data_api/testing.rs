@@ -48,7 +48,7 @@ use {
         address::{Script, TransparentAddress},
         bundle::{OutPoint, pq::bonsai},
     },
-    zcash_address::unified::PqP2shReceiver,
+    zcash_address::unified::Zip273Receiver,
     zcash_keys::{
         address::TransparentReceiver,
         keys::transparent::{
@@ -3494,7 +3494,8 @@ impl InputSource for MockWalletDb {
     fn get_change_receivers(&self, account: Self::AccountId) -> Result<ChangeReceivers, ()> {
         self.ufvks_by_account
             .get(&account)
-            .map(|ufvk| ChangeReceivers::from_uivk(&ufvk.to_unified_incoming_viewing_key()))
+            .and_then(|ufvk| ufvk.to_unified_incoming_viewing_key().ok())
+            .map(|uivk| ChangeReceivers::from_uivk(&uivk))
             .ok_or(())
     }
 
@@ -3727,7 +3728,7 @@ impl WalletRead for MockWalletDb {
         &self,
         _account: Self::AccountId,
         _index: PqKeyIndex,
-    ) -> Result<Option<PqP2shReceiver>, Self::Error> {
+    ) -> Result<Option<Zip273Receiver>, Self::Error> {
         Ok(None)
     }
 
@@ -4062,7 +4063,7 @@ impl WalletWrite for MockWalletDb {
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,
         _start: PqKeyIndex,
-        _receivers: &[PqP2shReceiver],
+        _receivers: &[Zip273Receiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         Ok(())
     }

@@ -66,7 +66,7 @@ pub(crate) fn import_account<P: consensus::Parameters>(
             purpose: AccountPurpose::ViewOnly,
             key_source: key_source.map(|s| s.to_owned()),
         },
-        ViewingKey::Full(Box::new(ufvk)),
+        ViewingKey::full(ufvk)?,
         birthday,
         gap_limits,
     )?;
@@ -297,7 +297,7 @@ pub(crate) mod tests {
             spend_finalizer::SpendFinalizer, tx_extractor::TransactionExtractor, updater::Updater,
             verifier::Verifier,
         },
-        zcash_address::unified::{Address as EncodedUa, PqP2shReceiver, PqScheme, Receiver},
+        zcash_address::unified::{Address as EncodedUa, Receiver, Zip273Receiver, Zip273Scheme},
         zcash_client_backend::{
             data_api::{
                 error::PcztError,
@@ -2820,8 +2820,8 @@ pub(crate) mod tests {
         let (mut st, account) = funded_zip48_account_on(&fvk, nu8_network());
         let recipient = EncodedUa::try_from_items(
             Revision::R2,
-            vec![Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
-                PqScheme::BONSAI,
+            vec![Uitem::Data(Receiver::Zip273(Zip273Receiver::from_parts(
+                Zip273Scheme::BONSAI,
                 [0x5a; 32],
             )))],
         )
@@ -2886,7 +2886,7 @@ pub(crate) mod tests {
     fn zip48_cosigner_derivations_reject_pq_outputs() {
         let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
         let (st, account) = funded_zip48_account_on(&fvk, nu8_network());
-        let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5a; 32]);
+        let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [0x5a; 32]);
         let output = PqOutput::parse(
             u64::from(TRANSPARENT_PAYMENT_VALUE),
             pq::Format::V0.to_byte(),
@@ -2957,8 +2957,8 @@ pub(crate) mod tests {
             Revision::R2,
             vec![
                 Uitem::Data(Receiver::Orchard(orchard)),
-                Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
-                    PqScheme::BONSAI,
+                Uitem::Data(Receiver::Zip273(Zip273Receiver::from_parts(
+                    Zip273Scheme::BONSAI,
                     [0x5a; 32],
                 ))),
             ],
@@ -3368,6 +3368,7 @@ pub(crate) mod tests {
             .to_bytes();
         let sapling_ivk = sapling_test_ufvk(&st)
             .to_unified_incoming_viewing_key()
+            .unwrap()
             .sapling()
             .as_ref()
             .unwrap()

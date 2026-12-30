@@ -1137,7 +1137,7 @@ pub(crate) mod tests {
             &db.params,
             "",
             &source,
-            crate::wallet::ViewingKey::Full(Box::new(usk.to_unified_full_viewing_key())),
+            crate::wallet::ViewingKey::full(usk.to_unified_full_viewing_key()).unwrap(),
             &birthday,
             &db.gap_limits,
         )
@@ -1263,7 +1263,8 @@ pub(crate) mod tests {
             UnifiedSpendingKey::from_seed(&Network::TestNetwork, &seed, zip32::AccountId::ZERO)
                 .unwrap()
                 .to_unified_full_viewing_key()
-                .to_unified_incoming_viewing_key();
+                .to_unified_incoming_viewing_key()
+                .unwrap();
 
         let birthday_height = Network::TestNetwork
             .activation_height(NetworkUpgrade::Sapling)
@@ -1450,7 +1451,8 @@ pub(crate) mod tests {
             UnifiedSpendingKey::from_seed(&Network::MainNetwork, &seed, zip32::AccountId::ZERO)
                 .unwrap()
                 .to_unified_full_viewing_key()
-                .to_unified_incoming_viewing_key();
+                .to_unified_incoming_viewing_key()
+                .unwrap();
         insert_uivk_only_account(
             &db_data.conn,
             [7; 16],

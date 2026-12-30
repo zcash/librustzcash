@@ -4,7 +4,7 @@ use core::{convert::TryInto, fmt};
 use zcash_protocol::consensus::NetworkType;
 
 use super::{
-    Container, DataTypecode, Encoding, P2shItemKind, ParseError, PqP2shReceivers, Uitem,
+    Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem, Zip273Receivers,
     private::{ContainerKind, SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
@@ -56,12 +56,12 @@ pub enum Ivk {
     /// The post-quantum P2SH receivers that a watch-only wallet watches, as specified in
     /// [ZIP 273]. Only a Revision 2 UIVK can hold this item.
     ///
-    /// [`Encoding::try_from_items`] rejects this item in a Revision 0 UIVK. In a
-    /// Revision 0 UIVK, [`Encoding::decode`] returns an item with the post-quantum P2SH
-    /// typecode as [`Ivk::Unknown`].
+    /// The holder of the key watches every receiver. A [`MetadataItem::Zip273IndexMapping`] in
+    /// the same UIVK says which receivers the holder may use in an address.
     ///
+    /// [`MetadataItem::Zip273IndexMapping`]: super::MetadataItem::Zip273IndexMapping
     /// [ZIP 273]: https://zips.z.cash/zip-0273
-    PqP2sh(PqP2shReceivers),
+    Zip273(Zip273Receivers),
 
     Unknown {
         typecode: u32,
@@ -76,7 +76,7 @@ impl fmt::Debug for Ivk {
             Ivk::Sapling(_) => f.debug_tuple("Ivk::Sapling").field(&"...").finish(),
             Ivk::P2pkh(_) => f.debug_tuple("Ivk::P2pkh").field(&"...").finish(),
             Ivk::P2sh(_) => f.debug_tuple("Ivk::P2sh").field(&"...").finish(),
-            Ivk::PqP2sh(_) => f.debug_tuple("Ivk::PqP2sh").field(&"...").finish(),
+            Ivk::Zip273(_) => f.debug_tuple("Ivk::Zip273").field(&"...").finish(),
             Ivk::Unknown { typecode, .. } => f
                 .debug_struct("Ivk::Unknown")
                 .field("typecode", typecode)
@@ -93,9 +93,9 @@ impl SealedItem for Ivk {
                 .map_err(ParseError::InvalidP2shItem)?;
             return Ok(Ivk::P2sh(data.to_vec()));
         }
-        if typecode == DataTypecode::PqP2sh {
-            return PqP2shReceivers::from_bytes(data)
-                .map(Ivk::PqP2sh)
+        if typecode == DataTypecode::Zip273 {
+            return Zip273Receivers::from_bytes(data)
+                .map(Ivk::Zip273)
                 .ok_or_else(|| {
                     ParseError::InvalidEncoding(format!(
                         "Invalid post-quantum P2SH receiver list of {} bytes",
@@ -107,7 +107,7 @@ impl SealedItem for Ivk {
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Ivk::P2pkh),
             DataTypecode::P2sh => unreachable!("handled above"),
-            DataTypecode::PqP2sh => unreachable!("handled above"),
+            DataTypecode::Zip273 => unreachable!("handled above"),
             DataTypecode::Sapling => data.try_into().map(Ivk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Ivk::Orchard),
             DataTypecode::Unknown(tc) => Ok(Ivk::Unknown { typecode: tc, data }),
@@ -126,7 +126,7 @@ impl SealedItem for Ivk {
             Ivk::P2sh(_) => DataTypecode::P2sh,
             Ivk::Sapling(_) => DataTypecode::Sapling,
             Ivk::Orchard(_) => DataTypecode::Orchard,
-            Ivk::PqP2sh(_) => DataTypecode::PqP2sh,
+            Ivk::Zip273(_) => DataTypecode::Zip273,
             Ivk::Unknown { typecode, .. } => DataTypecode::Unknown(*typecode),
         }
     }
@@ -135,10 +135,17 @@ impl SealedItem for Ivk {
         match self {
             Ivk::P2pkh(data) => data,
             Ivk::P2sh(data) => data,
-            Ivk::PqP2sh(receivers) => receivers.as_bytes(),
+            Ivk::Zip273(receivers) => receivers.as_bytes(),
             Ivk::Sapling(data) => data,
             Ivk::Orchard(data) => data,
             Ivk::Unknown { data, .. } => data,
+        }
+    }
+
+    fn zip273_entry_count(&self) -> Option<u64> {
+        match self {
+            Ivk::Zip273(receivers) => Some(receivers.entry_count()),
+            _ => None,
         }
     }
 }
@@ -650,6 +657,8 @@ mod tests {
     }
 
     mod pq_p2sh {
+        use alloc::vec::Vec;
+
         use assert_matches::assert_matches;
         use proptest::prelude::*;
         use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
@@ -657,38 +666,43 @@ mod tests {
         use super::super::{Ivk, ParseError, Uivk};
         use super::uniform64;
         use crate::kind::unified::{
-            Container, DataTypecode, Encoding, Item, PqP2shReceiver, PqP2shReceivers, PqScheme,
-            Revision, Typecode, Uitem,
-            address::testing::arb_pq_p2sh_receivers,
+            Container, DataTypecode, Encoding, Item, MetadataItem, Revision, Typecode, Uitem,
+            Zip273IndexMapping, Zip273IndexMappingError, Zip273IndexRecord, Zip273Receiver,
+            Zip273Receivers, Zip273Scheme,
+            address::testing::{arb_zip273_index_mapping, arb_zip273_receivers},
             private::{SealedContainer, SealedItem},
             tests::arb_metadata_items,
         };
 
         #[test]
         fn pq_p2sh_item_debug_output_is_redacted() {
-            let receivers = PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
-                PqScheme::BONSAI,
+            let receivers = Zip273Receivers::from_receivers(&[Zip273Receiver::from_parts(
+                Zip273Scheme::BONSAI,
                 [0; 32],
             )])
             .unwrap();
             assert_eq!(
-                format!("{:?}", Ivk::PqP2sh(receivers)),
-                "Ivk::PqP2sh(\"...\")"
+                format!("{:?}", Ivk::Zip273(receivers)),
+                "Ivk::Zip273(\"...\")"
             );
         }
 
         prop_compose! {
-            fn arb_r2_pq_p2sh_uivk()(
+            fn arb_r2_zip273_uivk()(receivers in arb_zip273_receivers())(
                 orchard in prop::option::of(uniform64()),
-                receivers in arb_pq_p2sh_receivers(),
+                mapping in prop::option::of(arb_zip273_index_mapping(
+                    u32::try_from(receivers.entry_count()).unwrap(),
+                )),
+                receivers in Just(receivers),
                 metadata in arb_metadata_items(),
             ) -> Uivk {
                 let items = orchard
                     .map(Ivk::Orchard)
                     .into_iter()
-                    .chain(Some(Ivk::PqP2sh(receivers)))
+                    .chain(Some(Ivk::Zip273(receivers)))
                     .map(Uitem::Data)
                     .chain(metadata)
+                    .chain(mapping.map(MetadataItem::Zip273IndexMapping).map(Uitem::Metadata))
                     .collect();
                 Uivk {
                     revision: Revision::R2,
@@ -701,7 +715,7 @@ mod tests {
             #[test]
             fn r2_pq_p2sh_uivk_roundtrip(
                 network in arb_network_type(),
-                uivk in arb_r2_pq_p2sh_uivk(),
+                uivk in arb_r2_zip273_uivk(),
             ) {
                 let encoded = uivk.encode(&network);
                 let decoded = Uivk::decode(&encoded);
@@ -714,25 +728,25 @@ mod tests {
             // The distinct entries `A`, `B` and `C` in the example of the UIVK item in
             // ZIP 273.
             let [a, b, c] =
-                [1u8, 2, 3].map(|n| PqP2shReceiver::from_parts(PqScheme::BONSAI, [n; 32]));
+                [1u8, 2, 3].map(|n| Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [n; 32]));
 
             // First export: `04 | 42 | A | B`.
-            let first = PqP2shReceivers::from_receivers(&[a, b]).unwrap();
+            let first = Zip273Receivers::from_receivers(&[a, b]).unwrap();
             let mut first_encoding = vec![0x04, 0x42];
             first_encoding.extend(a.to_bytes());
             first_encoding.extend(b.to_bytes());
-            assert_eq!(Ivk::PqP2sh(first.clone()).typed_encoding(), first_encoding);
+            assert_eq!(Ivk::Zip273(first.clone()).typed_encoding(), first_encoding);
             assert_eq!(first.get(0), Some(a));
             assert_eq!(first.get(1), Some(b));
             assert_eq!(first.get(2), None);
 
             // Second export: `04 | 63 | A | B | C`. The earlier entries keep their indices.
-            let second = PqP2shReceivers::from_receivers(&[a, b, c]).unwrap();
+            let second = Zip273Receivers::from_receivers(&[a, b, c]).unwrap();
             let mut second_encoding = first_encoding;
             second_encoding[1] = 0x63;
             second_encoding.extend(c.to_bytes());
             assert_eq!(
-                Ivk::PqP2sh(second.clone()).typed_encoding(),
+                Ivk::Zip273(second.clone()).typed_encoding(),
                 second_encoding
             );
             assert_eq!(second.get(0), Some(a));
@@ -745,93 +759,38 @@ mod tests {
         fn pq_p2sh_item_with_empty_or_partial_data_is_rejected() {
             for data in [&[][..], &[0; 32][..], &[0; 34][..], &[0; 67][..]] {
                 assert_matches!(
-                    Ivk::parse(DataTypecode::PqP2sh, data),
+                    Ivk::parse(DataTypecode::Zip273, data),
                     Err(ParseError::InvalidEncoding(_))
                 );
             }
         }
 
         #[test]
-        fn r0_uivk_with_pq_p2sh_typecode_item_decodes_with_the_item_as_unknown() {
-            let receivers = PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
-                PqScheme::BONSAI,
-                [0; 32],
-            )])
-            .unwrap();
-            let unknown_item = Ivk::Unknown {
-                typecode: u32::from(DataTypecode::PqP2sh),
-                data: receivers.as_bytes().to_vec(),
-            };
-
-            // The typed item and the unknown item have the same encoding.
-            for pq_item in [Ivk::PqP2sh(receivers.clone()), unknown_item.clone()] {
-                let encoded = Uivk {
-                    revision: Revision::R0,
-                    items: vec![Uitem::Data(Ivk::Orchard([0; 64])), Uitem::Data(pq_item)],
-                }
-                .encode(&NetworkType::Main);
-
-                let (network, revision, decoded) = Uivk::decode(&encoded).unwrap();
-                assert_eq!(network, NetworkType::Main);
-                assert_eq!(revision, Revision::R0);
-                assert_eq!(
-                    decoded.items_as_parsed(),
-                    &[
-                        Uitem::Data(Ivk::Orchard([0; 64])),
-                        Uitem::Data(unknown_item.clone()),
-                    ]
-                );
-                assert_eq!(decoded.encode(&NetworkType::Main), encoded);
-                assert_eq!(
-                    Uivk::try_from_items(Revision::R0, decoded.items_as_parsed().to_vec()),
-                    Ok(decoded)
-                );
-            }
-        }
-
-        #[test]
-        fn r0_uivk_construction_rejects_typed_pq_p2sh_item() {
-            let receivers = PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
-                PqScheme::BONSAI,
+        fn a_revision_0_uivk_with_a_pq_p2sh_item_is_rejected() {
+            let receivers = Zip273Receivers::from_receivers(&[Zip273Receiver::from_parts(
+                Zip273Scheme::BONSAI,
                 [0; 32],
             )])
             .unwrap();
             let items = vec![
                 Uitem::Data(Ivk::Orchard([0; 64])),
-                Uitem::Data(Ivk::PqP2sh(receivers)),
+                Uitem::Data(Ivk::Zip273(receivers)),
             ];
-            assert_eq!(
-                Uivk::try_from_items(Revision::R0, items),
-                Err(ParseError::NotDefinedInRevision {
-                    typecode: Typecode::PQ_P2SH,
-                    revision: Revision::R0,
-                })
-            );
-        }
-
-        #[test]
-        fn r0_uivk_with_pq_p2sh_typecode_item_beside_p2pkh_item_and_partial_data_decodes() {
-            // The data is not a multiple of the 33-byte receiver length.
-            let unknown_item = Ivk::Unknown {
-                typecode: u32::from(DataTypecode::PqP2sh),
-                data: vec![0; 34],
+            let exp_error = ParseError::NotDefinedInRevision {
+                typecode: Typecode::ZIP273,
+                revision: Revision::R0,
             };
-            let items = vec![
-                Uitem::Data(Ivk::P2pkh([0; 65])),
-                Uitem::Data(Ivk::Orchard([0; 64])),
-                Uitem::Data(unknown_item),
-            ];
+
+            let constructed = Uivk::try_from_items(Revision::R0, items.clone());
+            // Construct the container directly, because `try_from_items` rejects it.
             let encoded = Uivk {
                 revision: Revision::R0,
-                items: items.clone(),
+                items,
             }
             .encode(&NetworkType::Main);
 
-            let (_, revision, decoded) = Uivk::decode(&encoded).unwrap();
-            assert_eq!(revision, Revision::R0);
-            assert_eq!(decoded.items_as_parsed(), &items[..]);
-            assert_eq!(decoded.encode(&NetworkType::Main), encoded);
-            assert_eq!(Uivk::try_from_items(Revision::R0, items), Ok(decoded));
+            assert_eq!(constructed.as_ref(), Err(&exp_error));
+            assert_eq!(Uivk::decode(&encoded), Err(exp_error));
         }
 
         #[test]
@@ -842,7 +801,7 @@ mod tests {
                 items: vec![
                     Uitem::Data(Ivk::Orchard([0; 64])),
                     Uitem::Data(Ivk::Unknown {
-                        typecode: u32::from(DataTypecode::PqP2sh),
+                        typecode: u32::from(DataTypecode::Zip273),
                         data: vec![0; 34],
                     }),
                 ],
@@ -852,13 +811,54 @@ mod tests {
             assert_matches!(Uivk::decode(&encoded), Err(ParseError::InvalidEncoding(_)));
         }
 
+        /// Constructs a list of one receiver.
+        fn one_receiver() -> Ivk {
+            let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [0; 32]);
+            Ivk::Zip273(Zip273Receivers::from_receivers(&[receiver]).unwrap())
+        }
+
+        /// Checks that both `try_from_items` and `decode` return `exp_error` for a Revision 2
+        /// UIVK with the given items.
+        fn check_rejected(mut items: Vec<Uitem<Ivk>>, exp_error: ParseError) {
+            let constructed = Uivk::try_from_items(Revision::R2, items.clone());
+
+            items.sort_unstable_by(Uitem::encoding_order);
+            let encoded = Uivk {
+                revision: Revision::R2,
+                items,
+            }
+            .encode(&NetworkType::Main);
+            let decoded = Uivk::decode(&encoded).map(|(_, _, uivk)| uivk);
+
+            let exp_result = Err(exp_error);
+            assert_eq!(constructed, exp_result);
+            assert_eq!(decoded, exp_result);
+        }
+
         #[test]
-        fn pq_p2sh_item_beside_p2pkh_p2sh_or_sapling_item_is_rejected() {
+        fn a_uivk_with_sapling_and_pq_p2sh_items_round_trips() {
+            let uivk = Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Ivk::Sapling([0; 64])),
+                    Uitem::Data(one_receiver()),
+                ],
+            )
+            .unwrap();
+            let encoded = uivk.encode(&NetworkType::Main);
+            assert_eq!(
+                Uivk::decode(&encoded),
+                Ok((NetworkType::Main, Revision::R2, uivk))
+            );
+        }
+
+        #[test]
+        fn a_legacy_transparent_item_beside_a_pq_p2sh_item_requires_a_mapping() {
             /// Chain code plus compressed pubkey.
             const KEY_INFO_LEN: usize = 65;
 
-            // A structurally valid P2SH viewing key item, so that the companion check
-            // and not the payload check rejects the container.
+            // A structurally valid P2SH viewing key item, so that the check for a mapping and
+            // not the payload check rejects the container.
             let p2sh_policy = {
                 let template = "sh(sortedmulti(2,@0/*,@1/*,@2/*))";
                 let n_keys = 3;
@@ -870,36 +870,69 @@ mod tests {
                 payload
             };
 
-            let pq_item = Ivk::PqP2sh(
-                PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
-                    PqScheme::BONSAI,
-                    [0; 32],
-                )])
-                .unwrap(),
-            );
-            for other in [
-                Ivk::P2pkh([0; 65]),
-                Ivk::P2sh(p2sh_policy),
-                Ivk::Sapling([0; 64]),
-            ] {
-                let other_typecode = other.typecode();
-                let mut items = vec![Uitem::Data(pq_item.clone()), Uitem::Data(other)];
-                assert_eq!(
-                    Uivk::try_from_items(Revision::R2, items.clone()),
-                    Err(ParseError::NotPermittedBesidePqP2sh(other_typecode))
-                );
+            for legacy in [Ivk::P2pkh([0; 65]), Ivk::P2sh(p2sh_policy)] {
+                let items = vec![Uitem::Data(one_receiver()), Uitem::Data(legacy)];
+                check_rejected(items.clone(), ParseError::MissingZip273IndexMapping);
 
-                items.sort_unstable_by(Uitem::encoding_order);
-                let encoded = Uivk {
-                    revision: Revision::R2,
-                    items,
-                }
-                .to_jumbled_bytes(Uivk::MAINNET_R2);
+                let mapping = MetadataItem::Zip273IndexMapping(Zip273IndexMapping::empty());
+                let with_mapping = items
+                    .into_iter()
+                    .chain(Some(Uitem::Metadata(mapping)))
+                    .collect();
+                let uivk = Uivk::try_from_items(Revision::R2, with_mapping).unwrap();
                 assert_eq!(
-                    Uivk::parse_internal(Uivk::MAINNET_R2, &encoded[..], Revision::R2),
-                    Err(ParseError::NotPermittedBesidePqP2sh(other_typecode))
+                    Uivk::decode(&uivk.encode(&NetworkType::Main)),
+                    Ok((NetworkType::Main, Revision::R2, uivk))
                 );
             }
+        }
+
+        #[test]
+        fn a_mapping_without_a_pq_p2sh_item_or_beyond_its_receivers_is_rejected() {
+            let mapping =
+                Zip273IndexMapping::from_records(&[Zip273IndexRecord::from_parts(0, 1).unwrap()])
+                    .unwrap();
+            let mapping = Uitem::Metadata(MetadataItem::Zip273IndexMapping(mapping));
+
+            check_rejected(
+                vec![Uitem::Data(Ivk::Orchard([0; 64])), mapping.clone()],
+                ParseError::UnexpectedZip273IndexMapping,
+            );
+            check_rejected(
+                vec![Uitem::Data(one_receiver()), mapping],
+                ParseError::InvalidZip273IndexMapping(
+                    Zip273IndexMappingError::ArrayIndexOutOfRange {
+                        array_index: 1,
+                        entry_count: 1,
+                    },
+                ),
+            );
+        }
+
+        #[test]
+        fn the_derivation_example_of_zip_316_encodes_a_receiver_and_an_empty_mapping() {
+            // The UIVK items that ZIP 316 derives from the partial policy export of ZIP 48.
+            const COMMITMENT: [u8; 32] = [
+                0x87, 0xa4, 0x7f, 0x16, 0x5b, 0x30, 0x28, 0xc1, 0x13, 0x4f, 0x11, 0xec, 0xf6, 0x7c,
+                0x37, 0x46, 0xc3, 0x2a, 0xbf, 0xd2, 0x60, 0x8f, 0x4e, 0x52, 0xf8, 0x9f, 0x9a, 0xc7,
+                0xb1, 0x64, 0xdd, 0x7a,
+            ];
+            let exp_encoding = [&[0x04, 0x21, 0x01][..], &COMMITMENT, &[0xE2, 0x00]].concat();
+
+            let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, COMMITMENT);
+            let receivers = Zip273Receivers::from_receivers(&[receiver]).unwrap();
+            let uivk = Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Ivk::Zip273(receivers)),
+                    Uitem::Metadata(MetadataItem::Zip273IndexMapping(Zip273IndexMapping::empty())),
+                ],
+            )
+            .unwrap();
+            let mut encoding = vec![];
+            uivk.write_raw_encoding(&mut encoding).unwrap();
+
+            assert_eq!(encoding, exp_encoding);
         }
 
         #[test]
@@ -908,9 +941,9 @@ mod tests {
             // which has no meaning in any revision.
             const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
 
-            let pq_item = Ivk::PqP2sh(
-                PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
-                    PqScheme::BONSAI,
+            let pq_item = Ivk::Zip273(
+                Zip273Receivers::from_receivers(&[Zip273Receiver::from_parts(
+                    Zip273Scheme::BONSAI,
                     [0; 32],
                 )])
                 .unwrap(),

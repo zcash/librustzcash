@@ -8,7 +8,7 @@ use ::transparent::{
     address::TransparentAddress,
     bundle::{OutPoint, TxOut, pq},
 };
-use zcash_address::{ZcashAddress, unified::PqP2shReceiver};
+use zcash_address::{ZcashAddress, unified::Zip273Receiver};
 use zcash_keys::{
     address::{Receiver, TransparentReceiver},
     keys::{
@@ -179,7 +179,7 @@ pub enum Recipient<AccountId> {
     #[cfg(feature = "transparent-inputs")]
     InternalPq {
         receiving_account: AccountId,
-        receiver: PqP2shReceiver,
+        receiver: Zip273Receiver,
     },
     /// A shielded output recorded against a wallet account. Used for
     /// same-account outputs such as change (`external_address` is `None`) and
@@ -415,7 +415,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
     pub fn from_pq_parts(
         outpoint: OutPoint,
         coin: pq::Output<Zatoshis>,
-        receiver: PqP2shReceiver,
+        receiver: Zip273Receiver,
         mined_height: Option<BlockHeight>,
         recipient_account: Option<AccountId>,
         recipient_key_scope: Option<TransparentKeyScope>,
@@ -1054,7 +1054,7 @@ mod transparent_coin_tests {
         bundle::{TxOut, pq, testing::arb_outpoint},
     };
     use proptest::prelude::*;
-    use zcash_address::unified::{PqP2shReceiver, PqScheme, testing::arb_pq_p2sh_receiver};
+    use zcash_address::unified::{Zip273Receiver, Zip273Scheme, testing::arb_zip273_receiver};
     use zcash_keys::address::{Address, TransparentReceiver};
     use zcash_primitives::transaction::{
         TxVersion,
@@ -1104,7 +1104,7 @@ mod transparent_coin_tests {
 
         #[test]
         fn pq_coin_requires_matching_receiver(
-            receiver in arb_pq_p2sh_receiver(),
+            receiver in arb_zip273_receiver(),
             value in arb_zatoshis(),
             outpoint in arb_outpoint(),
         ) {
@@ -1120,11 +1120,11 @@ mod transparent_coin_tests {
                     outpoint.clone(), coin.clone(), receiver, None, None, None, None,
                 )
             };
-            let wrong_scheme = PqScheme::from_u8(scheme.to_u8().wrapping_add(1));
+            let wrong_scheme = Zip273Scheme::from_u8(scheme.to_u8().wrapping_add(1));
             let mut wrong_commitment = commitment;
             wrong_commitment[0] ^= 1;
-            prop_assert!(make(PqP2shReceiver::from_parts(wrong_scheme, commitment)).is_none());
-            prop_assert!(make(PqP2shReceiver::from_parts(scheme, wrong_commitment)).is_none());
+            prop_assert!(make(Zip273Receiver::from_parts(wrong_scheme, commitment)).is_none());
+            prop_assert!(make(Zip273Receiver::from_parts(scheme, wrong_commitment)).is_none());
             let output = make(receiver).unwrap();
             prop_assert_eq!(output.coin(), &WalletTransparentCoin::Pq(coin));
             prop_assert_eq!(output.value(), value);
@@ -1142,7 +1142,7 @@ mod transparent_coin_tests {
             value in arb_zatoshis(),
             outpoint in arb_outpoint(),
         ) {
-            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitment);
             let coin = pq::Output::new(value, pq::Scheme::BONSAI, pq::Commitment::from_bytes(commitment));
             let output = WalletTransparentOutput::<u32>::from_pq_parts(
                 outpoint, coin, receiver, None, None, None, None,

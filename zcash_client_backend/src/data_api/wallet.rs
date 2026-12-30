@@ -118,7 +118,7 @@ use {
         builder::{NoPqKeys, PqSigner, PqSigningOutcome, PqSigningRequest},
         bundle::TxOut,
     },
-    zcash_address::unified::PqP2shReceiver,
+    zcash_address::unified::Zip273Receiver,
     zcash_keys::keys::transparent::pq::PqKeyIndex,
 };
 
@@ -148,7 +148,7 @@ use {
     serde::{Deserialize, Serialize},
     std::collections::BTreeMap,
     transparent::{
-        bundle::pq::Scheme as PqScheme,
+        bundle::pq::Scheme as Zip273Scheme,
         pczt::{Bip32Derivation, PqKeyOrigin as PcztPqKeyOrigin},
     },
     zcash_keys::keys::transparent::pq::{PqKeyOrigin, output_receiver},
@@ -2248,7 +2248,7 @@ enum TransparentBuildRecipient<AccountId> {
     #[cfg(feature = "transparent-inputs")]
     InternalPq {
         receiving_account: AccountId,
-        receiver: PqP2shReceiver,
+        receiver: Zip273Receiver,
     },
     /// Never constructed. Present only so that `AccountId` remains a used type parameter
     /// when `transparent-inputs` is disabled, in which case the two variants above (the
@@ -3950,7 +3950,7 @@ where
                     derivation.account_index(),
                     Scope::External,
                     key_index,
-                    PqScheme::BONSAI,
+                    Zip273Scheme::BONSAI,
                     mode,
                 );
                 Ok((
@@ -5737,7 +5737,7 @@ mod tests {
         sapling::prover::mock::{MockOutputProver, MockSpendProver},
         std::collections::BTreeMap,
         transparent::bundle::pq,
-        zcash_address::unified::{PqP2shReceiver, PqScheme},
+        zcash_address::unified::{Zip273Receiver, Zip273Scheme},
         zcash_primitives::transaction::fees::transparent::testing::SINGLE_KEY_INPUT_BYTES,
         zcash_protocol::consensus::{Network, Parameters as _},
         zip321::TransactionRequest,
@@ -5869,7 +5869,7 @@ mod tests {
             TransparentAddressMetadata::pq_p2sh(pq::PqKeyIndex::ZERO, Exposure::Unknown, None);
         wallet.add_transparent_metadata(account_id, legacy_input.recipient(), metadata);
         let commitment = [3; pq::COMMITMENT_BYTES];
-        let pq_receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+        let pq_receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitment);
         let pq_coin = receiver_output(&pq_receiver, value);
         let pq_input = WalletTransparentOutput::from_pq_parts(
             OutPoint::new([4; 32], 0),

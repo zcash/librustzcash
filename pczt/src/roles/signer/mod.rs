@@ -1421,7 +1421,7 @@ mod tests {
     use proptest::{array::uniform20, prelude::*};
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
     use transparent::address::TransparentAddress;
-    use zcash_address::unified::testing::arb_pq_p2sh_receiver;
+    use zcash_address::unified::testing::arb_zip273_receiver;
     use zcash_keys::address::Receiver;
     use zcash_protocol::{
         consensus::{
@@ -1501,8 +1501,8 @@ mod tests {
 
         #[test]
         fn a_pq_user_address_is_accepted_only_for_its_receiver_on_its_network(
-            exp_receiver in arb_pq_p2sh_receiver(),
-            other_receiver in arb_pq_p2sh_receiver(),
+            exp_receiver in arb_zip273_receiver(),
+            other_receiver in arb_zip273_receiver(),
             address_network in arb_network_type(),
             signer_network in arb_network_type(),
         ) {

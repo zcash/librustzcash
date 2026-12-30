@@ -4,7 +4,7 @@ use std::convert::Infallible;
 
 use assert_matches::assert_matches;
 use prost::Message;
-use zcash_address::unified::PqP2shReceiver;
+use zcash_address::unified::Zip273Receiver;
 use zcash_keys::{
     address::TransparentReceiver,
     keys::{
@@ -166,7 +166,7 @@ fn funded_wallet_on<Dsf: DataStoreFactory, C: TestCache>(
 fn provision<W: WalletWrite>(
     wallet: &mut W,
     account: <W as WalletRead>::AccountId,
-) -> PqP2shReceiver {
+) -> Zip273Receiver {
     match wallet
         .get_pq_receiver_for_index(account, PqKeyIndex::ZERO)
         .unwrap()

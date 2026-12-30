@@ -537,7 +537,7 @@ mod tests {
     ) -> Result<Vec<(Address, TransparentAddress, NonHardenedChildIndex)>, AddressGenerationError>
     {
         generate_address_list(
-            &ufvk.to_unified_incoming_viewing_key(),
+            &ufvk.to_unified_incoming_viewing_key().unwrap(),
             Some(ufvk),
             key_scope,
             UnifiedAddressRequest::ALLOW_ALL,

@@ -609,7 +609,7 @@ mod tests {
             PoolType::Transparent(TransparentPool::Legacy) => {
                 &[DataTypecode::P2pkh, DataTypecode::P2sh]
             }
-            PoolType::Transparent(TransparentPool::Zip273) => &[DataTypecode::PqP2sh],
+            PoolType::Transparent(TransparentPool::Zip273) => &[DataTypecode::Zip273],
             PoolType::Shielded(ShieldedPool::Sapling) => &[DataTypecode::Sapling],
             PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => {
                 &[DataTypecode::Orchard]
@@ -632,7 +632,7 @@ mod tests {
                     Uitem::Data(Receiver::P2sh(_)) => Some(DataTypecode::P2sh),
                     Uitem::Data(Receiver::Sapling(_)) => Some(DataTypecode::Sapling),
                     Uitem::Data(Receiver::Orchard(_)) => Some(DataTypecode::Orchard),
-                    Uitem::Data(Receiver::PqP2sh(_)) => Some(DataTypecode::PqP2sh),
+                    Uitem::Data(Receiver::Zip273(_)) => Some(DataTypecode::Zip273),
                     Uitem::Data(Receiver::Unknown { typecode, .. }) => {
                         Some(DataTypecode::Unknown(*typecode))
                     }
@@ -652,7 +652,7 @@ mod tests {
                 DataTypecode::P2sh,
                 DataTypecode::Sapling,
                 DataTypecode::Orchard,
-                DataTypecode::PqP2sh,
+                DataTypecode::Zip273,
             ]),
             1 => arb_unknown_typecode(),
         ];
@@ -702,7 +702,7 @@ mod tests {
 
             let held = receiver_kinds_of_address(&address);
             let holds_transparent = held.iter().any(|kind| {
-                matches!(kind, DataTypecode::P2pkh | DataTypecode::P2sh | DataTypecode::PqP2sh)
+                matches!(kind, DataTypecode::P2pkh | DataTypecode::P2sh | DataTypecode::Zip273)
             });
             let holds_shielded = held
                 .iter()

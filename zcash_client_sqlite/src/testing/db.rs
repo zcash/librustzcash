@@ -60,7 +60,7 @@ use transparent::bundle::pq::bonsai;
 use {
     crate::TransparentAddressMetadata,
     ::transparent::{address::TransparentAddress, bundle::OutPoint},
-    zcash_address::unified::PqP2shReceiver,
+    zcash_address::unified::Zip273Receiver,
     zcash_client_backend::fees::StandardFeeRule,
     zcash_keys::{
         address::TransparentReceiver,

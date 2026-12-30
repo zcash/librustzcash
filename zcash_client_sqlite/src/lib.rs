@@ -152,7 +152,7 @@ use {
     },
     ReceiverRequirement::*,
     std::time::SystemTime,
-    zcash_address::unified::PqP2shReceiver,
+    zcash_address::unified::Zip273Receiver,
     zcash_client_backend::{
         data_api::{
             CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
@@ -1771,7 +1771,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         &self,
         account: Self::AccountId,
         index: PqKeyIndex,
-    ) -> Result<Option<PqP2shReceiver>, Self::Error> {
+    ) -> Result<Option<Zip273Receiver>, Self::Error> {
         wallet::transparent::pq::receiver_for_index(self.conn.borrow(), account, index)
     }
 
@@ -2466,7 +2466,7 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         start: PqKeyIndex,
-        receivers: &[PqP2shReceiver],
+        receivers: &[Zip273Receiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         self.transactionally(|wdb| wdb.store_pq_p2sh_receivers(account_id, start, receivers))
     }
@@ -2625,7 +2625,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                 ),
                 key_source: key_source.map(|s| s.to_owned()),
             },
-            wallet::ViewingKey::Full(Box::new(ufvk)),
+            wallet::ViewingKey::full(ufvk)?,
             birthday,
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
@@ -2675,7 +2675,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                 ),
                 key_source: key_source.map(|s| s.to_owned()),
             },
-            wallet::ViewingKey::Full(Box::new(ufvk)),
+            wallet::ViewingKey::full(ufvk)?,
             birthday,
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
@@ -2709,7 +2709,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                 purpose,
                 key_source: key_source.map(|s| s.to_owned()),
             },
-            wallet::ViewingKey::Full(Box::new(ufvk.to_owned())),
+            wallet::ViewingKey::full(ufvk.to_owned())?,
             birthday,
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
@@ -3162,7 +3162,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         start: PqKeyIndex,
-        receivers: &[PqP2shReceiver],
+        receivers: &[Zip273Receiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         let account_ref = wallet::get_account_ref(self.conn.0, account_id)?;
         wallet::transparent::pq::store_receivers(
@@ -3337,7 +3337,7 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     #[cfg(feature = "transparent-inputs")]
     fn find_account_for_pq_p2sh_receiver(
         &self,
-        receiver: &PqP2shReceiver,
+        receiver: &Zip273Receiver,
     ) -> Result<Option<Self::AccountId>, Self::Error> {
         wallet::transparent::pq::account_for_receiver(self.conn.borrow(), receiver)
     }
@@ -4797,7 +4797,7 @@ mod tests {
         rusqlite::named_params,
         secp256k1::{PublicKey, SecretKey},
         std::{collections::BTreeSet, num::NonZeroU8},
-        zcash_address::unified::testing::arb_pq_p2sh_receiver,
+        zcash_address::unified::testing::arb_zip273_receiver,
         zcash_client_backend::{data_api::TransactionDataRequest, wallet::WalletTransparentOutput},
         zcash_keys::keys::transparent::{
             TransparentKeyScope,
@@ -5995,7 +5995,7 @@ mod tests {
         let usk =
             UnifiedSpendingKey::from_seed(st.network(), &seed, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
-        let full_uivk = ufvk.to_unified_incoming_viewing_key();
+        let full_uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         // Create a UIVK with only the Sapling component (a subset of the full UIVK).
         let sapling_only_uivk = UnifiedIncomingViewingKey::new(
@@ -6114,6 +6114,61 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn a_wallet_refuses_to_import_a_ufvk_with_an_unsupported_zip273_item() {
+        use zcash_address::unified::{
+            Encoding as _, Fvk, Revision, Typecode, Ufvk, Uitem, Zip273Fvk, Zip273Scheme,
+            Zip273ScriptPattern,
+        };
+        use zcash_keys::keys::IncomingViewingKeyError;
+
+        /// A script pattern that no ZIP assigns.
+        const UNASSIGNED_PATTERN: Zip273ScriptPattern = Zip273ScriptPattern::from_u8(0xFF);
+
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .build();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
+            None,
+        );
+        let usk =
+            UnifiedSpendingKey::from_seed(st.network(), &[0; 32], zip32::AccountId::ZERO).unwrap();
+        let orchard_fvk = usk
+            .to_unified_full_viewing_key()
+            .orchard()
+            .unwrap()
+            .to_bytes();
+        let pq_item =
+            Zip273Fvk::from_parts(Zip273Scheme::BONSAI, UNASSIGNED_PATTERN, 1, &[7; 32]).unwrap();
+        let container = Ufvk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Fvk::Orchard(orchard_fvk)),
+                Uitem::Data(Fvk::Zip273(pq_item)),
+            ],
+        )
+        .unwrap();
+        let ufvk = UnifiedFullViewingKey::parse(&container).unwrap();
+
+        let result = st.wallet_mut().import_account_ufvk(
+            "",
+            &ufvk,
+            &birthday,
+            AccountPurpose::ViewOnly,
+            None,
+        );
+
+        assert!(matches!(
+            result,
+            Err(SqliteClientError::UnsupportedViewingKey(
+                IncomingViewingKeyError::UnsupportedItem(Typecode::ZIP273)
+            ))
+        ));
+        assert_eq!(st.wallet().get_account_ids().unwrap(), vec![]);
+    }
+
     /// A UIVK-only account (imported via `ViewingKey::Incoming`, so it has no
     /// UFVK) whose UIVK includes a transparent component must be able to generate
     /// new unified addresses that require a transparent receiver.
@@ -6133,7 +6188,7 @@ mod tests {
         let usk =
             UnifiedSpendingKey::from_seed(st.network(), &seed, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
-        let full_uivk = ufvk.to_unified_incoming_viewing_key();
+        let full_uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
         assert!(
             full_uivk.p2pkh().is_some(),
             "the test requires the UIVK to have a transparent component"
@@ -6220,7 +6275,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    crate::wallet::ViewingKey::Full(Box::new(ufvk)),
+                    crate::wallet::ViewingKey::full(ufvk)?,
                     &birthday,
                     &GapLimits::default(),
                 )
@@ -6270,7 +6325,7 @@ mod tests {
         let usk =
             UnifiedSpendingKey::from_seed(st.network(), &seed, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
-        let full_uivk = ufvk.to_unified_incoming_viewing_key();
+        let full_uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
 
         // Create a UIVK with only Sapling (a strict subset of the full UIVK).
         let sapling_only_uivk = UnifiedIncomingViewingKey::new(
@@ -6340,7 +6395,7 @@ mod tests {
         #[test]
         fn unsupported_pq_receiver_has_no_metadata_or_schedule_and_rolls_back_exposure(
             prev_hash in arb_block_hash(),
-            pq in arb_pq_p2sh_receiver(),
+            pq in arb_zip273_receiver(),
             offset_seconds in 1..=3600u32,
         ) {
             let mut st = TestBuilder::new()
@@ -6385,7 +6440,7 @@ mod tests {
         #[test]
         fn untracked_pq_coin_does_not_advance_the_chain_tip(
             prev_hash in arb_block_hash(),
-            pq in arb_pq_p2sh_receiver(),
+            pq in arb_zip273_receiver(),
             value in arb_zatoshis(),
         ) {
             let mut st = TestBuilder::new()

@@ -15,7 +15,7 @@ use zcash_protocol::consensus;
 #[cfg(feature = "transparent-inputs")]
 use zcash_keys::keys::transparent::IncomingViewingKey as _;
 
-use crate::wallet::init::WalletMigrationError;
+use crate::{error::SqliteClientError, wallet::init::WalletMigrationError};
 
 use super::standalone_p2sh;
 
@@ -65,6 +65,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                     ))
                 })?;
                 ufvk.to_unified_incoming_viewing_key()
+                    .map_err(SqliteClientError::UnsupportedViewingKey)?
             } else {
                 zcash_keys::keys::UnifiedIncomingViewingKey::decode(&self.params, &uivk_str)
                     .map_err(|e| {
@@ -256,7 +257,7 @@ mod tests {
             UnifiedSpendingKey::from_seed(&network, &seed_bytes, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
         let ufvk_str = ufvk.encode(&network).unwrap();
-        let uivk_str = ufvk.to_unified_incoming_viewing_key().encode(&network).unwrap();
+        let uivk_str = ufvk.to_unified_incoming_viewing_key().unwrap().encode(&network).unwrap();
 
         db_data
             .conn
@@ -336,7 +337,7 @@ mod tests {
             UnifiedSpendingKey::from_seed(&network, &seed_bytes, zip32::AccountId::ZERO).unwrap();
         let ufvk = usk.to_unified_full_viewing_key();
         let ufvk_str = ufvk.encode(&network).unwrap();
-        let uivk_str = ufvk.to_unified_incoming_viewing_key().encode(&network).unwrap();
+        let uivk_str = ufvk.to_unified_incoming_viewing_key().unwrap().encode(&network).unwrap();
 
         db_data
             .conn

@@ -38,7 +38,7 @@ use crate::{
 use {
     crate::wallet::WalletTransparentOutput,
     transparent::address::TransparentAddress,
-    zcash_address::unified::PqP2shReceiver,
+    zcash_address::unified::Zip273Receiver,
     zcash_keys::{
         address::TransparentReceiver,
         keys::{
@@ -226,7 +226,7 @@ pub trait LowLevelWalletRead {
     #[cfg(feature = "transparent-inputs")]
     fn find_account_for_pq_p2sh_receiver(
         &self,
-        receiver: &PqP2shReceiver,
+        receiver: &Zip273Receiver,
     ) -> Result<Option<Self::AccountId>, Self::Error>;
 
     /// Finds the set of accounts that either provide inputs to or receive outputs from any of the

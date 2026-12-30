@@ -13,7 +13,10 @@ use zip32::fingerprint::SeedFingerprint;
 use super::{
     add_account_birthdays, receiving_key_scopes, v_transactions_note_uniqueness, wallet_summaries,
 };
-use crate::wallet::{account_kind_code, init::WalletMigrationError};
+use crate::{
+    error::SqliteClientError,
+    wallet::{account_kind_code, init::WalletMigrationError},
+};
 
 /// The migration that switched from presumed seed-derived account IDs to supporting
 /// HD accounts and all sorts of imported keys.
@@ -174,6 +177,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
 
                     let uivk = ufvk_parsed
                         .to_unified_incoming_viewing_key()
+                        .map_err(SqliteClientError::UnsupportedViewingKey)?
                         .encode(&self.params)?;
 
                     #[cfg(feature = "orchard")]

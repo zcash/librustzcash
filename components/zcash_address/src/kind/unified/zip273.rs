@@ -14,9 +14,9 @@ use core::fmt;
 /// The length in bytes of a format 0 commitment.
 const COMMITMENT_LEN: usize = 32;
 
-/// The length in bytes of an encoded [`PqP2shReceiver`]: one scheme byte, then the
+/// The length in bytes of an encoded [`Zip273Receiver`]: one scheme byte, then the
 /// commitment.
-pub(crate) const PQ_P2SH_RECEIVER_LEN: usize = 1 + COMMITMENT_LEN;
+pub(crate) const ZIP273_RECEIVER_LEN: usize = 1 + COMMITMENT_LEN;
 
 /// The identifier of a signature scheme within post-quantum output format 0.
 ///
@@ -25,13 +25,13 @@ pub(crate) const PQ_P2SH_RECEIVER_LEN: usize = 1 + COMMITMENT_LEN;
 /// of a transaction that pays the receiver, that transaction is invalid. The sender then
 /// keeps the funds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PqScheme(u8);
+pub struct Zip273Scheme(u8);
 
-impl PqScheme {
+impl Zip273Scheme {
     /// The Bonsai hash-based signature scheme, as specified in [ZIP 274].
     ///
     /// [ZIP 274]: https://zips.z.cash/zip-0274
-    pub const BONSAI: PqScheme = PqScheme(1);
+    pub const BONSAI: Zip273Scheme = Zip273Scheme(1);
 
     /// Constructs a scheme identifier from its encoding.
     ///
@@ -44,7 +44,7 @@ impl PqScheme {
     ///
     /// Side effects: None.
     pub const fn from_u8(value: u8) -> Self {
-        PqScheme(value)
+        Zip273Scheme(value)
     }
 
     /// Returns the encoding of this scheme identifier.
@@ -67,9 +67,9 @@ impl PqScheme {
 /// scheme and the commitment of the receiver unchanged. The sender does not need to
 /// know the scheme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PqP2shReceiver(pub(crate) [u8; PQ_P2SH_RECEIVER_LEN]);
+pub struct Zip273Receiver(pub(crate) [u8; ZIP273_RECEIVER_LEN]);
 
-impl PqP2shReceiver {
+impl Zip273Receiver {
     /// Constructs a receiver from its scheme and its commitment.
     ///
     /// Preconditions: None.
@@ -81,11 +81,11 @@ impl PqP2shReceiver {
     /// Outputs: the receiver.
     ///
     /// Side effects: None.
-    pub fn from_parts(scheme: PqScheme, commitment: [u8; COMMITMENT_LEN]) -> Self {
-        let mut bytes = [0u8; PQ_P2SH_RECEIVER_LEN];
+    pub fn from_parts(scheme: Zip273Scheme, commitment: [u8; COMMITMENT_LEN]) -> Self {
+        let mut bytes = [0u8; ZIP273_RECEIVER_LEN];
         bytes[0] = scheme.to_u8();
         bytes[1..].copy_from_slice(&commitment);
-        PqP2shReceiver(bytes)
+        Zip273Receiver(bytes)
     }
 
     /// Constructs a receiver from its encoding as the data of a Unified Address item.
@@ -98,8 +98,8 @@ impl PqP2shReceiver {
     /// Outputs: the receiver. Every value of `bytes` encodes a receiver.
     ///
     /// Side effects: None.
-    pub fn from_bytes(bytes: [u8; PQ_P2SH_RECEIVER_LEN]) -> Self {
-        PqP2shReceiver(bytes)
+    pub fn from_bytes(bytes: [u8; ZIP273_RECEIVER_LEN]) -> Self {
+        Zip273Receiver(bytes)
     }
 
     /// Returns the signature scheme of this receiver.
@@ -111,8 +111,8 @@ impl PqP2shReceiver {
     /// Outputs: the scheme that a sender copies into the output.
     ///
     /// Side effects: None.
-    pub fn scheme(&self) -> PqScheme {
-        PqScheme(self.0[0])
+    pub fn scheme(&self) -> Zip273Scheme {
+        Zip273Scheme(self.0[0])
     }
 
     /// Returns the commitment of this receiver.
@@ -139,7 +139,7 @@ impl PqP2shReceiver {
     /// Outputs: the scheme byte, then the 32-byte commitment.
     ///
     /// Side effects: None.
-    pub fn to_bytes(&self) -> [u8; PQ_P2SH_RECEIVER_LEN] {
+    pub fn to_bytes(&self) -> [u8; ZIP273_RECEIVER_LEN] {
         self.0
     }
 }
@@ -148,26 +148,31 @@ impl PqP2shReceiver {
 /// Unified Incoming Viewing Key carries.
 ///
 /// A watch-only wallet cannot derive a post-quantum receiver from a key. The holder of
-/// the spending keys therefore exports the receivers themselves. A Unified Address
-/// derived at index `j` contains the receiver at position `j` of the list. No such
-/// address exists at an index at or beyond the length of the list.
+/// the spending keys therefore exports the receivers themselves.
+///
+/// If the viewing key holds a [`Zip273IndexMapping`], the mapping gives the position in the
+/// list of the receiver for a Unified Address at each diversifier index. If the viewing key
+/// holds no mapping, a Unified Address at index `j` contains the receiver at position `j`,
+/// and no such address exists at an index at or beyond the length of the list.
+///
+/// [`Zip273IndexMapping`]: super::Zip273IndexMapping
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct PqP2shReceivers(Vec<u8>);
+pub struct Zip273Receivers(Vec<u8>);
 
-impl PqP2shReceivers {
+impl Zip273Receivers {
     /// Constructs a list of receivers.
     ///
     /// Preconditions: None.
     ///
     /// Inputs:
-    /// - `receivers`: the receivers, in the order of the indices that they serve.
+    /// - `receivers`: the receivers, in the order of their positions in the list.
     ///
     /// Outputs: the list, or `None` if `receivers` is empty.
     ///
     /// Side effects: None.
-    pub fn from_receivers(receivers: &[PqP2shReceiver]) -> Option<Self> {
+    pub fn from_receivers(receivers: &[Zip273Receiver]) -> Option<Self> {
         (!receivers.is_empty())
-            .then(|| PqP2shReceivers(receivers.iter().flat_map(|r| r.0).collect()))
+            .then(|| Zip273Receivers(receivers.iter().flat_map(|r| r.0).collect()))
     }
 
     /// Constructs a list of receivers from its encoding as the data of a Unified
@@ -183,8 +188,8 @@ impl PqP2shReceivers {
     ///
     /// Side effects: None.
     pub fn from_bytes(data: &[u8]) -> Option<Self> {
-        (!data.is_empty() && data.len().is_multiple_of(PQ_P2SH_RECEIVER_LEN))
-            .then(|| PqP2shReceivers(data.to_vec()))
+        (!data.is_empty() && data.len().is_multiple_of(ZIP273_RECEIVER_LEN))
+            .then(|| Zip273Receivers(data.to_vec()))
     }
 
     /// Returns the encoding of this list as the data of a Unified Incoming Viewing Key
@@ -212,13 +217,13 @@ impl PqP2shReceivers {
     /// `false` otherwise. A list is a prefix of itself.
     ///
     /// Side effects: None.
-    pub fn is_prefix_of(&self, other: &PqP2shReceivers) -> bool {
+    pub fn is_prefix_of(&self, other: &Zip273Receivers) -> bool {
         // Every encoded receiver has the same length, so a prefix of the encoding is a
         // prefix of the list.
         other.0.starts_with(&self.0)
     }
 
-    /// Returns the receiver for a Unified Address at the given index.
+    /// Returns the receiver at the given position in the list.
     ///
     /// Preconditions: None.
     ///
@@ -229,11 +234,11 @@ impl PqP2shReceivers {
     /// the list.
     ///
     /// Side effects: None.
-    pub fn get(&self, index: usize) -> Option<PqP2shReceiver> {
+    pub fn get(&self, index: usize) -> Option<Zip273Receiver> {
         self.encoded_receivers()
             .get(index)
             .copied()
-            .map(PqP2shReceiver)
+            .map(Zip273Receiver)
     }
 
     /// Returns the receivers of this list.
@@ -246,12 +251,17 @@ impl PqP2shReceivers {
     /// receiver.
     ///
     /// Side effects: None.
-    pub fn receivers(&self) -> impl Iterator<Item = PqP2shReceiver> + '_ {
-        self.encoded_receivers().iter().copied().map(PqP2shReceiver)
+    pub fn receivers(&self) -> impl Iterator<Item = Zip273Receiver> + '_ {
+        self.encoded_receivers().iter().copied().map(Zip273Receiver)
+    }
+
+    /// Returns the number of receivers in this list.
+    pub(super) fn entry_count(&self) -> u64 {
+        self.encoded_receivers().len() as u64
     }
 
     /// Returns the encodings of the receivers of this list, in index order.
-    fn encoded_receivers(&self) -> &[[u8; PQ_P2SH_RECEIVER_LEN]] {
+    fn encoded_receivers(&self) -> &[[u8; ZIP273_RECEIVER_LEN]] {
         // Every constructor rejects data of a length that is not a multiple of 33 bytes,
         // so no bytes remain.
         let (receivers, _) = self.0.as_chunks();
@@ -261,9 +271,9 @@ impl PqP2shReceivers {
 
 /// The output omits the receivers. Together, the receivers identify the payment
 /// addresses of one wallet.
-impl fmt::Debug for PqP2shReceivers {
+impl fmt::Debug for Zip273Receivers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("PqP2shReceivers").field(&"...").finish()
+        f.debug_tuple("Zip273Receivers").field(&"...").finish()
     }
 }
 
@@ -273,14 +283,14 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{PqP2shReceiver, PqP2shReceivers, PqScheme};
-    use crate::kind::unified::address::testing::arb_pq_p2sh_receivers;
+    use super::{Zip273Receiver, Zip273Receivers, Zip273Scheme};
+    use crate::kind::unified::address::testing::arb_zip273_receivers;
 
     proptest! {
         #[test]
         fn receiver_list_prefix_is_the_list_order_on_receivers(
-            first in arb_pq_p2sh_receivers(),
-            second in arb_pq_p2sh_receivers(),
+            first in arb_zip273_receivers(),
+            second in arb_zip273_receivers(),
         ) {
             let first_receivers: Vec<_> = first.receivers().collect();
             let second_receivers: Vec<_> = second.receivers().collect();
@@ -291,13 +301,13 @@ mod tests {
 
             // Every non-empty prefix of a list, and the list itself, is a prefix.
             for len in 1..=first_receivers.len() {
-                let prefix = PqP2shReceivers::from_receivers(&first_receivers[..len]).unwrap();
+                let prefix = Zip273Receivers::from_receivers(&first_receivers[..len]).unwrap();
                 prop_assert!(prefix.is_prefix_of(&first));
             }
 
             // A list is a prefix of its extension, and an extension by at least one
             // receiver is not a prefix of the list.
-            let extended = PqP2shReceivers::from_receivers(
+            let extended = Zip273Receivers::from_receivers(
                 &[first_receivers.as_slice(), second_receivers.as_slice()].concat(),
             )
             .unwrap();
@@ -308,32 +318,32 @@ mod tests {
 
     #[test]
     fn receiver_parts_survive_construction() {
-        let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [7; 32]);
-        assert_eq!(receiver.scheme(), PqScheme::BONSAI);
+        let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [7; 32]);
+        assert_eq!(receiver.scheme(), Zip273Scheme::BONSAI);
         assert_eq!(receiver.commitment(), &[7; 32]);
-        assert_eq!(PqP2shReceiver::from_bytes(receiver.to_bytes()), receiver);
+        assert_eq!(Zip273Receiver::from_bytes(receiver.to_bytes()), receiver);
     }
 
     #[test]
     fn receiver_list_debug_output_omits_the_receivers() {
-        let receivers = PqP2shReceivers::from_receivers(&[
-            PqP2shReceiver::from_parts(PqScheme::BONSAI, [7; 32]),
-            PqP2shReceiver::from_parts(PqScheme::BONSAI, [8; 32]),
+        let receivers = Zip273Receivers::from_receivers(&[
+            Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [7; 32]),
+            Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [8; 32]),
         ])
         .unwrap();
-        assert_eq!(format!("{receivers:?}"), "PqP2shReceivers(\"...\")");
+        assert_eq!(format!("{receivers:?}"), "Zip273Receivers(\"...\")");
     }
 
     #[test]
     fn empty_receiver_list_is_rejected() {
-        assert_eq!(PqP2shReceivers::from_receivers(&[]), None);
-        assert_eq!(PqP2shReceivers::from_bytes(&[]), None);
+        assert_eq!(Zip273Receivers::from_receivers(&[]), None);
+        assert_eq!(Zip273Receivers::from_bytes(&[]), None);
     }
 
     #[test]
     fn receiver_list_data_with_partial_receiver_is_rejected() {
-        assert_eq!(PqP2shReceivers::from_bytes(&[0; 32]), None);
-        assert_eq!(PqP2shReceivers::from_bytes(&[0; 34]), None);
-        assert_eq!(PqP2shReceivers::from_bytes(&[0; 65]), None);
+        assert_eq!(Zip273Receivers::from_bytes(&[0; 32]), None);
+        assert_eq!(Zip273Receivers::from_bytes(&[0; 34]), None);
+        assert_eq!(Zip273Receivers::from_bytes(&[0; 65]), None);
     }
 }

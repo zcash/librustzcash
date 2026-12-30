@@ -204,7 +204,7 @@ mod tests {
                     ":seed_fingerprint": &SEED_FINGERPRINT[..],
                     ":account_index": ZIP32_ACCOUNT_INDEX,
                     ":ufvk": ufvk.encode(&NETWORK).unwrap(),
-                    ":uivk": ufvk.to_unified_incoming_viewing_key().encode(&NETWORK).unwrap(),
+                    ":uivk": ufvk.to_unified_incoming_viewing_key().unwrap().encode(&NETWORK).unwrap(),
                     ":birthday_height": BIRTHDAY_HEIGHT,
                 ],
             )

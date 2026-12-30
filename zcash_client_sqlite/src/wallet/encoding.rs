@@ -409,7 +409,7 @@ impl TryFromAddress for ReceiverFlags {
                 Receiver::Sapling(_) => result |= ReceiverFlags::SAPLING,
                 Receiver::P2pkh(_) => result |= ReceiverFlags::P2PKH,
                 Receiver::P2sh(_) => result |= ReceiverFlags::P2SH,
-                Receiver::PqP2sh(_) => result |= ReceiverFlags::PQ_P2SH,
+                Receiver::Zip273(_) => result |= ReceiverFlags::PQ_P2SH,
                 Receiver::Unknown { .. } => {}
             }
         }
@@ -471,7 +471,7 @@ mod tests {
     use proptest::prelude::*;
     use zcash_address::{
         TryFromAddress,
-        unified::{self, Encoding as _, PqP2shReceiver, PqScheme, Revision, Uitem},
+        unified::{self, Encoding as _, Revision, Uitem, Zip273Receiver, Zip273Scheme},
     };
     use zcash_keys::{address::UnifiedAddress, keys::ReceiverRequirements};
     use zcash_protocol::{PoolType, ShieldedPool, consensus::NetworkType, testing::arb_pool_type};
@@ -582,8 +582,8 @@ mod tests {
     fn address_with_pq_p2sh_receiver_has_pq_p2sh_flag() {
         let container = unified::Address::try_from_items(
             Revision::R2,
-            vec![Uitem::Data(unified::Receiver::PqP2sh(
-                PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5A; 32]),
+            vec![Uitem::Data(unified::Receiver::Zip273(
+                Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [0x5A; 32]),
             ))],
         )
         .unwrap();

@@ -282,8 +282,12 @@ pub(crate) enum ViewingKey {
     /// A full viewing key.
     ///
     /// This is available to derived accounts, as well as accounts directly imported as
-    /// full viewing keys.
-    Full(Box<UnifiedFullViewingKey>),
+    /// full viewing keys. Use [`ViewingKey::full`] to construct this variant.
+    Full {
+        ufvk: Box<UnifiedFullViewingKey>,
+        /// The incoming viewing key derived from `ufvk`.
+        uivk: Box<UnifiedIncomingViewingKey>,
+    },
 
     /// An incoming viewing key.
     ///
@@ -354,17 +358,37 @@ impl zcash_client_backend::data_api::Account for Account {
 }
 
 impl ViewingKey {
+    /// Constructs the viewing key of an account from the full viewing key of the account.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `ufvk`: the full viewing key of the account.
+    ///
+    /// Outputs: the viewing key, or [`SqliteClientError::UnsupportedViewingKey`] if
+    /// `zcash_keys` cannot derive the incoming viewing key of `ufvk`.
+    ///
+    /// Side effects: None.
+    pub(crate) fn full(ufvk: UnifiedFullViewingKey) -> Result<Self, SqliteClientError> {
+        let uivk = ufvk
+            .to_unified_incoming_viewing_key()
+            .map_err(SqliteClientError::UnsupportedViewingKey)?;
+        Ok(ViewingKey::Full {
+            ufvk: Box::new(ufvk),
+            uivk: Box::new(uivk),
+        })
+    }
+
     fn ufvk(&self) -> Option<&UnifiedFullViewingKey> {
         match self {
-            ViewingKey::Full(ufvk) => Some(ufvk),
+            ViewingKey::Full { ufvk, .. } => Some(ufvk),
             ViewingKey::Incoming(_) => None,
         }
     }
 
     fn uivk(&self) -> UnifiedIncomingViewingKey {
         match self {
-            ViewingKey::Full(ufvk) => ufvk.as_ref().to_unified_incoming_viewing_key(),
-            ViewingKey::Incoming(uivk) => uivk.as_ref().clone(),
+            ViewingKey::Full { uivk, .. } | ViewingKey::Incoming(uivk) => uivk.as_ref().clone(),
         }
     }
 }
@@ -509,10 +533,10 @@ pub(crate) fn add_account<P: consensus::Parameters>(
         // Upgrading the key leaves the account's scan start unchanged.
         check_birthday(existing_account.birthday())?;
         match (&viewing_key, existing_account.ufvk()) {
-            (ViewingKey::Full(new_ufvk), _) => {
+            (ViewingKey::Full { ufvk: new_ufvk, .. }, _) => {
                 // FVK import over an existing account. The upgrade function
                 // validates that the new FVK strictly adds capability.
-                return upgrade_account_ufvk(conn, params, &existing_account, new_ufvk);
+                return upgrade_account_ufvk(conn, params, &existing_account, new_ufvk, &uivk);
             }
             (ViewingKey::Incoming(_), Some(_)) => {
                 // IVK-over-FVK: the existing account already has full viewing
@@ -2125,14 +2149,14 @@ fn parse_account_row<P: consensus::Parameters>(
 
     let ufvk_str: Option<String> = row.get("ufvk")?;
     let viewing_key = if let Some(ufvk_str) = ufvk_str {
-        ViewingKey::Full(Box::new(
+        ViewingKey::full(
             UnifiedFullViewingKey::decode(params, &ufvk_str).map_err(|e| {
                 SqliteClientError::CorruptedData(format!(
                     "Could not decode unified full viewing key for account {}: {}",
                     account_uuid.0, e
                 ))
             })?,
-        ))
+        )?
     } else {
         let uivk_str: String = row.get("uivk")?;
         ViewingKey::Incoming(Box::new(
@@ -2224,7 +2248,9 @@ pub(crate) fn get_account_for_ufvk<P: consensus::Parameters>(
     params: &P,
     ufvk: &UnifiedFullViewingKey,
 ) -> Result<Option<Account>, SqliteClientError> {
-    let uivk = ufvk.to_unified_incoming_viewing_key();
+    let uivk = ufvk
+        .to_unified_incoming_viewing_key()
+        .map_err(SqliteClientError::UnsupportedViewingKey)?;
     get_account_for_uivk(conn, params, &uivk)
 }
 
@@ -2297,6 +2323,7 @@ fn upgrade_account_ufvk<P: consensus::Parameters>(
     params: &P,
     existing_account: &Account,
     ufvk: &UnifiedFullViewingKey,
+    uivk: &UnifiedIncomingViewingKey,
 ) -> Result<Account, SqliteClientError> {
     let existing_uivk = existing_account.uivk();
 
@@ -2316,9 +2343,8 @@ fn upgrade_account_ufvk<P: consensus::Parameters>(
 
     let account_id = existing_account.internal_id();
     let ufvk_encoded = ufvk.encode(params)?;
-    let uivk = ufvk.to_unified_incoming_viewing_key();
     let uivk_encoded = uivk.encode(params)?;
-    let ivk_cache = IvkItemCache::from_uivk(&uivk);
+    let ivk_cache = IvkItemCache::from_uivk(uivk);
 
     // The viewing key of a ZIP 48 account is fixed by its descriptor, so it is never upgraded.
     let rows_affected = conn.execute(
@@ -2504,7 +2530,7 @@ pub(crate) fn get_derived_account<P: consensus::Parameters>(
                     ),
                     key_source,
                 },
-                viewing_key: ViewingKey::Full(Box::new(ufvk)),
+                viewing_key: ViewingKey::full(ufvk)?,
                 birthday,
             })
         },
@@ -10131,7 +10157,8 @@ mod tests {
         use rusqlite::named_params;
         use transparent::address::TransparentAddress;
         use zcash_address::unified::{
-            Encoding as _, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision, Uitem, Uivk,
+            Encoding as _, Ivk, Revision, Uitem, Uivk, Zip273Receiver, Zip273Receivers,
+            Zip273Scheme,
         };
         use zcash_client_backend::data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, ChangeReceivers,
@@ -10307,13 +10334,13 @@ mod tests {
         fn pq_p2sh_only_account_reports_no_satisfiable_receiver() {
             let (mut st, birthday) = test_state();
             let commitments = draw((uniform32(any::<u8>()), uniform32(any::<u8>())));
-            let receivers = PqP2shReceivers::from_receivers(&[
-                PqP2shReceiver::from_parts(PqScheme::BONSAI, commitments.0),
-                PqP2shReceiver::from_parts(PqScheme::BONSAI, commitments.1),
+            let receivers = Zip273Receivers::from_receivers(&[
+                Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitments.0),
+                Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitments.1),
             ])
             .unwrap();
             let container =
-                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::PqP2sh(receivers))])
+                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::Zip273(receivers))])
                     .unwrap();
             let network_type: NetworkType = st.network().network_type();
             let uivk =
