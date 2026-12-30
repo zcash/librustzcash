@@ -33,7 +33,7 @@ The module holds these theorems:
   the fixed context (`SearchContext.params_queried`, `SearchContext.params_policy`);
 * the value pools of the request are the permitted value pools when the request names no ephemeral
   receiver (`SearchContext.requestPools_of_no_ephemeral`), and no value pool otherwise
-  (`SearchContext.requestPools_eq_true_iff`);
+  (`SearchContext.requestPools_eq_true_iff`, `SearchContext.requestPools_of_ephemeral`);
 * a value pool has queries exactly when it is usable, is a value pool of the request and has a cap
   of at least 1 (`SearchContext.queried_eq_true_iff`); the transparent source classes are the
   permitted transparent input classes, without the classes with coinbase outputs when the payouts
@@ -46,6 +46,8 @@ The module holds these theorems:
   the fixed context has them (`SearchContext.Guarantees.withDustAction`);
 * the fixed context with or without a change memo (`SearchContext.withMemo`) is the fixed context
   itself when the value for the change memo is the same (`SearchContext.withMemo_eq_self`).
+
+The fixed context with other permitted value pools is `SearchContext.withPermitted`.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -275,6 +277,17 @@ value pools. -/
 theorem requestPools_of_no_ephemeral {sc : SearchContext}
     (h : sc.transparentSources.ephemeralReceivers = 0) : sc.requestPools = sc.permitted :=
   funext fun x => by rw [requestPools, decide_eq_true h, Bool.true_and]
+
+/-- When the request names an ephemeral receiver, no value pool is a value pool of the request. -/
+theorem requestPools_of_ephemeral {sc : SearchContext}
+    (h : 1 ≤ sc.transparentSources.ephemeralReceivers) (x : Pool) : sc.requestPools x = false :=
+  Bool.eq_false_iff.mpr fun hx => Nat.ne_of_gt h ((sc.requestPools_eq_true_iff x).mp hx).1
+
+/-- The fixed context with other permitted value pools. The argument `sc` is the fixed context, and
+`pools` is the value pools that the spend policy of the caller permits. Every other value is that of
+`sc`. -/
+def withPermitted (sc : SearchContext) (pools : PoolSet) : SearchContext :=
+  { sc with permitted := pools }
 
 /-! ## The value pools with queries and the parameters of the call -/
 

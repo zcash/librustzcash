@@ -21,9 +21,9 @@ outputs from a view (`notesAndOutputs`), written-out lists of notes (`notesByVal
 `ResidualCases`, `AllFundsDeliveryCases`, `AllFundsSplitCases`, `AllFundsFreeInputCases`,
 `AllFundsFinalCases`, `AllFundsCases`, `AllFundsViewCases`, `AllFundsFailureFixtures`,
 `AllFundsFailureCases`, `EverythingCases`, `AllFundsPathCases`, `PostQuantumOutputCases`,
-`AllFundsFirstGreatestCases` and `AllFundsWorkCases` use these values. The root module
-`InputSelection` and the model modules import no example module. `lake build` checks every example
-module. -/
+`AllFundsFirstGreatestCases`, `AllFundsWorkCases` and `EphemeralReceiverCases` use these values. The
+root module `InputSelection` and the model modules import no example module. `lake build` checks
+every example module. -/
 
 namespace InputSelection.Examples.AllFundsFixtures
 

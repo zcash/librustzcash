@@ -24,6 +24,7 @@ threshold.
 
 The module also defines:
 
+* the request with other permitted value pools (`AllFundsRequest.withPermitted`);
 * the layout and the mode fee for spend counts (`AllFundsRequest.layoutOf`,
   `AllFundsRequest.modeFee`), and whether spend counts are within the limits and the bound of the
   request (`AllFundsRequest.withinLimits`). Smaller spend counts are within the limits when greater
@@ -95,6 +96,12 @@ structure AllFundsRequest where
   pathBound : PathBound
 
 namespace AllFundsRequest
+
+/-- The request with other permitted value pools. The argument `q` is the request, and `pools` is
+the value pools that the spend policy of the caller permits. The fixed context is
+`q.context.withPermitted pools`, and every other value is that of `q`. -/
+def withPermitted (q : AllFundsRequest) (pools : PoolSet) : AllFundsRequest :=
+  { q with context := q.context.withPermitted pools }
 
 /-- The fixed context with the residual output at a value. The argument `q` is the request, and `r`
 is the value. The result has the payouts `q.residualOutput.payouts q.context.payouts r`. For every

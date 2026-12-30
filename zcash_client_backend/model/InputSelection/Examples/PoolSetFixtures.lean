@@ -5,8 +5,9 @@ import InputSelection.Basic
 
 The sets of all value pools but one that several example modules use (`notIronwood`, `notOrchard`).
 The modules `AdmissibleCases`, `GuaranteeCases`, `LayoutCases`, `PaddingCases`,
-`PaddingSearchCases` and `EverythingCases` use these values. The root module `InputSelection` and
-the model modules import no example module. `lake build` checks every example module.
+`PaddingSearchCases`, `EverythingCases` and `EphemeralReceiverCases` use these values. The root
+module `InputSelection` and the model modules import no example module. `lake build` checks every
+example module.
 -/
 
 namespace InputSelection.Examples.PoolSetFixtures

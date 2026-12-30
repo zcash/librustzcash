@@ -31,7 +31,8 @@ The module defines:
 * the candidate of a choice of counts (`AllFundsRequest.candidateOf`): the first inputs of each
   list, as many as the choice has.
 
-The module holds these theorems: the membership of the named classes, each once
+The module holds these theorems: a value pool that is no value pool of the request is not named
+(`AllFundsRequest.namedPool_eq_false`), the membership of the named classes, each once
 (`AllFundsRequest.notes_mem_classes_iff`, `AllFundsRequest.transparent_mem_classes_iff`,
 `AllFundsRequest.nodup_classes`), the membership of the classes with a non-empty list, each once
 (`AllFundsRequest.mem_populated_iff`, `AllFundsRequest.nodup_populated`), and every value of a list
@@ -52,6 +53,11 @@ the value pool. The result is `true` when `x` is usable and is a value pool of t
 (`SearchContext.requestPools`), also when its cap is 0. -/
 def namedPool (q : AllFundsRequest) (x : Pool) : Bool :=
   q.context.usable x && q.context.requestPools x
+
+/-- A value pool that is no value pool of the request is no named value pool. -/
+theorem namedPool_eq_false {q : AllFundsRequest} {x : Pool}
+    (hx : q.context.requestPools x = false) : q.namedPool x = false := by
+  rw [namedPool, hx, Bool.and_false]
 
 /-- The parameters of the call for a request. The argument `q` is the request. The result has the
 floors, the caps, the policy and the source classes of the fixed context with the residual output,
