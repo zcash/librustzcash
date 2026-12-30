@@ -143,6 +143,7 @@ use zcash_protocol::{
     consensus::{self, BlockHeight, BranchId, NetworkUpgrade, Parameters, TxIndex},
     memo::{Memo, MemoBytes},
     value::{ZatBalance, Zatoshis},
+    zip315::{self, Epoch},
 };
 use zip32::{DiversifierIndex, fingerprint::SeedFingerprint};
 
@@ -444,15 +445,17 @@ pub(crate) fn seed_matches_derived_account<P: consensus::Parameters>(
 
     // `UnifiedIncomingViewingKey`s are not comparable with `Eq`, but Unified Address
     // components are, so we derive corresponding addresses for each key and use
-    // those to check whether any components match.
+    // those to check whether any components match. The addresses are not given out, so we use
+    // the epoch in which an address has a receiver for each component.
     let uivk_match = {
         let usk = UnifiedSpendingKey::from_seed(params, &seed.expose_secret()[..], account_index)
             .map_err(|_| SqliteClientError::KeyDerivationError(account_index))?;
 
         let (seed_addr, _) = usk
             .to_unified_full_viewing_key()
-            .default_address(UnifiedAddressRequest::AllAvailableKeys)?;
-        let (uivk_addr, _) = uivk.default_address(UnifiedAddressRequest::AllAvailableKeys)?;
+            .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))?;
+        let (uivk_addr, _) =
+            uivk.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))?;
 
         #[cfg(not(feature = "orchard"))]
         let orchard_match = false;
@@ -505,7 +508,7 @@ pub(crate) fn max_zip32_account_index(
     )
 }
 
-pub(crate) fn add_account<P: consensus::Parameters>(
+pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
     account_name: &str,
@@ -753,7 +756,13 @@ pub(crate) fn add_account<P: consensus::Parameters>(
     // Always derive the default Unified Address for the account. If the account's viewing
     // key has fewer components than the wallet supports (most likely due to this being an
     // imported viewing key), derive an address containing the common subset of receivers.
-    let (address, d_idx) = account.default_address(UnifiedAddressRequest::AllAvailableKeys)?;
+    //
+    // The wallet records this address as exposed at the account birthday, so the address has the
+    // default receivers of that height. An account whose birthday is below the first epoch gets
+    // an address of the first epoch.
+    let birthday_epoch = params.epoch(birthday.height()).unwrap_or(Epoch::Zip252);
+    let default_request = UnifiedAddressRequest::AllAvailableKeys(birthday_epoch);
+    let (address, d_idx) = account.default_address(default_request)?;
     upsert_address(
         conn,
         params,
@@ -1348,7 +1357,7 @@ pub(crate) fn pq_requirements(
 ) -> Option<ReceiverRequirements> {
     let requirements = match request {
         UnifiedAddressRequest::Custom(requirements) => Some(requirements),
-        UnifiedAddressRequest::AllAvailableKeys => {
+        UnifiedAddressRequest::AllAvailableKeys(_) => {
             account.uivk().receiver_requirements(request).ok()
         }
     };
@@ -1828,7 +1837,17 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
             })?,
     };
     let (require_flags, require_any_flags) = ReceiverFlags::required(requirements);
-    let omit_flags = ReceiverFlags::omitted(requirements);
+    // A new address of some epochs omits the Sapling receiver, but an address that the wallet
+    // gave out in an earlier epoch still matches the request.
+    let permitted_flags = match address_filter {
+        UnifiedAddressRequest::AllAvailableKeys(epoch) if epoch.omits_sapling_receiver() => {
+            ReceiverFlags::SAPLING
+        }
+        UnifiedAddressRequest::AllAvailableKeys(_) | UnifiedAddressRequest::Custom(_) => {
+            ReceiverFlags::UNKNOWN
+        }
+    };
+    let omit_flags = ReceiverFlags::omitted(requirements).difference(permitted_flags);
     // This returns the most recently exposed address (the address that was exposed at the
     // greatest block height, using the largest diversifier index to break ties) that conforms
     // to the specified requirements. A row of the post-quantum key scope holds a
@@ -7016,7 +7035,7 @@ mod tests {
         },
         local_consensus::LocalNetwork,
         value::{ZatBalance, Zatoshis},
-        zip315::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA},
+        zip315::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, Epoch, NU7_DEFAULT_TX_EXPIRY_DELTA},
         zip318::{Zip318Classification, Zip318TxKind},
     };
     use zip321::{Payment, TransactionRequest};
@@ -7424,7 +7443,7 @@ mod tests {
         assert_matches!(
             st.wallet().get_last_generated_address_matching(
                 account.id(),
-                UnifiedAddressRequest::AllAvailableKeys
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)
             ),
             Ok(Some(_))
         );
@@ -7433,7 +7452,7 @@ mod tests {
         assert_matches!(
             st.wallet().get_last_generated_address_matching(
                 AccountUuid(Uuid::nil()),
-                UnifiedAddressRequest::AllAvailableKeys
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)
             ),
             Err(SqliteClientError::AccountUnknown)
         );

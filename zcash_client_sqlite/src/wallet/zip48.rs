@@ -8,7 +8,7 @@ use zcash_client_backend::data_api::{
 };
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_keys::keys::transparent::zip48;
-use zcash_protocol::consensus;
+use zcash_protocol::{consensus, zip315};
 use zip32::fingerprint::SeedFingerprint;
 
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
 /// [`SqliteClientError::AccountCollision`] if any viewing key item of an existing account
 /// matches the P2SH viewing key item of `fvk`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn import_account<P: consensus::Parameters>(
+pub(crate) fn import_account<P: consensus::Parameters + zip315::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
     account_name: &str,
@@ -256,6 +256,7 @@ pub(crate) mod tests {
         },
         local_consensus::LocalNetwork,
         value::{ZatBalance, Zatoshis},
+        zip315::Epoch,
     };
     use zip32::fingerprint::SeedFingerprint;
     use zip321::{Payment, TransactionRequest};
@@ -857,7 +858,7 @@ pub(crate) mod tests {
         assert_matches!(
             st.wallet().get_last_generated_address_matching(
                 account.id(),
-                UnifiedAddressRequest::AllAvailableKeys
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)
             ),
             Ok(Some(ua))
                 if ua.transparent().and_then(TransparentReceiver::legacy)
@@ -875,7 +876,10 @@ pub(crate) mod tests {
             .unwrap();
         let (ua, index) = st
             .wallet_mut()
-            .get_next_available_address(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+            .get_next_available_address(
+                account.id(),
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(index, first_unexposed.into());
@@ -891,7 +895,7 @@ pub(crate) mod tests {
         assert_matches!(
             st.wallet().get_last_generated_address_matching(
                 account.id(),
-                UnifiedAddressRequest::AllAvailableKeys
+                UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252)
             ),
             Ok(Some(last)) if last == ua
         );
