@@ -574,6 +574,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn send_max_within_size_locks_only_the_notes_it_spends() {
+        testing::pool::send_max_within_size_locks_only_the_notes_it_spends::<SaplingPoolTester>()
+    }
+
+    #[test]
     #[cfg(not(feature = "orchard"))]
     fn send_max_delivers_via_sapling_when_orchard_is_unavailable() {
         testing::pool::send_max_delivers_via_sapling_when_orchard_is_unavailable::<SaplingPoolTester>(

@@ -1055,6 +1055,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn send_max_within_size_locks_only_the_notes_it_spends() {
+        testing::pool::send_max_within_size_locks_only_the_notes_it_spends::<OrchardPoolTester>()
+    }
+
+    #[test]
     fn send_max_exceeding_the_block_size_limit_is_an_error() {
         testing::pool::send_max_exceeding_the_block_size_limit_is_an_error::<OrchardPoolTester>()
     }

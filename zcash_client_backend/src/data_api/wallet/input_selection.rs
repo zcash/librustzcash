@@ -65,6 +65,9 @@ use crate::{
 
 pub use crate::data_api::locking::{LockFilter, LockedInputPolicy};
 
+mod send_max_within_size;
+pub(crate) use send_max_within_size::propose_send_max_within_size;
+
 use super::ConfirmationsPolicy;
 
 #[cfg(feature = "orchard")]
@@ -2737,6 +2740,7 @@ pub(super) struct ShieldedFeeCounts {
     pub(super) ironwood_actions: usize,
 }
 
+#[cfg(feature = "transparent-inputs")]
 pub(super) fn shielded_fee_counts<NoteRef>(
     params: &impl consensus::Parameters,
     target_height: TargetHeight,
@@ -2745,25 +2749,47 @@ pub(super) fn shielded_fee_counts<NoteRef>(
     orchard_outputs: usize,
     ironwood_outputs: usize,
 ) -> Result<ShieldedFeeCounts, &'static str> {
-    let sapling_outputs = ::sapling::builder::BundleType::DEFAULT
-        .num_outputs(inputs.sapling().len(), sapling_outputs)?;
+    let spends = spend_counts(inputs);
+    let outputs = [sapling_outputs, orchard_outputs, ironwood_outputs];
+    shielded_fee_counts_for_spends(params, target_height, &spends, &outputs)
+}
+
+/// Returns the padded shielded bundle counts of a transaction that spends `spends` notes of
+/// each pool and sends `outputs` outputs to each pool, in [`SHIELDED_POOLS`] order.
+fn shielded_fee_counts_for_spends(
+    params: &impl consensus::Parameters,
+    target_height: TargetHeight,
+    spends: &PoolCounts,
+    outputs: &PoolCounts,
+) -> Result<ShieldedFeeCounts, &'static str> {
+    let [sapling_spends, orchard_spends, ironwood_spends] = *spends;
+    let [sapling_outputs, orchard_outputs, ironwood_outputs] = *outputs;
+    let sapling_outputs =
+        ::sapling::builder::BundleType::DEFAULT.num_outputs(sapling_spends, sapling_outputs)?;
     #[cfg(feature = "orchard")]
     let orchard_actions = orchard_fees::transactional_action_count(
         ::orchard::builder::BundleType::DEFAULT,
         orchard_bundle_version_for_height(params, target_height),
-        inputs.orchard().len(),
+        orchard_spends,
         orchard_outputs,
     )?;
     #[cfg(feature = "orchard")]
     let ironwood_actions = orchard_fees::transactional_action_count(
         ::orchard::builder::BundleType::DEFAULT,
         ironwood_bundle_version_for_height(params, target_height),
-        inputs.ironwood().len(),
+        ironwood_spends,
         ironwood_outputs,
     )?;
     #[cfg(not(feature = "orchard"))]
     let (orchard_actions, ironwood_actions) = {
-        let _ = (params, target_height, orchard_outputs, ironwood_outputs);
+        let _ = (
+            params,
+            target_height,
+            orchard_spends,
+            ironwood_spends,
+            orchard_outputs,
+            ironwood_outputs,
+        );
         (0, 0)
     };
     Ok(ShieldedFeeCounts {
@@ -2785,6 +2811,12 @@ pub(super) fn positive_payment_after_fee(
         })
 }
 
+/// The error type of the send-max proposal functions.
+pub(super) type SendMaxErrT<DbErrT, FeeRuleT, NoteRef> =
+    InputSelectorError<DbErrT, GreedyInputSelectorError, <FeeRuleT as FeeRule>::Error, NoteRef>;
+
+/// Proposes sending the value of every note of the account's `spend_pools` that is selected
+/// under `mode`, less the fee, to `recipient`.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn propose_send_max<ParamsT, InputSourceT, FeeRuleT>(
     params: &ParamsT,
@@ -2801,12 +2833,7 @@ pub(crate) fn propose_send_max<ParamsT, InputSourceT, FeeRuleT>(
     locked_input_policy: &LockedInputPolicy,
 ) -> Result<
     Proposal<FeeRuleT, InputSourceT::NoteRef>,
-    InputSelectorError<
-        InputSourceT::Error,
-        GreedyInputSelectorError,
-        FeeRuleT::Error,
-        InputSourceT::NoteRef,
-    >,
+    SendMaxErrT<InputSourceT::Error, FeeRuleT, InputSourceT::NoteRef>,
 >
 where
     ParamsT: consensus::Parameters,
@@ -2830,197 +2857,325 @@ where
         )
         .map_err(InputSelectorError::DataSource)?;
 
-    let input_total = spendable_notes
-        .total_value()
-        .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
-
-    let mut payment_pools = BTreeMap::new();
-
-    // An Orchard receiver takes delivery precedence over a Sapling receiver only when
-    // this build is able to produce Orchard-family outputs; without the `orchard`
-    // feature, a payment to a recipient having both receivers is delivered via the
-    // Sapling receiver.
-    #[cfg(feature = "orchard")]
-    let orchard_receiver_payable = recipient.can_receive_as(PoolType::ORCHARD);
-    #[cfg(not(feature = "orchard"))]
-    let orchard_receiver_payable = false;
-
-    let pays_sapling = recipient.can_receive_as(PoolType::SAPLING) && !orchard_receiver_payable;
-    if pays_sapling {
-        payment_pools.insert(0, PoolType::SAPLING);
-    }
-
-    // A payment to an Orchard receiver is represented in the proposal as an Ironwood-pool output
-    // once Ironwood is active (delivered to the Orchard receiver via the Ironwood bundle), and as
-    // an Orchard-pool output otherwise. The per-bundle action counts below reflect that split.
-    #[cfg(feature = "orchard")]
-    let orchard_receivers_fill_ironwood = ironwood_active_at(params, target_height);
-    #[cfg(not(feature = "orchard"))]
-    let orchard_receivers_fill_ironwood = false;
-    #[cfg(feature = "orchard")]
-    if orchard_receiver_payable {
-        payment_pools.insert(
-            0,
-            if orchard_receivers_fill_ironwood {
-                PoolType::IRONWOOD
-            } else {
-                PoolType::ORCHARD
-            },
-        );
-    }
-
-    let ShieldedFeeCounts {
-        sapling_outputs: sapling_output_count,
-        orchard_actions: orchard_action_count,
-        ironwood_actions: ironwood_action_count,
-    } = shielded_fee_counts(
+    propose_send_max_from_notes(
         params,
+        fee_rule,
+        spendable_notes,
         target_height,
-        &spendable_notes,
-        usize::from(pays_sapling),
-        usize::from(orchard_receiver_payable && !orchard_receivers_fill_ironwood),
-        usize::from(orchard_receiver_payable && orchard_receivers_fill_ironwood),
+        anchor_height,
+        confirmations_policy,
+        recipient,
+        memo,
     )
-    .map_err(|e| InputSelectorError::Change(ChangeError::BundleError(e)))?;
+}
 
-    let sapling_bundle_required = !spendable_notes.sapling().is_empty() || sapling_output_count > 0;
-    #[cfg(feature = "orchard")]
-    let orchard_bundle_required = orchard_action_count > 0;
-    #[cfg(feature = "orchard")]
-    let ironwood_bundle_required = ironwood_action_count > 0;
+/// How a send-max proposal pays its recipient at a target height, whichever notes it spends.
+struct SendMaxDelivery {
+    recipient_address: Address,
+    /// The pool of the payment in the first transaction; empty for a TEX recipient, whose
+    /// payment the second transaction delivers.
+    payment_pools: BTreeMap<usize, PoolType>,
+    /// The number of payment outputs in each shielded pool.
+    shielded_outputs: PoolCounts,
+    /// The pool of a payment that the first transaction makes to a transparent receiver;
+    /// `None` for a shielded or a TEX recipient.
+    direct_transparent_pool: Option<TransparentPool>,
+}
 
-    let recipient_address: Address = recipient
-        .clone()
-        .convert_if_network(params.network_type())?;
+/// The fees of a send-max proposal that spends a given number of notes of each pool.
+struct SendMaxFees {
+    /// The padded shielded counts of the first transaction.
+    counts: ShieldedFeeCounts,
+    /// The fee of the first transaction.
+    tr0_fee: Zatoshis,
+    /// The fee of the second transaction, which exists for a TEX recipient only.
+    tr1_fee: Option<Zatoshis>,
+}
 
-    // A recipient with no selected shielded delivery pool is paid directly through its
-    // transparent receiver, if available. TEX recipients are excluded: their payment is
-    // delivered by the ephemeral second step. A post-quantum P2SH receiver requires a
-    // version 7 transaction; before that version is valid, the receiver is unusable.
-    let direct_transparent_pool = match &recipient_address {
-        Address::Transparent(_) => Some(TransparentPool::Legacy),
-        Address::Unified(addr) if payment_pools.is_empty() => match addr.transparent() {
-            Some(TransparentReceiver::Legacy(_)) => Some(TransparentPool::Legacy),
-            Some(TransparentReceiver::PqP2sh(_)) => {
-                pq_receivers_supported(params, target_height).then_some(TransparentPool::Zip273)
-            }
-            None => None,
-        },
-        Address::Sapling(_) | Address::Unified(_) | Address::Tex(_) => None,
-    };
-    if let Some(pool) = direct_transparent_pool {
-        payment_pools.insert(0, PoolType::Transparent(pool));
+impl SendMaxFees {
+    /// Returns the total fee of the proposal's transactions, or `None` on overflow.
+    fn total(&self) -> Option<Zatoshis> {
+        self.tr0_fee + self.tr1_fee.unwrap_or(Zatoshis::ZERO)
     }
-    let pays_pq_receiver = direct_transparent_pool == Some(TransparentPool::Zip273);
+}
 
-    // A unified address that has been assigned no payment pool by this point contains
-    // no receiver that this build is able to pay (for example, an address containing
-    // only an Orchard receiver, in a build made without the `orchard` feature). Other
-    // recipient kinds always receive an assignment above, except for TEX addresses,
-    // whose payment is delivered by the ephemeral second step.
-    if payment_pools.is_empty()
-        && let Address::Unified(addr) = &recipient_address
+impl SendMaxDelivery {
+    /// Resolves how a send-max proposal at `target_height` pays `recipient`.
+    fn new<ParamsT, DbErrT, FeeErrT, NoteRef>(
+        params: &ParamsT,
+        target_height: TargetHeight,
+        recipient: &ZcashAddress,
+    ) -> Result<Self, InputSelectorError<DbErrT, GreedyInputSelectorError, FeeErrT, NoteRef>>
+    where
+        ParamsT: consensus::Parameters,
     {
-        return Err(InputSelectorError::Selection(
-            GreedyInputSelectorError::UnsupportedAddress(addr.clone()),
-        ));
+        let mut payment_pools = BTreeMap::new();
+
+        // An Orchard receiver takes delivery precedence over a Sapling receiver only when
+        // this build is able to produce Orchard-family outputs; without the `orchard`
+        // feature, a payment to a recipient having both receivers is delivered via the
+        // Sapling receiver.
+        #[cfg(feature = "orchard")]
+        let orchard_receiver_payable = recipient.can_receive_as(PoolType::ORCHARD);
+        #[cfg(not(feature = "orchard"))]
+        let orchard_receiver_payable = false;
+
+        let pays_sapling = recipient.can_receive_as(PoolType::SAPLING) && !orchard_receiver_payable;
+        if pays_sapling {
+            payment_pools.insert(0, PoolType::SAPLING);
+        }
+
+        // A payment to an Orchard receiver is represented in the proposal as an Ironwood-pool
+        // output once Ironwood is active (delivered to the Orchard receiver via the Ironwood
+        // bundle), and as an Orchard-pool output otherwise. The per-bundle action counts
+        // reflect that split.
+        #[cfg(feature = "orchard")]
+        let orchard_receivers_fill_ironwood = ironwood_active_at(params, target_height);
+        #[cfg(not(feature = "orchard"))]
+        let orchard_receivers_fill_ironwood = false;
+        #[cfg(feature = "orchard")]
+        if orchard_receiver_payable {
+            payment_pools.insert(
+                0,
+                if orchard_receivers_fill_ironwood {
+                    PoolType::IRONWOOD
+                } else {
+                    PoolType::ORCHARD
+                },
+            );
+        }
+
+        let shielded_outputs = SHIELDED_POOLS.map(|pool| {
+            usize::from(match pool {
+                ShieldedPool::Sapling => pays_sapling,
+                ShieldedPool::Orchard => {
+                    orchard_receiver_payable && !orchard_receivers_fill_ironwood
+                }
+                ShieldedPool::Ironwood => {
+                    orchard_receiver_payable && orchard_receivers_fill_ironwood
+                }
+            })
+        });
+
+        let recipient_address: Address = recipient
+            .clone()
+            .convert_if_network(params.network_type())?;
+
+        // A recipient with no selected shielded delivery pool is paid directly through its
+        // transparent receiver, if available. TEX recipients are excluded: their payment is
+        // delivered by the ephemeral second step. A post-quantum P2SH receiver requires a
+        // version 7 transaction; before that version is valid, the receiver is unusable.
+        let direct_transparent_pool = match &recipient_address {
+            Address::Transparent(_) => Some(TransparentPool::Legacy),
+            Address::Unified(addr) if payment_pools.is_empty() => match addr.transparent() {
+                Some(TransparentReceiver::Legacy(_)) => Some(TransparentPool::Legacy),
+                Some(TransparentReceiver::PqP2sh(_)) => {
+                    pq_receivers_supported(params, target_height).then_some(TransparentPool::Zip273)
+                }
+                None => None,
+            },
+            Address::Sapling(_) | Address::Unified(_) | Address::Tex(_) => None,
+        };
+        if let Some(pool) = direct_transparent_pool {
+            payment_pools.insert(0, PoolType::Transparent(pool));
+        }
+
+        // A unified address that has been assigned no payment pool by this point contains
+        // no receiver that this build is able to pay (for example, an address containing
+        // only an Orchard receiver, in a build made without the `orchard` feature). Other
+        // recipient kinds always receive an assignment above, except for TEX addresses,
+        // whose payment is delivered by the ephemeral second step.
+        if payment_pools.is_empty()
+            && let Address::Unified(addr) = &recipient_address
+        {
+            return Err(InputSelectorError::Selection(
+                GreedyInputSelectorError::UnsupportedAddress(addr.clone()),
+            ));
+        }
+
+        Ok(Self {
+            recipient_address,
+            payment_pools,
+            shielded_outputs,
+            direct_transparent_pool,
+        })
     }
 
-    let (tr0_fee, tr1_fee) = match recipient_address {
-        Address::Sapling(_) => fee_rule
-            .fee_required(
-                params,
-                BlockHeight::from(target_height),
-                [],
-                [],
-                spendable_notes.sapling().len(),
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            )
-            .map(|fee| (fee, None)),
-        Address::Transparent(_) => fee_rule
-            .fee_required(
-                params,
-                BlockHeight::from(target_height),
-                [],
-                [P2PKH_STANDARD_OUTPUT_SIZE],
-                spendable_notes.sapling().len(),
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            )
-            .map(|fee| (fee, None)),
-        Address::Unified(_) => {
-            let direct_transparent_output_size = direct_transparent_pool.map(standard_output_size);
-            fee_rule
+    /// Returns whether the payment is to a post-quantum P2SH receiver, which requires a version
+    /// 7 transaction.
+    fn pays_pq_receiver(&self) -> bool {
+        self.direct_transparent_pool == Some(TransparentPool::Zip273)
+    }
+
+    /// Returns the fees of the proposal that spends `spends[pool_index(pool)]` notes of each
+    /// pool. The fees depend on the notes through these counts only.
+    fn fees<ParamsT, FeeRuleT, DbErrT, NoteRef>(
+        &self,
+        params: &ParamsT,
+        fee_rule: &FeeRuleT,
+        target_height: TargetHeight,
+        spends: &PoolCounts,
+    ) -> Result<SendMaxFees, SendMaxErrT<DbErrT, FeeRuleT, NoteRef>>
+    where
+        ParamsT: consensus::Parameters,
+        FeeRuleT: FeeRule,
+    {
+        let counts =
+            shielded_fee_counts_for_spends(params, target_height, spends, &self.shielded_outputs)
+                .map_err(|e| InputSelectorError::Change(ChangeError::BundleError(e)))?;
+        let sapling_spends = spends[pool_index(ShieldedPool::Sapling)];
+
+        let (tr0_fee, tr1_fee) = match &self.recipient_address {
+            Address::Sapling(_) => fee_rule
                 .fee_required(
                     params,
                     BlockHeight::from(target_height),
                     [],
-                    direct_transparent_output_size,
-                    spendable_notes.sapling().len(),
-                    sapling_output_count,
-                    orchard_action_count,
-                    ironwood_action_count,
+                    [],
+                    sapling_spends,
+                    counts.sapling_outputs,
+                    counts.orchard_actions,
+                    counts.ironwood_actions,
                 )
-                .map(|fee| (fee, None))
-        }
-        // Paying a TEX recipient requires a second, purely transparent transaction that
-        // spends an ephemeral output of the first; constructing that ZIP 320 pair is
-        // only supported when the `transparent-inputs` feature is enabled.
-        #[cfg(not(feature = "transparent-inputs"))]
-        Address::Tex(_) => {
-            return Err(InputSelectorError::Selection(
-                GreedyInputSelectorError::UnsupportedTexAddress,
-            ));
-        }
-        #[cfg(feature = "transparent-inputs")]
-        Address::Tex(_) => fee_rule
-            .fee_required(
-                params,
-                BlockHeight::from(target_height),
-                [],
-                [P2PKH_STANDARD_OUTPUT_SIZE],
-                spendable_notes.sapling().len(),
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            )
-            .and_then(|tr0_fee| {
-                let tr1_fee = fee_rule.fee_required(
+                .map(|fee| (fee, None)),
+            Address::Transparent(_) => fee_rule
+                .fee_required(
                     params,
                     BlockHeight::from(target_height),
-                    // A TEX payment does not set a proposed version, so the second
-                    // transaction uses the version suggested at the target height.
-                    [InputSize::Legacy(
-                        transparent_fees::standard_p2pkh_input_size(
-                            TxVersion::suggested_for_height(
-                                params,
-                                BlockHeight::from(target_height),
-                            ),
-                        ),
-                    )],
+                    [],
                     [P2PKH_STANDARD_OUTPUT_SIZE],
-                    0,
-                    0,
-                    0,
-                    0,
-                )?;
+                    sapling_spends,
+                    counts.sapling_outputs,
+                    counts.orchard_actions,
+                    counts.ironwood_actions,
+                )
+                .map(|fee| (fee, None)),
+            Address::Unified(_) => fee_rule
+                .fee_required(
+                    params,
+                    BlockHeight::from(target_height),
+                    [],
+                    self.direct_transparent_pool.map(standard_output_size),
+                    sapling_spends,
+                    counts.sapling_outputs,
+                    counts.orchard_actions,
+                    counts.ironwood_actions,
+                )
+                .map(|fee| (fee, None)),
+            // Paying a TEX recipient requires a second, purely transparent transaction that
+            // spends an ephemeral output of the first; constructing that ZIP 320 pair is
+            // only supported when the `transparent-inputs` feature is enabled.
+            #[cfg(not(feature = "transparent-inputs"))]
+            Address::Tex(_) => {
+                return Err(InputSelectorError::Selection(
+                    GreedyInputSelectorError::UnsupportedTexAddress,
+                ));
+            }
+            #[cfg(feature = "transparent-inputs")]
+            Address::Tex(_) => fee_rule
+                .fee_required(
+                    params,
+                    BlockHeight::from(target_height),
+                    [],
+                    [P2PKH_STANDARD_OUTPUT_SIZE],
+                    sapling_spends,
+                    counts.sapling_outputs,
+                    counts.orchard_actions,
+                    counts.ironwood_actions,
+                )
+                .and_then(|tr0_fee| {
+                    let tr1_fee = fee_rule.fee_required(
+                        params,
+                        BlockHeight::from(target_height),
+                        // A TEX payment does not set a proposed version, so the second
+                        // transaction uses the version suggested at the target height.
+                        [InputSize::Legacy(
+                            transparent_fees::standard_p2pkh_input_size(
+                                TxVersion::suggested_for_height(
+                                    params,
+                                    BlockHeight::from(target_height),
+                                ),
+                            ),
+                        )],
+                        [P2PKH_STANDARD_OUTPUT_SIZE],
+                        0,
+                        0,
+                        0,
+                        0,
+                    )?;
 
-                Ok((tr0_fee, Some(tr1_fee)))
-            }),
+                    Ok((tr0_fee, Some(tr1_fee)))
+                }),
+        }
+        .map_err(|fee_error| InputSelectorError::Change(ChangeError::StrategyError(fee_error)))?;
+
+        Ok(SendMaxFees {
+            counts,
+            tr0_fee,
+            tr1_fee,
+        })
     }
-    .map_err(|fee_error| InputSelectorError::Change(ChangeError::StrategyError(fee_error)))?;
+}
+
+/// Returns the number of notes of each pool in `notes`.
+fn spend_counts<NoteRef>(notes: &ReceivedNotes<NoteRef>) -> PoolCounts {
+    SHIELDED_POOLS.map(|pool| match pool {
+        ShieldedPool::Sapling => notes.sapling().len(),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Orchard => notes.orchard().len(),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Ironwood => notes.ironwood().len(),
+        #[cfg(not(feature = "orchard"))]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => 0,
+    })
+}
+
+/// Proposes sending the value of `spendable_notes`, less the fee, to `recipient`, spending
+/// every note.
+#[allow(clippy::too_many_arguments)]
+fn propose_send_max_from_notes<ParamsT, FeeRuleT, NoteRef, DbErrT>(
+    params: &ParamsT,
+    fee_rule: &FeeRuleT,
+    spendable_notes: ReceivedNotes<NoteRef>,
+    target_height: TargetHeight,
+    anchor_height: BlockHeight,
+    confirmations_policy: ConfirmationsPolicy,
+    recipient: ZcashAddress,
+    memo: Option<MemoBytes>,
+) -> Result<Proposal<FeeRuleT, NoteRef>, SendMaxErrT<DbErrT, FeeRuleT, NoteRef>>
+where
+    ParamsT: consensus::Parameters,
+    FeeRuleT: FeeRule + Clone,
+{
+    let input_total = spendable_notes
+        .total_value()
+        .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
+
+    let delivery = SendMaxDelivery::new(params, target_height, &recipient)?;
+    let spends = spend_counts(&spendable_notes);
+    let fees = delivery.fees(params, fee_rule, target_height, &spends)?;
 
     // the total fee required for the all the involved transactions. For the case
     // of TEX it means the fee requied to send the max value to the ephemeral
     // address + the fee to send the value in that ephemeral change address to
     // the TEX address. The sum can only exceed the maximum monetary amount for a
     // fee rule that produces fees outside that amount's intended bounds.
-    let total_fee_required = (tr0_fee + tr1_fee.unwrap_or(Zatoshis::ZERO)).ok_or(
-        InputSelectorError::Selection(GreedyInputSelectorError::Balance(BalanceError::Overflow)),
-    )?;
+    let total_fee_required = fees.total().ok_or(InputSelectorError::Selection(
+        GreedyInputSelectorError::Balance(BalanceError::Overflow),
+    ))?;
+
+    let pays_pq_receiver = delivery.pays_pq_receiver();
+    let payment_pools = delivery.payment_pools;
+
+    let sapling_bundle_required =
+        !spendable_notes.sapling().is_empty() || fees.counts.sapling_outputs > 0;
+    #[cfg(feature = "orchard")]
+    let orchard_bundle_required = fees.counts.orchard_actions > 0;
+    #[cfg(feature = "orchard")]
+    let ironwood_bundle_required = fees.counts.ironwood_actions > 0;
+    let tr0_fee = fees.tr0_fee;
+    #[cfg(feature = "transparent-inputs")]
+    let tr1_fee = fees.tr1_fee;
 
     // the total amount involved in the "send max" operation. This is the total
     // spendable value present in the wallet minus the fees required to perform
