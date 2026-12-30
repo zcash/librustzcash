@@ -16,9 +16,9 @@ use transparent::{
     bundle::pq::{Commitment, PqKeyIndex, bonsai::PublicKey},
     pczt::{Bundle, ParseError, PqInput},
 };
-use zcash_keys::keys::transparent::pq::{
-    PqKeyOrigin, PqKeyTree,
-    zip48::{Cosigner, CosignerId, PqWalletPolicy},
+use zcash_keys::keys::zip273::{
+    self, KeyTree,
+    zip48::{Cosigner, CosignerId, WalletPolicy},
 };
 use zcash_protocol::{
     consensus::{NetworkConstants, NetworkType},
@@ -47,8 +47,8 @@ pub struct PolicySpend {
     /// The wallet's key at that key index, which the input's entry for the wallet's cosigner
     /// names.
     own_key: PublicKey,
-    /// The origin of `own_key`, as a signer registers it with `SeedPqSigner::register`.
-    own_origin: PqKeyOrigin,
+    /// The origin of `own_key`, as a signer registers it with `zip273::SeedSigner::register`.
+    own_origin: zip273::KeyOrigin,
 }
 
 /// What a PQ input of a verified PCZT is.
@@ -99,7 +99,7 @@ impl PqPolicyVerification {
 /// [`verify_pq_policy_bundle`] directly.
 ///
 /// - Preconditions: the wallet accepted `policy` after
-///   `PqWalletPolicy::check_own_keys`.
+///   `WalletPolicy::check_own_keys`.
 /// - Inputs: `pczt` is the PCZT to sign. `network` is the network of the wallet. `policy`
 ///   is the policy that the wallet holds, and `own` is the wallet's cosigner in it.
 /// - Outputs: the result of [`verify_pq_policy_bundle`] on the parsed bundle, or
@@ -108,7 +108,7 @@ impl PqPolicyVerification {
 pub fn verify_pq_policy(
     pczt: &Pczt,
     network: NetworkType,
-    policy: &PqWalletPolicy,
+    policy: &WalletPolicy,
     own: &CosignerId,
 ) -> Result<PqPolicyVerification, PqPolicyError> {
     let bundle = pczt
@@ -122,7 +122,7 @@ pub fn verify_pq_policy(
 /// Checks the PQ inputs and outputs of `bundle` against `policy`, for the cosigner `own`.
 ///
 /// - Preconditions: the wallet accepted `policy` after
-///   `PqWalletPolicy::check_own_keys`, so the policy's keys of `own` are the keys that the
+///   `WalletPolicy::check_own_keys`, so the policy's keys of `own` are the keys that the
 ///   wallet's seed derives.
 /// - Inputs: `global` and `bundle` are the global fields and the transparent bundle of a
 ///   PCZT. `network` is the network of the wallet. `policy` is the policy that the wallet
@@ -185,7 +185,7 @@ pub fn verify_pq_policy_bundle(
     global: &Global,
     bundle: &Bundle<Zatoshis>,
     network: NetworkType,
-    policy: &PqWalletPolicy,
+    policy: &WalletPolicy,
     own: &CosignerId,
 ) -> Result<PqPolicyVerification, PqPolicyError> {
     if *global.coin_type() != network.coin_type() {
@@ -256,7 +256,7 @@ fn verify_input(
     input: usize,
     pq_input: &PqInput<Zatoshis>,
     network: NetworkType,
-    policy: &PqWalletPolicy,
+    policy: &WalletPolicy,
     own_cosigner: &Cosigner,
 ) -> Result<Option<(PolicySpend, Commitment)>, PqPolicyError> {
     let own = own_cosigner.id();
@@ -264,9 +264,9 @@ fn verify_input(
         .key_origins()
         .iter()
         .filter_map(|(key, origin)| {
-            PqKeyOrigin::from_pczt_origin(origin, own.seed_fingerprint(), network)
+            zip273::KeyOrigin::from_pczt_origin(origin, own.seed_fingerprint(), network)
                 .filter(|origin| {
-                    origin.tree() == PqKeyTree::Zip48Threshold
+                    origin.tree() == KeyTree::Zip48Threshold
                         && origin.account() == own.account()
                         && origin.mode() == own.mode()
                 })
@@ -313,7 +313,7 @@ fn verify_input(
 fn check_inputs_without_own_entry(
     pq_inputs: &[PqInput<Zatoshis>],
     checked: &[Option<(PolicySpend, Commitment)>],
-    policy: &PqWalletPolicy,
+    policy: &WalletPolicy,
 ) -> Result<(), PqPolicyError> {
     let without_own_entry = pq_inputs
         .iter()
@@ -453,12 +453,12 @@ mod tests {
     use blake2b_simd::Params;
     use proptest::{collection, prelude::*, sample};
     use transparent::bundle::pq::{PqKeyIndex, Scheme, bonsai::PublicKey};
-    use zcash_keys::keys::transparent::pq::{
-        PqKeyOrigin,
+    use zcash_keys::keys::zip273::{
+        self,
         zip48::{
-            CosignerId, MAX_COSIGNERS, MIN_COSIGNERS, PqWalletPolicy,
+            CosignerId, MAX_COSIGNERS, MIN_COSIGNERS, WalletPolicy,
             testing::{
-                KeyLists, MAX_GENERATED_KEYS, arb_cosigner_id, arb_key_lists, arb_pq_wallet_policy,
+                KeyLists, MAX_GENERATED_KEYS, arb_cosigner_id, arb_key_lists, arb_wallet_policy,
                 key_batch,
             },
         },
@@ -488,8 +488,13 @@ mod tests {
 
     /// The key-origin entry that the PCZT holds for the key of `id` at `index`.
     fn wire_origin(id: &CosignerId, index: PqKeyIndex) -> WireKeyOrigin {
-        let origin =
-            PqKeyOrigin::zip48_threshold(NETWORK, id.account(), index, Scheme::BONSAI, id.mode());
+        let origin = zip273::KeyOrigin::zip48_threshold(
+            NETWORK,
+            id.account(),
+            index,
+            Scheme::BONSAI,
+            id.mode(),
+        );
         WireKeyOrigin {
             seed_fingerprint: id.seed_fingerprint().to_bytes(),
             zip_number: u32::from(origin.tree().zip_number()),
@@ -501,7 +506,7 @@ mod tests {
 
     /// The PQ input at position `position` that spends the address of `policy` at `index`,
     /// with a key-origin entry for each cosigner.
-    fn input(policy: &PqWalletPolicy, position: usize, index: PqKeyIndex) -> PqInput {
+    fn input(policy: &WalletPolicy, position: usize, index: PqKeyIndex) -> PqInput {
         let body = policy.threshold_body(index).unwrap().to_body().0;
         let key_origins = policy
             .cosigners()
@@ -579,8 +584,8 @@ mod tests {
 
     /// A policy, the position of the wallet's cosigner in it, and the key indices of the
     /// addresses whose coins the PQ inputs spend.
-    fn arb_spend() -> impl Strategy<Value = (PqWalletPolicy, usize, Vec<PqKeyIndex>)> {
-        arb_pq_wallet_policy().prop_flat_map(|policy| {
+    fn arb_spend() -> impl Strategy<Value = (WalletPolicy, usize, Vec<PqKeyIndex>)> {
+        arb_wallet_policy().prop_flat_map(|policy| {
             let cosigners = policy.cosigners().len();
             let addresses = policy.address_indices().collect::<Vec<_>>();
             (
@@ -591,14 +596,14 @@ mod tests {
         })
     }
 
-    fn test_policy(required: u8, lists: &KeyLists, start: usize) -> PqWalletPolicy {
+    fn test_policy(required: u8, lists: &KeyLists, start: usize) -> WalletPolicy {
         let ids = lists.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         let batches = lists
             .iter()
             .rev()
             .map(|(id, keys)| key_batch(*id, start, keys))
             .collect::<Vec<_>>();
-        PqWalletPolicy::new(NETWORK, required, &ids)
+        WalletPolicy::new(NETWORK, required, &ids)
             .unwrap()
             .extend(&batches)
             .unwrap()
@@ -606,7 +611,7 @@ mod tests {
 
     /// A policy that defines at least two addresses, and the position of the wallet's
     /// cosigner in it.
-    fn arb_policy_with_two_addresses() -> impl Strategy<Value = (PqWalletPolicy, usize)> {
+    fn arb_policy_with_two_addresses() -> impl Strategy<Value = (WalletPolicy, usize)> {
         arb_key_lists(MIN_COSIGNERS..=MAX_COSIGNERS, 2..=MAX_GENERATED_KEYS)
             .prop_flat_map(|lists| {
                 let cosigners = lists.len();
@@ -617,7 +622,7 @@ mod tests {
     }
 
     /// The PQ inputs that spend the addresses of `policy` at `indices`.
-    fn inputs(policy: &PqWalletPolicy, indices: &[PqKeyIndex]) -> Vec<PqInput> {
+    fn inputs(policy: &WalletPolicy, indices: &[PqKeyIndex]) -> Vec<PqInput> {
         indices
             .iter()
             .enumerate()
@@ -626,7 +631,7 @@ mod tests {
     }
 
     /// The key of the cosigner at `own` in `policy`, at `index`.
-    fn own_key(policy: &PqWalletPolicy, own: usize, index: PqKeyIndex) -> PublicKey {
+    fn own_key(policy: &WalletPolicy, own: usize, index: PqKeyIndex) -> PublicKey {
         *policy.cosigners()[own].key(index).unwrap()
     }
 
@@ -651,7 +656,7 @@ mod tests {
                     PqPolicyInput::Policy(PolicySpend {
                         index: *index,
                         own_key: own_key(&policy, own, *index),
-                        own_origin: PqKeyOrigin::zip48_threshold(
+                        own_origin: zip273::KeyOrigin::zip48_threshold(
                             NETWORK,
                             id.account(),
                             *index,
@@ -732,7 +737,7 @@ mod tests {
         }
 
         #[test]
-        fn policy_identifier_matches_zip374_serialization(policy in arb_pq_wallet_policy()) {
+        fn policy_identifier_matches_zip374_serialization(policy in arb_wallet_policy()) {
             // Encode real PCZT origins with Postcard independently of zcash_keys.
             let origins = policy.cosigners().iter()
                 .map(|cosigner| wire_origin(cosigner.id(), PqKeyIndex::ZERO))
@@ -773,7 +778,7 @@ mod tests {
             (policy, own, indices) in arb_spend(),
         ) {
             let ids = policy.cosigners().iter().map(|c| *c.id()).collect::<Vec<_>>();
-            let other = PqWalletPolicy::new(NetworkType::Main, policy.required(), &ids).unwrap();
+            let other = WalletPolicy::new(NetworkType::Main, policy.required(), &ids).unwrap();
             let tx = pczt(inputs(&policy, &indices), vec![]);
             prop_assert!(matches!(verify_pq_policy(&tx, NETWORK, &other, &ids[own]),
                 Err(PqPolicyError::WrongPolicyNetwork)));

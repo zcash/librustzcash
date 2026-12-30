@@ -9,7 +9,7 @@ use zcash_keys::{
     address::TransparentReceiver,
     keys::{
         UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedSpendingKey,
-        transparent::pq::{PqKeyIndex, receiver_output},
+        zip273::{PqKeyIndex, receiver_output},
     },
 };
 use zcash_primitives::{
@@ -306,7 +306,7 @@ pub fn transfer_to_account_pq(
     // An unmined payment counts as issuance.
     let next_address = st
         .wallet_mut()
-        .get_next_available_address(account.id(), UnifiedAddressRequest::PQ_P2SH_ONLY);
+        .get_next_available_address(account.id(), UnifiedAddressRequest::ZIP273_ONLY);
     assert!(next_address.is_err(), "the PQ issue window should be full");
 }
 
@@ -441,7 +441,7 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     // destination for a second proposal.
     let (issued, _) = st
         .wallet_mut()
-        .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
+        .get_next_available_address(account, UnifiedAddressRequest::ZIP273_ONLY)
         .unwrap()
         .unwrap();
     let exp_recipient = pq_only_address_for(&chain, receiver);

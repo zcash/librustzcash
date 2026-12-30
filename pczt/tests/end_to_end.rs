@@ -81,9 +81,9 @@ use {
 use {
     ::transparent::pczt::PqKeyOrigin as PcztPqKeyOrigin,
     pczt::zip48::pq::{PqPolicyInput, PqPolicyOutput, verify_pq_policy},
-    zcash_keys::keys::transparent::pq::{
-        PqKeyIndex, PqKeyOrigin,
-        zip48::{CosignerId, PqWalletPolicy, testing::key_batch},
+    zcash_keys::keys::zip273::{
+        self, PqKeyIndex,
+        zip48::{CosignerId, WalletPolicy, testing::key_batch},
     },
     zcash_protocol::consensus::{NetworkConstants, Parameters},
     zip32::{AccountId, fingerprint::SeedFingerprint},
@@ -1586,7 +1586,7 @@ fn v7_pq_policy_spend_checked_and_signed_by_each_cosigner_finalizes() {
         .iter()
         .map(|(_, key, id)| key_batch(*id, 0, &[*key]))
         .collect::<Vec<_>>();
-    let policy = PqWalletPolicy::new(network, 2, &[cosigners[0].2, cosigners[1].2])
+    let policy = WalletPolicy::new(network, 2, &[cosigners[0].2, cosigners[1].2])
         .unwrap()
         .extend(&batches)
         .unwrap();
@@ -1633,7 +1633,7 @@ fn v7_pq_policy_spend_checked_and_signed_by_each_cosigner_finalizes() {
         .update_transparent_with(|mut bundle| {
             bundle.update_pq_input_with(0, |mut input| {
                 for (_, key, id) in &cosigners {
-                    let origin = PqKeyOrigin::zip48_threshold(
+                    let origin = zip273::KeyOrigin::zip48_threshold(
                         network,
                         id.account(),
                         PqKeyIndex::ZERO,

@@ -60,8 +60,8 @@ use {
         transparent::{
             TransparentKeyScope,
             gap_limits::{AddressStore, GapAddressesError, GapLimits, generate_gap_addresses},
-            pq::output_receiver,
         },
+        zip273::output_receiver,
     },
 };
 
@@ -1789,7 +1789,7 @@ where
 
     let receiver = match output.recipient() {
         TransparentReceiver::Legacy(address) => Receiver::Transparent(address),
-        TransparentReceiver::PqP2sh(receiver) => Receiver::PqP2sh(receiver),
+        TransparentReceiver::Zip273(receiver) => Receiver::Zip273(receiver),
     };
     let recipient = match (output.recipient_account(), output.recipient()) {
         #[cfg(feature = "transparent-inputs")]
@@ -1804,7 +1804,7 @@ where
             recipient_address: receiver.to_zcash_address(params.network_type()),
             output_pool: PoolType::LEGACY_TRANSPARENT,
         },
-        (None, _) | (Some(_), TransparentReceiver::PqP2sh(_)) => {
+        (None, _) | (Some(_), TransparentReceiver::Zip273(_)) => {
             let lookup_account = output.recipient_account().copied().unwrap_or(from_account);
             let recipient_address = select_receiving_address(lookup_account, &receiver)?
                 .unwrap_or_else(|| receiver.to_zcash_address(params.network_type()));
@@ -1880,7 +1880,7 @@ mod sent_output_tests {
         ) {
             let exp_funding_account = *output.funding_account().unwrap();
             let receiving_account = *output.recipient_account().unwrap();
-            let TransparentReceiver::PqP2sh(receiver) = output.recipient() else {
+            let TransparentReceiver::Zip273(receiver) = output.recipient() else {
                 panic!("the output pays a PQ receiver");
             };
             items.push(Uitem::Data(Receiver::Zip273(receiver)));

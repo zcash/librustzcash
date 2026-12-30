@@ -112,6 +112,8 @@ pub mod transparent;
 #[cfg(feature = "zcashd-compat")]
 pub mod zcashd;
 
+pub mod zip273;
+
 #[cfg(feature = "transparent-inputs")]
 fn to_transparent_child_index(j: DiversifierIndex) -> Option<NonHardenedChildIndex> {
     let (low_4_bytes, rest) = j.as_bytes().split_at(4);
@@ -732,7 +734,7 @@ pub enum AddressGenerationError {
     /// diversifier index is at or beyond the end of the key's list of post-quantum P2SH
     /// receivers. A watch-only wallet can obtain receivers at further indices only from an
     /// updated export of the key.
-    PqP2shIndexOutOfRange(DiversifierIndex),
+    Zip273IndexOutOfRange(DiversifierIndex),
 }
 
 impl fmt::Display for AddressGenerationError {
@@ -784,7 +786,7 @@ impl fmt::Display for AddressGenerationError {
                     "The address request permits no receiver that this Unified Viewing Key can provide."
                 )
             }
-            AddressGenerationError::PqP2shIndexOutOfRange(i) => {
+            AddressGenerationError::Zip273IndexOutOfRange(i) => {
                 write!(
                     f,
                     "Index {i:?} is beyond the end of the list of post-quantum P2SH receivers"
@@ -830,7 +832,7 @@ pub enum ReceiverRequirementError {
     /// receiver beside a post-quantum P2SH receiver.
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
-    IncompatibleWithPqP2sh,
+    IncompatibleWithZip273,
 }
 
 impl Display for ReceiverRequirementError {
@@ -845,7 +847,7 @@ impl Display for ReceiverRequirementError {
                     "These receiver requirements must permit at least one shielded receiver"
                 )
             }
-            ReceiverRequirementError::IncompatibleWithPqP2sh => {
+            ReceiverRequirementError::IncompatibleWithZip273 => {
                 write!(
                     f,
                     "A post-quantum P2SH receiver may not accompany a Sapling or a P2PKH receiver"
@@ -923,9 +925,9 @@ impl UnifiedAddressRequest {
     /// Constructs a new unified address request that requires a post-quantum P2SH receiver
     /// and no others.
     ///
-    /// See [`ReceiverRequirements::PQ_P2SH_ONLY`] for the constraints on the resulting
+    /// See [`ReceiverRequirements::ZIP273_ONLY`] for the constraints on the resulting
     /// address.
-    pub const PQ_P2SH_ONLY: Self = Self::Custom(ReceiverRequirements::PQ_P2SH_ONLY);
+    pub const ZIP273_ONLY: Self = Self::Custom(ReceiverRequirements::ZIP273_ONLY);
 
     pub fn custom(
         orchard: ReceiverRequirement,
@@ -950,7 +952,7 @@ pub struct ReceiverRequirements {
     orchard: ReceiverRequirement,
     sapling: ReceiverRequirement,
     p2pkh: ReceiverRequirement,
-    pq_p2sh: ReceiverRequirement,
+    zip273: ReceiverRequirement,
 }
 
 impl ReceiverRequirements {
@@ -974,7 +976,7 @@ impl ReceiverRequirements {
                 orchard,
                 sapling,
                 p2pkh,
-                pq_p2sh: Omit,
+                zip273: Omit,
             })
         }
     }
@@ -985,26 +987,26 @@ impl ReceiverRequirements {
     /// Preconditions: None.
     ///
     /// Inputs:
-    /// - `pq_p2sh`: the requirement for inclusion of a post-quantum P2SH receiver.
+    /// - `zip273`: the requirement for inclusion of a post-quantum P2SH receiver.
     ///
-    /// Outputs: the requirements, or [`ReceiverRequirementError::IncompatibleWithPqP2sh`] if
-    /// `pq_p2sh` is not [`Omit`] and these requirements do not omit both the Sapling and the
+    /// Outputs: the requirements, or [`ReceiverRequirementError::IncompatibleWithZip273`] if
+    /// `zip273` is not [`Omit`] and these requirements do not omit both the Sapling and the
     /// P2PKH receiver. Under ZIP 273, a producer may place only an Orchard receiver beside
-    /// a post-quantum P2SH receiver. Use [`Self::PQ_P2SH_ONLY`] to request no receiver
+    /// a post-quantum P2SH receiver. Use [`Self::ZIP273_ONLY`] to request no receiver
     /// besides the post-quantum P2SH receiver.
     ///
     /// Side effects: None.
     ///
     /// [`Omit`]: ReceiverRequirement::Omit
     /// [ZIP 273]: https://zips.z.cash/zip-0273
-    pub fn with_pq_p2sh(
+    pub fn with_zip273(
         self,
-        pq_p2sh: ReceiverRequirement,
+        zip273: ReceiverRequirement,
     ) -> Result<Self, ReceiverRequirementError> {
-        if pq_p2sh != Omit && (self.sapling != Omit || self.p2pkh != Omit) {
-            Err(ReceiverRequirementError::IncompatibleWithPqP2sh)
+        if zip273 != Omit && (self.sapling != Omit || self.p2pkh != Omit) {
+            Err(ReceiverRequirementError::IncompatibleWithZip273)
         } else {
-            Ok(Self { pq_p2sh, ..self })
+            Ok(Self { zip273, ..self })
         }
     }
 
@@ -1032,7 +1034,7 @@ impl ReceiverRequirements {
         orchard: Omit,
         sapling: Omit,
         p2pkh: Require,
-        pq_p2sh: Omit,
+        zip273: Omit,
     };
 
     /// Constructs a new unified address request that requires a post-quantum P2SH receiver,
@@ -1042,14 +1044,14 @@ impl ReceiverRequirements {
     /// representable only as a [ZIP 316] Revision 2 transparent-including (`tu`) unified
     /// address. This is the appropriate request only for a key whose only data item is a
     /// post-quantum P2SH item; for a key that also has an Orchard item, request
-    /// [`Self::ORCHARD`] with [`Self::with_pq_p2sh`] instead.
+    /// [`Self::ORCHARD`] with [`Self::with_zip273`] instead.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
-    pub const PQ_P2SH_ONLY: ReceiverRequirements = Self {
+    pub const ZIP273_ONLY: ReceiverRequirements = Self {
         orchard: Omit,
         sapling: Omit,
         p2pkh: Omit,
-        pq_p2sh: Require,
+        zip273: Require,
     };
 
     /// Constructs a new unified address request that includes only the receivers that are allowed
@@ -1060,7 +1062,7 @@ impl ReceiverRequirements {
     /// least one of the operands already permitted none. In that case the result is no less
     /// honest than the operand it came from and is returned; otherwise the shielded-receiver
     /// requirement of [`Self::new`] applies. The result
-    /// is also subject to the post-quantum P2SH rule of `with_pq_p2sh`.
+    /// is also subject to the post-quantum P2SH rule of `with_zip273`.
     ///
     /// This operation is commutative and idempotent, but it is not associative. The rule above
     /// inspects the operands and not only the meet, so an intermediate result that permits no
@@ -1075,11 +1077,11 @@ impl ReceiverRequirements {
         let sapling = self.sapling.intersect(other.sapling)?;
         let p2pkh = self.p2pkh.intersect(other.p2pkh)?;
 
-        let pq_p2sh = self.pq_p2sh.intersect(other.pq_p2sh)?;
-        if (orchard, sapling, p2pkh, pq_p2sh) == (Omit, Omit, Omit, Require)
-            && (self.is_pq_p2sh_only() || other.is_pq_p2sh_only())
+        let zip273 = self.zip273.intersect(other.zip273)?;
+        if (orchard, sapling, p2pkh, zip273) == (Omit, Omit, Omit, Require)
+            && (self.is_zip273_only() || other.is_zip273_only())
         {
-            return Ok(Self::PQ_P2SH_ONLY);
+            return Ok(Self::ZIP273_ONLY);
         }
 
         let intersection = match (orchard, sapling, p2pkh) {
@@ -1089,7 +1091,7 @@ impl ReceiverRequirements {
             _ => Self::new(orchard, sapling, p2pkh),
         }?;
 
-        let intersection = intersection.with_pq_p2sh(pq_p2sh)?;
+        let intersection = intersection.with_zip273(zip273)?;
 
         Ok(intersection)
     }
@@ -1111,7 +1113,7 @@ impl ReceiverRequirements {
             orchard,
             sapling,
             p2pkh,
-            pq_p2sh: Omit,
+            zip273: Omit,
         }
     }
 
@@ -1122,11 +1124,8 @@ impl ReceiverRequirements {
 
     /// Returns whether these requirements permit no receiver except a post-quantum P2SH
     /// receiver, and require that receiver.
-    fn is_pq_p2sh_only(&self) -> bool {
-        self.orchard == Omit
-            && self.sapling == Omit
-            && self.p2pkh == Omit
-            && self.pq_p2sh == Require
+    fn is_zip273_only(&self) -> bool {
+        self.orchard == Omit && self.sapling == Omit && self.p2pkh == Omit && self.zip273 == Require
     }
 
     /// Returns the [`ReceiverRequirement`] for inclusion of an Orchard receiver.
@@ -1145,8 +1144,8 @@ impl ReceiverRequirements {
     }
 
     /// Returns the [`ReceiverRequirement`] for inclusion of a post-quantum P2SH receiver.
-    pub fn pq_p2sh(&self) -> ReceiverRequirement {
-        self.pq_p2sh
+    pub fn zip273(&self) -> ReceiverRequirement {
+        self.zip273
     }
 }
 
@@ -1713,7 +1712,7 @@ impl UnifiedFullViewingKey {
             #[cfg(feature = "orchard")]
             orchard: self.orchard.as_ref().map(|o| o.to_ivk(Scope::External)),
             // This crate cannot derive the post-quantum P2SH receivers of a full viewing key.
-            pq_p2sh: None,
+            zip273: None,
             birthday_height: self.birthday_height,
             expiry_height: self.expiry_height,
             expiry_time: self.expiry_time,
@@ -2018,7 +2017,7 @@ pub struct UnifiedIncomingViewingKey {
     sapling: Option<::sapling::zip32::IncomingViewingKey>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::keys::IncomingViewingKey>,
-    pq_p2sh: Option<unified::Zip273Receivers>,
+    zip273: Option<unified::Zip273Receivers>,
     unknown: Vec<(u32, Vec<u8>)>,
     /// The typecodes of the data items of the full viewing key that this key was derived from
     /// that could not be carried over, because this build cannot interpret them.
@@ -2044,7 +2043,7 @@ impl core::fmt::Debug for UnifiedIncomingViewingKey {
         d.field("sapling", &self.sapling.as_ref().map(|_| "..."));
         #[cfg(feature = "orchard")]
         d.field("orchard", &self.orchard.as_ref().map(|_| "..."));
-        d.field("pq_p2sh", &self.pq_p2sh);
+        d.field("zip273", &self.zip273);
         d.field(
             "unknown_typecodes",
             &self
@@ -2102,7 +2101,7 @@ impl UnifiedIncomingViewingKey {
             sapling,
             #[cfg(feature = "orchard")]
             orchard,
-            pq_p2sh: None,
+            zip273: None,
             unknown,
             unconverted_typecodes: vec![],
             birthday_height: None,
@@ -2143,7 +2142,7 @@ impl UnifiedIncomingViewingKey {
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
-    pub fn with_pq_p2sh_receivers(
+    pub fn with_zip273_receivers(
         self,
         receivers: unified::Zip273Receivers,
     ) -> Result<Self, UnifiedEncodingError> {
@@ -2172,7 +2171,7 @@ impl UnifiedIncomingViewingKey {
         }
 
         let key = Self {
-            pq_p2sh: Some(receivers),
+            zip273: Some(receivers),
             ..self
         };
         key.render(Revision::R2)?;
@@ -2217,7 +2216,7 @@ impl UnifiedIncomingViewingKey {
         let mut sapling = None;
         #[cfg(feature = "transparent-inputs")]
         let mut transparent = None;
-        let mut pq_p2sh = None;
+        let mut zip273 = None;
         let mut unknown = vec![];
         let mut birthday_height = None;
         let mut expiry_height = None;
@@ -2270,7 +2269,7 @@ impl UnifiedIncomingViewingKey {
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
                 Uitem::Data(unified::Ivk::Zip273(receivers)) => {
-                    pq_p2sh = Some(receivers.clone());
+                    zip273 = Some(receivers.clone());
                 }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
@@ -2302,7 +2301,7 @@ impl UnifiedIncomingViewingKey {
             sapling,
             #[cfg(feature = "orchard")]
             orchard,
-            pq_p2sh,
+            zip273,
             unknown,
             // A parsed key keeps every item that it cannot interpret in `unknown`, and so
             // describes itself completely.
@@ -2378,7 +2377,7 @@ impl UnifiedIncomingViewingKey {
             }
             TransparentIvk::P2sh(p) => unified::Ivk::P2sh(p.to_bytes()),
         }));
-        let data_items = data_items.chain(self.pq_p2sh.clone().map(unified::Ivk::Zip273));
+        let data_items = data_items.chain(self.zip273.clone().map(unified::Ivk::Zip273));
 
         let meta_items = core::iter::empty()
             .chain(self.unknown_metadata.iter().map(|(typecode, data)| {
@@ -2481,13 +2480,13 @@ impl UnifiedIncomingViewingKey {
     }
 
     /// Returns whether this key has a list of post-quantum P2SH receivers.
-    pub fn has_pq_p2sh(&self) -> bool {
-        self.pq_p2sh.is_some()
+    pub fn has_zip273(&self) -> bool {
+        self.zip273.is_some()
     }
 
     /// Returns the list of post-quantum P2SH receivers of this key, if present.
-    pub fn pq_p2sh(&self) -> Option<&unified::Zip273Receivers> {
-        self.pq_p2sh.as_ref()
+    pub fn zip273(&self) -> Option<&unified::Zip273Receivers> {
+        self.zip273.as_ref()
     }
 
     /// Returns whether this key derives every address at a transparent child index.
@@ -2500,7 +2499,7 @@ impl UnifiedIncomingViewingKey {
         self.has_transparent()
             && !self.has_sapling()
             && !self.has_orchard()
-            && !self.has_pq_p2sh()
+            && !self.has_zip273()
             && !self.has_uninterpretable_data_item()
     }
 
@@ -2604,7 +2603,7 @@ impl UnifiedIncomingViewingKey {
             _ => {}
         }
 
-        match (&other.pq_p2sh, &self.pq_p2sh) {
+        match (&other.zip273, &self.zip273) {
             (Some(e), Some(n)) if !e.is_prefix_of(n) => {
                 return false;
             }
@@ -2630,7 +2629,7 @@ impl UnifiedIncomingViewingKey {
     /// The post-quantum P2SH receiver of the address at
     /// index `j` is entry `j` of this key's list of such receivers. If `j` is at or beyond
     /// the end of the list, a request that requires the receiver fails with
-    /// `AddressGenerationError::PqP2shIndexOutOfRange`, and a request that allows it omits
+    /// `AddressGenerationError::Zip273IndexOutOfRange`, and a request that allows it omits
     /// it.
     pub fn address(
         &self,
@@ -2735,29 +2734,29 @@ impl UnifiedIncomingViewingKey {
 
         // Under ZIP 273, the address at index `j` holds entry `j` of the key's list of
         // post-quantum P2SH receivers.
-        if request.pq_p2sh != Omit {
-            let entry = match &self.pq_p2sh {
+        if request.zip273 != Omit {
+            let entry = match &self.zip273 {
                 Some(list) => usize::try_from(_j).ok().and_then(|index| list.get(index)),
-                None if request.pq_p2sh == Require => {
+                None if request.zip273 == Require => {
                     return Err(AddressGenerationError::KeyNotAvailable(Typecode::ZIP273));
                 }
                 None => None,
             };
-            match (request.pq_p2sh, entry) {
+            match (request.zip273, entry) {
                 // Every `ReceiverRequirements` value that permits a post-quantum P2SH
                 // receiver omits the Sapling and the P2PKH receiver, so `sapling` and
                 // `transparent` are `None` here.
-                (_, Some(pq_p2sh)) => {
-                    return Ok(UnifiedAddress::from_pq_p2sh_receiver(
+                (_, Some(zip273)) => {
+                    return Ok(UnifiedAddress::from_zip273_receiver(
                         #[cfg(feature = "orchard")]
                         orchard,
-                        pq_p2sh,
+                        zip273,
                         self.expiry_height,
                         self.expiry_time,
                     ));
                 }
                 (Require, None) => {
-                    return Err(AddressGenerationError::PqP2shIndexOutOfRange(_j));
+                    return Err(AddressGenerationError::Zip273IndexOutOfRange(_j));
                 }
                 _ => {}
             }
@@ -2789,7 +2788,7 @@ impl UnifiedIncomingViewingKey {
     /// The search does not continue past the end of
     /// this key's list of post-quantum P2SH receivers: a request that requires such a
     /// receiver at an index beyond the list fails with
-    /// `AddressGenerationError::PqP2shIndexOutOfRange`.
+    /// `AddressGenerationError::Zip273IndexOutOfRange`.
     ///
     /// [`Require`]: ReceiverRequirement::Require
     #[allow(unused_mut)]
@@ -2892,7 +2891,7 @@ impl UnifiedIncomingViewingKey {
                     ));
                 }
 
-                if req.pq_p2sh() == Require && !self.has_pq_p2sh() {
+                if req.zip273() == Require && !self.has_zip273() {
                     return Err(AddressGenerationError::ReceiverTypeNotSupported(
                         Typecode::ZIP273,
                     ));
@@ -2962,7 +2961,7 @@ impl UnifiedIncomingViewingKey {
         // only an Orchard receiver beside a post-quantum P2SH receiver. If the `orchard`
         // feature is disabled, an Orchard item must not silently become a request for a
         // post-quantum P2SH receiver alone.
-        if self.has_pq_p2sh() {
+        if self.has_zip273() {
             let has_uninterpretable_orchard_item = self
                 .unknown
                 .iter()
@@ -2971,9 +2970,9 @@ impl UnifiedIncomingViewingKey {
                 .any(|typecode| matches!(Typecode::try_from(*typecode), Ok(Typecode::ORCHARD)));
 
             return if orchard == Omit && !has_uninterpretable_orchard_item {
-                Ok(ReceiverRequirements::PQ_P2SH_ONLY)
+                Ok(ReceiverRequirements::ZIP273_ONLY)
             } else {
-                ReceiverRequirements::new(orchard, Omit, Omit)?.with_pq_p2sh(Require)
+                ReceiverRequirements::new(orchard, Omit, Omit)?.with_zip273(Require)
             };
         }
 
@@ -4423,7 +4422,7 @@ mod tests {
     }
 
     /// Tests of the post-quantum P2SH receiver support of ZIP 273.
-    mod pq_p2sh {
+    mod zip273 {
         use alloc::vec::Vec;
 
         use zcash_address::unified::{
@@ -4496,7 +4495,7 @@ mod tests {
         }
 
         #[test]
-        fn ufvk_with_a_pq_p2sh_item_keeps_the_item_and_derives_no_uivk() {
+        fn ufvk_with_a_zip273_item_keeps_the_item_and_derives_no_uivk() {
             let typecode = u32::from(unified::DataTypecode::Zip273);
             let item = pq_fvk_item();
             let container = unified::Ufvk::try_from_items(
@@ -4568,11 +4567,11 @@ mod tests {
         }
 
         #[test]
-        fn imported_pq_p2sh_only_uivk_keeps_its_list_and_encodes_at_revision_2() {
+        fn imported_zip273_only_uivk_keeps_its_list_and_encodes_at_revision_2() {
             let list = receivers(&[1, 2]);
             let uivk = uivk_from_items(vec![Ivk::Zip273(list.clone())]);
             assert_eq!(
-                uivk.pq_p2sh()
+                uivk.zip273()
                     .map(|list| list.receivers().collect::<Vec<_>>()),
                 Some(vec![receiver(1), receiver(2)])
             );
@@ -4605,11 +4604,11 @@ mod tests {
 
         #[cfg(feature = "orchard")]
         #[test]
-        fn uivk_with_orchard_and_pq_p2sh_items_round_trips_at_revision_2() {
+        fn uivk_with_orchard_and_zip273_items_round_trips_at_revision_2() {
             let list = receivers(&[1, 2]);
             let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(list.clone())]);
             assert!(uivk.has_orchard());
-            assert_eq!(uivk.pq_p2sh(), Some(&list));
+            assert_eq!(uivk.zip273(), Some(&list));
             assert!(uivk.unknown.is_empty());
 
             assert!(matches!(
@@ -4627,10 +4626,10 @@ mod tests {
 
         #[cfg(feature = "orchard")]
         #[test]
-        fn pq_p2sh_receivers_may_be_added_to_an_orchard_only_key() {
+        fn zip273_receivers_may_be_added_to_an_orchard_only_key() {
             let list = receivers(&[1, 2]);
             let with_list = uivk_from_items(vec![orchard_ivk_item()])
-                .with_pq_p2sh_receivers(list.clone())
+                .with_zip273_receivers(list.clone())
                 .expect("an Orchard item may accompany a post-quantum P2SH item");
             assert_eq!(
                 with_list,
@@ -4653,10 +4652,10 @@ mod tests {
 
         #[cfg(feature = "sapling")]
         #[test]
-        fn pq_p2sh_receivers_may_be_added_to_a_key_with_a_sapling_item() {
+        fn zip273_receivers_may_be_added_to_a_key_with_a_sapling_item() {
             let list = receivers(&[1]);
             let with_list = uivk_from_items(vec![sapling_ivk_item()])
-                .with_pq_p2sh_receivers(list.clone())
+                .with_zip273_receivers(list.clone())
                 .expect("a Sapling item may accompany a post-quantum P2SH item");
             assert!(with_list.has_sapling());
             assert_eq!(
@@ -4667,7 +4666,7 @@ mod tests {
 
         #[cfg(feature = "sapling")]
         #[test]
-        fn default_address_of_a_key_with_sapling_and_pq_p2sh_items_omits_the_sapling_receiver() {
+        fn default_address_of_a_key_with_sapling_and_zip273_items_omits_the_sapling_receiver() {
             let keys = [
                 (false, vec![sapling_ivk_item()]),
                 #[cfg(feature = "orchard")]
@@ -4682,24 +4681,24 @@ mod tests {
                 assert_eq!(j, DiversifierIndex::new());
                 assert!(!ua.has_sapling());
                 assert_eq!(ua.has_orchard(), exp_orchard);
-                assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
+                assert_eq!(ua.zip273(), Some(&receiver(1)));
             }
         }
 
         #[cfg(feature = "sapling")]
         #[test]
-        fn shielded_request_to_a_key_with_sapling_and_pq_p2sh_items_gives_a_sapling_receiver() {
+        fn shielded_request_to_a_key_with_sapling_and_zip273_items_gives_a_sapling_receiver() {
             let uivk = uivk_from_items(vec![sapling_ivk_item(), Ivk::Zip273(receivers(&[1]))]);
             let request = UnifiedAddressRequest::unsafe_custom(Omit, Require, Omit);
             let (ua, _) = uivk
                 .default_address(request)
                 .expect("a valid Sapling diversifier index exists");
             assert!(ua.has_sapling());
-            assert!(!ua.has_pq_p2sh());
+            assert!(!ua.has_zip273());
         }
 
         #[test]
-        fn unknown_item_beside_pq_p2sh_list_is_kept_on_import_and_rejected_from_a_producer() {
+        fn unknown_item_beside_zip273_list_is_kept_on_import_and_rejected_from_a_producer() {
             // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316, which
             // has no meaning in any revision.
             const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
@@ -4722,7 +4721,7 @@ mod tests {
             // back when it encodes the key.
             let imported = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded)
                 .expect("the items are valid keys");
-            assert_eq!(imported.pq_p2sh(), Some(&list));
+            assert_eq!(imported.zip273(), Some(&list));
             assert_eq!(imported.unknown, [(EXPERIMENTAL_TYPECODE, vec![0; 32])]);
             assert_eq!(imported.encode(&MAIN_NETWORK), Ok(encoded));
 
@@ -4732,7 +4731,7 @@ mod tests {
                 .default_address(request)
                 .expect("the unknown item does not prevent address derivation");
             assert_eq!(default_index, DiversifierIndex::new());
-            assert_eq!(default_address.pq_p2sh(), Some(&receiver(1)));
+            assert_eq!(default_address.zip273(), Some(&receiver(1)));
             assert!(default_address.unknown().is_empty());
 
             let second_index = DiversifierIndex::from(1u32);
@@ -4740,19 +4739,19 @@ mod tests {
                 .find_address(second_index, request)
                 .expect("index 1 is within the list");
             assert_eq!(found_index, second_index);
-            assert_eq!(second_address.pq_p2sh(), Some(&receiver(2)));
+            assert_eq!(second_address.zip273(), Some(&receiver(2)));
             assert!(second_address.unknown().is_empty());
 
             let exhausted_index = DiversifierIndex::from(2u32);
             assert!(matches!(
                 imported.address(exhausted_index, request),
-                Err(AddressGenerationError::PqP2shIndexOutOfRange(index))
+                Err(AddressGenerationError::Zip273IndexOutOfRange(index))
                     if index == exhausted_index
             ));
 
             // A producer does not create a key that holds both items.
             assert_eq!(
-                imported.with_pq_p2sh_receivers(list),
+                imported.with_zip273_receivers(list),
                 Err(UnifiedEncodingError::NotRepresentable {
                     revision: Revision::R2,
                     cause: unified::ParseError::NotPermittedBesideZip273(
@@ -4764,11 +4763,11 @@ mod tests {
 
         #[cfg(not(feature = "orchard"))]
         #[test]
-        fn pq_p2sh_receivers_may_be_added_to_an_orchard_key_without_the_orchard_feature() {
+        fn zip273_receivers_may_be_added_to_an_orchard_key_without_the_orchard_feature() {
             // Without the `orchard` feature, this crate keeps an Orchard item as opaque data.
             let list = receivers(&[1, 2]);
             let with_list = uivk_from_items(vec![orchard_ivk_item()])
-                .with_pq_p2sh_receivers(list.clone())
+                .with_zip273_receivers(list.clone())
                 .expect("an Orchard item may accompany a post-quantum P2SH item");
             assert_eq!(
                 with_list,
@@ -4778,7 +4777,7 @@ mod tests {
 
         #[cfg(not(feature = "orchard"))]
         #[test]
-        fn disabled_orchard_item_prevents_pq_p2sh_only_default_address() {
+        fn disabled_orchard_item_prevents_zip273_only_default_address() {
             let imported = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1]))]);
             // A UIVK derived from a UFVK records disabled items as unconverted typecodes.
             let derived = UnifiedIncomingViewingKey {
@@ -4819,10 +4818,10 @@ mod tests {
         /// The request for an Orchard receiver and a post-quantum P2SH receiver, with the
         /// given requirement for the latter.
         #[cfg(feature = "orchard")]
-        fn orchard_and_pq_p2sh_request(pq_p2sh: ReceiverRequirement) -> UnifiedAddressRequest {
+        fn orchard_and_zip273_request(zip273: ReceiverRequirement) -> UnifiedAddressRequest {
             UnifiedAddressRequest::Custom(
                 ReceiverRequirements::ORCHARD
-                    .with_pq_p2sh(pq_p2sh)
+                    .with_zip273(zip273)
                     .expect("an Orchard receiver may accompany a post-quantum P2SH receiver"),
             )
         }
@@ -4833,9 +4832,9 @@ mod tests {
             let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1, 2]))]);
             let j = DiversifierIndex::from(1u32);
             let ua = uivk
-                .address(j, orchard_and_pq_p2sh_request(Require))
+                .address(j, orchard_and_zip273_request(Require))
                 .expect("index 1 is within the list");
-            assert_eq!(ua.pq_p2sh(), Some(&receiver(2)));
+            assert_eq!(ua.zip273(), Some(&receiver(2)));
             assert_eq!(uivk.decrypt_diversifiers(&ua), BTreeSet::from([j]));
         }
 
@@ -4845,12 +4844,12 @@ mod tests {
             let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1, 2]))]);
             let j = DiversifierIndex::from(2u32);
             assert!(matches!(
-                uivk.address(j, orchard_and_pq_p2sh_request(Require)),
-                Err(AddressGenerationError::PqP2shIndexOutOfRange(index)) if index == j
+                uivk.address(j, orchard_and_zip273_request(Require)),
+                Err(AddressGenerationError::Zip273IndexOutOfRange(index)) if index == j
             ));
             assert!(matches!(
-                uivk.find_address(j, orchard_and_pq_p2sh_request(Require)),
-                Err(AddressGenerationError::PqP2shIndexOutOfRange(index)) if index == j
+                uivk.find_address(j, orchard_and_zip273_request(Require)),
+                Err(AddressGenerationError::Zip273IndexOutOfRange(index)) if index == j
             ));
         }
 
@@ -4861,11 +4860,11 @@ mod tests {
             let ua = uivk
                 .address(
                     DiversifierIndex::from(2u32),
-                    orchard_and_pq_p2sh_request(Allow),
+                    orchard_and_zip273_request(Allow),
                 )
                 .expect("the Orchard receiver exists at every index");
             assert!(ua.has_orchard());
-            assert!(!ua.has_pq_p2sh());
+            assert!(!ua.has_zip273());
         }
 
         #[cfg(feature = "orchard")]
@@ -4873,54 +4872,51 @@ mod tests {
         fn required_receiver_from_key_without_receiver_list_is_not_supported() {
             let uivk = uivk_from_items(vec![orchard_ivk_item()]);
             assert!(matches!(
-                uivk.receiver_requirements(orchard_and_pq_p2sh_request(Require)),
+                uivk.receiver_requirements(orchard_and_zip273_request(Require)),
                 Err(AddressGenerationError::ReceiverTypeNotSupported(
                     Typecode::ZIP273
                 ))
             ));
             assert!(matches!(
-                uivk.address(
-                    DiversifierIndex::new(),
-                    orchard_and_pq_p2sh_request(Require)
-                ),
+                uivk.address(DiversifierIndex::new(), orchard_and_zip273_request(Require)),
                 Err(AddressGenerationError::NoSatisfiableReceiver)
             ));
         }
 
         #[cfg(feature = "orchard")]
         #[test]
-        fn requirements_of_orchard_and_pq_p2sh_key_require_both_receivers() {
+        fn requirements_of_orchard_and_zip273_key_require_both_receivers() {
             let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1]))]);
             let requirements = uivk.to_receiver_requirements(Epoch::Zip252).unwrap();
             assert_eq!(requirements.orchard(), Require);
             assert_eq!(requirements.sapling(), Omit);
             assert_eq!(requirements.p2pkh(), Omit);
-            assert_eq!(requirements.pq_p2sh(), Require);
+            assert_eq!(requirements.zip273(), Require);
 
             let (ua, j) = uivk
                 .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
                 .unwrap();
             assert_eq!(j, DiversifierIndex::new());
             assert!(ua.has_orchard());
-            assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
+            assert_eq!(ua.zip273(), Some(&receiver(1)));
         }
 
         #[test]
-        fn all_available_keys_of_pq_p2sh_only_key_give_pq_p2sh_only_address() {
+        fn all_available_keys_of_zip273_only_key_give_zip273_only_address() {
             let uivk = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2]))]);
             let (ua, j) = uivk
                 .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
                 .expect("index 0 is within the list");
             assert_eq!(j, DiversifierIndex::new());
             assert!(!ua.has_orchard());
-            assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
+            assert_eq!(ua.zip273(), Some(&receiver(1)));
         }
 
         #[test]
         fn reimported_extended_list_keeps_the_receivers_at_earlier_indices() {
             let first = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2]))]);
             let second = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2, 3]))]);
-            let request = UnifiedAddressRequest::PQ_P2SH_ONLY;
+            let request = UnifiedAddressRequest::ZIP273_ONLY;
 
             for j in 0u32..2 {
                 let j = DiversifierIndex::from(j);
@@ -4932,12 +4928,12 @@ mod tests {
 
             let j = DiversifierIndex::from(2u32);
             assert_eq!(
-                second.address(j, request).unwrap().pq_p2sh(),
+                second.address(j, request).unwrap().zip273(),
                 Some(&receiver(3))
             );
             assert!(matches!(
                 first.address(j, request),
-                Err(AddressGenerationError::PqP2shIndexOutOfRange(_))
+                Err(AddressGenerationError::Zip273IndexOutOfRange(_))
             ));
         }
 
@@ -4953,86 +4949,86 @@ mod tests {
         }
 
         #[test]
-        fn existing_requirements_omit_pq_p2sh_receiver() {
+        fn existing_requirements_omit_zip273_receiver() {
             for requirements in [
                 ReceiverRequirements::ALLOW_ALL,
                 ReceiverRequirements::SHIELDED,
                 ReceiverRequirements::ORCHARD,
                 ReceiverRequirements::TRANSPARENT_ONLY,
             ] {
-                assert_eq!(requirements.pq_p2sh(), Omit);
+                assert_eq!(requirements.zip273(), Omit);
             }
         }
 
         #[test]
-        fn orchard_requirements_accept_pq_p2sh_requirement() {
+        fn orchard_requirements_accept_zip273_requirement() {
             let requirements = ReceiverRequirements::ORCHARD
-                .with_pq_p2sh(Require)
+                .with_zip273(Require)
                 .expect("an Orchard receiver may accompany a post-quantum P2SH receiver");
             assert_eq!(requirements.orchard(), Require);
             assert_eq!(requirements.sapling(), Omit);
             assert_eq!(requirements.p2pkh(), Omit);
-            assert_eq!(requirements.pq_p2sh(), Require);
+            assert_eq!(requirements.zip273(), Require);
         }
 
         #[test]
-        fn pq_p2sh_requirement_beside_sapling_or_p2pkh_is_rejected() {
+        fn zip273_requirement_beside_sapling_or_p2pkh_is_rejected() {
             for requirements in [
                 ReceiverRequirements::ALLOW_ALL,
                 ReceiverRequirements::SHIELDED,
                 ReceiverRequirements::unsafe_new(Require, Omit, Allow),
             ] {
-                for pq_p2sh in [Allow, Require] {
+                for zip273 in [Allow, Require] {
                     assert_eq!(
-                        requirements.with_pq_p2sh(pq_p2sh).err(),
-                        Some(ReceiverRequirementError::IncompatibleWithPqP2sh)
+                        requirements.with_zip273(zip273).err(),
+                        Some(ReceiverRequirementError::IncompatibleWithZip273)
                     );
                 }
-                assert!(requirements.with_pq_p2sh(Omit).is_ok());
+                assert!(requirements.with_zip273(Omit).is_ok());
             }
         }
 
         #[test]
-        fn pq_p2sh_only_requirements_require_only_pq_p2sh_receiver() {
-            let requirements = ReceiverRequirements::PQ_P2SH_ONLY;
+        fn zip273_only_requirements_require_only_zip273_receiver() {
+            let requirements = ReceiverRequirements::ZIP273_ONLY;
             assert_eq!(requirements.orchard(), Omit);
             assert_eq!(requirements.sapling(), Omit);
             assert_eq!(requirements.p2pkh(), Omit);
-            assert_eq!(requirements.pq_p2sh(), Require);
+            assert_eq!(requirements.zip273(), Require);
         }
 
         #[test]
-        fn intersection_with_pq_p2sh_only_operand_is_pq_p2sh_only() {
-            let intersected = ReceiverRequirements::PQ_P2SH_ONLY
-                .intersect(&ReceiverRequirements::PQ_P2SH_ONLY)
+        fn intersection_with_zip273_only_operand_is_zip273_only() {
+            let intersected = ReceiverRequirements::ZIP273_ONLY
+                .intersect(&ReceiverRequirements::ZIP273_ONLY)
                 .expect("an operand intersected with itself is compatible");
             assert_eq!(intersected.orchard(), Omit);
-            assert_eq!(intersected.pq_p2sh(), Require);
+            assert_eq!(intersected.zip273(), Require);
 
             let orchard_allowed = ReceiverRequirements::unsafe_new(Allow, Omit, Omit)
-                .with_pq_p2sh(Allow)
+                .with_zip273(Allow)
                 .unwrap();
-            let intersected = ReceiverRequirements::PQ_P2SH_ONLY
+            let intersected = ReceiverRequirements::ZIP273_ONLY
                 .intersect(&orchard_allowed)
                 .expect("a post-quantum P2SH only operand keeps the intersection so");
             assert_eq!(intersected.orchard(), Omit);
-            assert_eq!(intersected.pq_p2sh(), Require);
+            assert_eq!(intersected.zip273(), Require);
         }
 
         #[test]
-        fn intersection_keeps_the_stronger_pq_p2sh_requirement() {
-            let required = ReceiverRequirements::ORCHARD.with_pq_p2sh(Require).unwrap();
+        fn intersection_keeps_the_stronger_zip273_requirement() {
+            let required = ReceiverRequirements::ORCHARD.with_zip273(Require).unwrap();
             let allowed = ReceiverRequirements::unsafe_new(Allow, Omit, Omit)
-                .with_pq_p2sh(Allow)
+                .with_zip273(Allow)
                 .unwrap();
             let intersected = required.intersect(&allowed).unwrap();
             assert_eq!(intersected.orchard(), Require);
-            assert_eq!(intersected.pq_p2sh(), Require);
+            assert_eq!(intersected.zip273(), Require);
         }
 
         #[test]
-        fn intersection_of_required_and_omitted_pq_p2sh_receiver_is_conflict() {
-            let required = ReceiverRequirements::ORCHARD.with_pq_p2sh(Require).unwrap();
+        fn intersection_of_required_and_omitted_zip273_receiver_is_conflict() {
+            let required = ReceiverRequirements::ORCHARD.with_zip273(Require).unwrap();
             assert_eq!(
                 required.intersect(&ReceiverRequirements::ORCHARD).err(),
                 Some(ReceiverRequirementError::Conflict)
@@ -5164,7 +5160,7 @@ mod tests {
                     UnifiedAddressRequest::unsafe_custom(Allow, Require, Allow),
                     UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
                     UnifiedAddressRequest::unsafe_custom(Omit, Allow, Allow),
-                    UnifiedAddressRequest::PQ_P2SH_ONLY,
+                    UnifiedAddressRequest::ZIP273_ONLY,
                 ] {
                     prop_assert_eq!(address.prune_to_request(request), None);
                 }
@@ -5173,29 +5169,29 @@ mod tests {
             #[test]
             fn pruning_keeps_the_expiry_metadata_and_the_post_quantum_receiver(
                 usk in arb_unified_spending_key(Network::MainNetwork),
-                pq_p2sh in arb_zip273_receiver(),
+                zip273 in arb_zip273_receiver(),
                 expiry_height in proptest::option::of(arb_block_height()),
                 expiry_time in proptest::option::of(any::<u64>()),
                 epoch in arb_epoch(),
             ) {
                 let ufvk = usk.to_unified_full_viewing_key();
                 let (source, _) = ufvk.default_address(UnifiedAddressRequest::ORCHARD).unwrap();
-                let with_both = UnifiedAddress::from_pq_p2sh_receiver(
+                let with_both = UnifiedAddress::from_zip273_receiver(
                     source.orchard().copied(),
-                    pq_p2sh,
+                    zip273,
                     expiry_height,
                     expiry_time,
                 );
-                let exp_pq_only = UnifiedAddress::from_pq_p2sh_receiver(
+                let exp_pq_only = UnifiedAddress::from_zip273_receiver(
                     None,
-                    pq_p2sh,
+                    zip273,
                     expiry_height,
                     expiry_time,
                 );
 
                 let for_epoch =
                     with_both.prune_to_request(UnifiedAddressRequest::AllAvailableKeys(epoch));
-                let pq_only = with_both.prune_to_request(UnifiedAddressRequest::PQ_P2SH_ONLY);
+                let pq_only = with_both.prune_to_request(UnifiedAddressRequest::ZIP273_ONLY);
 
                 prop_assert_eq!(for_epoch, Some(with_both));
                 prop_assert_eq!(pq_only, Some(exp_pq_only));
@@ -5223,7 +5219,7 @@ mod tests {
         };
         use zip32::DiversifierIndex;
 
-        use super::pq_p2sh::uivk_from_items;
+        use super::zip273::uivk_from_items;
         use crate::{
             address::TransparentReceiver,
             keys::{

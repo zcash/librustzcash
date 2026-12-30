@@ -1936,9 +1936,7 @@ mod tests {
         use tempfile::NamedTempFile;
         use transparent::bundle::pq::{Scheme, bonsai::KeyMode};
         use zcash_client_backend::data_api::{AccountBirthday, WalletWrite};
-        use zcash_keys::keys::transparent::pq::{
-            PqKeyIndex, PqKeyOrigin, SeedPqSigner, pq_receiver,
-        };
+        use zcash_keys::keys::zip273::{self, PqKeyIndex, public_key_receiver};
         use zcash_primitives::block::BlockHash;
         use zcash_protocol::consensus::{Network, NetworkType};
         use zip32::Scope;
@@ -2013,8 +2011,8 @@ mod tests {
 
         /// The row for `index` of the account that `SEED` derives at account index 0.
         fn expected_row_at(index: u32) -> PqRow {
-            let signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
-            let origin = PqKeyOrigin::zip333(
+            let signer = zip273::SeedSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
+            let origin = zip273::KeyOrigin::zip333(
                 NetworkType::Test,
                 zip32::AccountId::ZERO,
                 Scope::External,
@@ -2025,7 +2023,7 @@ mod tests {
             let public_key = signer.public_key(&origin).unwrap();
             (
                 index,
-                pq_receiver(&public_key).to_bytes().to_vec(),
+                public_key_receiver(&public_key).to_bytes().to_vec(),
                 Some(public_key.as_bytes().to_vec()),
                 Some(KeyMode::Regular.to_byte()),
             )

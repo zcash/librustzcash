@@ -309,7 +309,7 @@ mod tests {
                 WalletTransparentCoin, WalletTransparentOutput, testing::arb_pq_wallet_output,
             },
         },
-        zcash_keys::{address::TransparentReceiver, keys::transparent::pq::PqKeyIndex},
+        zcash_keys::{address::TransparentReceiver, keys::zip273::PqKeyIndex},
         zcash_protocol::value::{Zatoshis, testing::arb_zatoshis},
     };
 
@@ -337,7 +337,7 @@ mod tests {
             let (account, _) = add_seed_account_without_pq_receivers(st.wallet_mut());
             let (h0, _) = st.generate_empty_block();
             st.scan_cached_blocks(h0, 1);
-            let TransparentReceiver::PqP2sh(receiver) = generated.recipient() else {
+            let TransparentReceiver::Zip273(receiver) = generated.recipient() else {
                 panic!("expected a PQ receiver");
             };
             let WalletTransparentCoin::Pq(coin) = generated.coin() else {

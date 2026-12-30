@@ -11,10 +11,7 @@ use ::transparent::{
 use zcash_address::{ZcashAddress, unified::Zip273Receiver};
 use zcash_keys::{
     address::{Receiver, TransparentReceiver},
-    keys::{
-        OutgoingViewingKey,
-        transparent::{TransparentKeyScope, pq::output_receiver},
-    },
+    keys::{OutgoingViewingKey, transparent::TransparentKeyScope, zip273::output_receiver},
 };
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_primitives::transaction::{TxId, fees::transparent as transparent_fees};
@@ -38,7 +35,7 @@ use crate::fees::orchard as orchard_fees;
 use {
     ::transparent::{builder::PqInputInfo, bundle::pq::bonsai},
     std::time::SystemTime,
-    zcash_keys::keys::transparent::{NonHardenedChildIndex, pq::pq_receiver},
+    zcash_keys::keys::{transparent::NonHardenedChildIndex, zip273::public_key_receiver},
     zcash_primitives::transaction::TxVersion,
     zcash_script::script,
 };
@@ -429,7 +426,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             mined_height,
             recipient_account,
             recipient_key_scope,
-            recipient: TransparentReceiver::PqP2sh(receiver),
+            recipient: TransparentReceiver::Zip273(receiver),
             funding_account,
             known_input_size: None,
             #[cfg(feature = "transparent-inputs")]
@@ -455,7 +452,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             mined_height,
             recipient_account,
             recipient_key_scope,
-            recipient: TransparentReceiver::PqP2sh(receiver),
+            recipient: TransparentReceiver::Zip273(receiver),
             funding_account,
             known_input_size: None,
             #[cfg(feature = "transparent-inputs")]
@@ -506,7 +503,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
         public_key: bonsai::PublicKey,
         mode: bonsai::KeyMode,
     ) -> Option<Self> {
-        if self.recipient != TransparentReceiver::from(pq_receiver(&public_key)) {
+        if self.recipient != TransparentReceiver::from(public_key_receiver(&public_key)) {
             return None;
         }
         self.pq_spending_key = Some((public_key, mode));

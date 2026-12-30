@@ -42,10 +42,10 @@ use zcash_keys::{
         transparent::{
             IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::{GapLimits, ReconcileOutcome, generate_address_list},
-            pq::{PqKeyIndex, receiver_output},
             window::{BoundedIndex, SETTLEMENT_DEPTH, Window},
             zip48::P2shFullViewingKey,
         },
+        zip273::{PqKeyIndex, receiver_output},
     },
 };
 use zcash_primitives::transaction::{
@@ -2101,7 +2101,7 @@ fn decode_coin_receiver<P: consensus::Parameters>(
         }
         TransparentPool::Zip273 => {
             let receiver = pq::decode_receiver(&row.get::<_, Vec<u8>>("script")?)?;
-            Ok(TransparentReceiver::PqP2sh(receiver))
+            Ok(TransparentReceiver::Zip273(receiver))
         }
     }
 }
@@ -2618,7 +2618,7 @@ fn receiver_values<P: consensus::Parameters>(
             .iter()
             .map(|receiver| match receiver {
                 TransparentReceiver::Legacy(address) => Value::Text(address.encode(params)),
-                TransparentReceiver::PqP2sh(receiver) => Value::Blob(receiver.to_bytes().to_vec()),
+                TransparentReceiver::Zip273(receiver) => Value::Blob(receiver.to_bytes().to_vec()),
             })
             .collect(),
     )
@@ -3186,7 +3186,7 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     let mut rows = stmt_address_balances.query(&sql_params[..])?;
     while let Some(row) = rows.next()? {
         let receiver = decode_coin_receiver(params, row)?;
-        let is_pq = matches!(receiver, TransparentReceiver::PqP2sh(_));
+        let is_pq = matches!(receiver, TransparentReceiver::Zip273(_));
         let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
         let lock_expiry_height: Option<u32> = row.get("lock_expiry_height")?;
         let key_origin = KeyScope::decode(row.get("key_scope")?)?.as_key_origin();
@@ -3416,7 +3416,7 @@ pub(crate) fn notify_address_checked<P: consensus::Parameters>(
         TransparentReceiver::Legacy(address) => {
             update_observed_unspent_heights(conn, params, address, as_of_height)
         }
-        TransparentReceiver::PqP2sh(receiver) => {
+        TransparentReceiver::Zip273(receiver) => {
             pq::complete_history_request(conn, params, receiver, request, as_of_height)
         }
     }
@@ -3627,7 +3627,7 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
     offset_seconds: u32,
 ) -> Result<Option<SystemTime>, SqliteClientError> {
     let legacy_address = receiver.legacy().map(|address| address.encode(params));
-    let pq_receiver = receiver.pq_p2sh().map(Zip273Receiver::to_bytes);
+    let pq_receiver = receiver.zip273().map(Zip273Receiver::to_bytes);
     let now = clock.now();
     let next_check = next_check_time(&mut rng, now, offset_seconds)?;
     let scheduled_next_check = conn
@@ -4490,7 +4490,7 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
             TransparentPool::Legacy,
             output.txout().script_pubkey().0.0.clone(),
         ),
-        TransparentReceiver::PqP2sh(receiver) => {
+        TransparentReceiver::Zip273(receiver) => {
             (TransparentPool::Zip273, receiver.to_bytes().to_vec())
         }
     };

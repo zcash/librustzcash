@@ -41,9 +41,11 @@ use {
     zcash_keys::{
         address::TransparentReceiver,
         encoding::{TransparentCodecError, UnifiedDecodingError},
-        keys::transparent::{
-            TransparentKeyScope, gap_limits::GapAddressesError, pq::PqKeyIndex,
-            window::SETTLEMENT_DEPTH,
+        keys::{
+            transparent::{
+                TransparentKeyScope, gap_limits::GapAddressesError, window::SETTLEMENT_DEPTH,
+            },
+            zip273::PqKeyIndex,
         },
     },
 };

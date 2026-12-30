@@ -11,7 +11,7 @@ use transparent::bundle::pq;
 use zcash_address::unified::Zip273Receiver;
 use zcash_keys::{
     address::{Receiver, TransparentReceiver},
-    keys::transparent::pq::PqKeyIndex,
+    keys::zip273::PqKeyIndex,
 };
 use zcash_primitives::transaction::{
     TxVersion,
@@ -178,7 +178,7 @@ where
     let shielded_inputs =
         NonEmpty::from_vec(selection.shielded.into_vec(&retention)).map(ShieldedInputs::from_parts);
 
-    let recipient = Receiver::PqP2sh(selection.receiver).to_zcash_address(params.network_type());
+    let recipient = Receiver::Zip273(selection.receiver).to_zcash_address(params.network_type());
     let payment = Payment::without_memo(recipient, payment_amount);
     let request = TransactionRequest::new(vec![payment]).map_err(ProposalError::Zip321)?;
     let payment_pools = BTreeMap::from([(0, PoolType::ZIP273_TRANSPARENT)]);
@@ -703,7 +703,7 @@ where
         .map_err(Error::DataSource)?;
     let mut selected = Vec::new();
     for utxo in spendable {
-        if matches!(utxo.recipient(), TransparentReceiver::PqP2sh(_)) {
+        if matches!(utxo.recipient(), TransparentReceiver::Zip273(_)) {
             return Err(Error::ProposalNotSupported);
         }
         if utxo.is_known_non_coinbase()

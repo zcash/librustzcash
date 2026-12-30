@@ -64,10 +64,9 @@ use {
     zcash_client_backend::fees::StandardFeeRule,
     zcash_keys::{
         address::TransparentReceiver,
-        keys::transparent::{
-            NonHardenedChildIndex, TransparentKeyScope,
-            gap_limits::GapLimits,
-            pq::{PqKeyIndex, PqKeyOrigin},
+        keys::{
+            transparent::{NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits},
+            zip273::{self, PqKeyIndex},
         },
     },
 };

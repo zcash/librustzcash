@@ -299,7 +299,8 @@ Look first in the crate that provides each kind of item:
 | String-encoding prefixes for addresses and Unified containers; Unified typecodes | `zcash_address::constants`, `zcash_address::unified` |
 | String-encoding prefixes for keys | `zcash_keys::constants` |
 | Unified keys, Unified Addresses, and their string encodings | `zcash_keys::{keys, address, encoding}` |
-| Transparent key derivation, gap limits, ZIP 48 keys, ZIP 333 keys | `zcash_keys::keys::transparent` |
+| Transparent key derivation, gap limits, ZIP 48 keys for P2SH addresses, ZIP 333 key index windows | `zcash_keys::keys::transparent` |
+| Keys for ZIP 273 receivers: ZIP 333 keys, ZIP 48 keys and wallet policies for post-quantum threshold wallets | `zcash_keys::keys::zip273` |
 | ZIP 32 derivation types | `zip32` |
 | Transparent addresses, scripts, bundle components, signature hash types | `zcash_transparent`, `zcash_script` |
 | HASH160; double SHA-256 | `zcash_transparent::util::hash160`; `zcash_primitives::transaction::util::sha256d` |

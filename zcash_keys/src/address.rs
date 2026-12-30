@@ -77,7 +77,7 @@ pub enum TransparentReceiver {
     Legacy(TransparentAddress),
     /// A post-quantum P2SH receiver. A sender pays this receiver with a post-quantum
     /// output of format 0.
-    PqP2sh(unified::Zip273Receiver),
+    Zip273(unified::Zip273Receiver),
 }
 
 impl TransparentReceiver {
@@ -86,15 +86,15 @@ impl TransparentReceiver {
     pub fn legacy(&self) -> Option<&TransparentAddress> {
         match self {
             TransparentReceiver::Legacy(addr) => Some(addr),
-            TransparentReceiver::PqP2sh(_) => None,
+            TransparentReceiver::Zip273(_) => None,
         }
     }
 
     /// Returns the post-quantum P2SH receiver, or `None` for a P2PKH or P2SH receiver.
-    pub fn pq_p2sh(&self) -> Option<&unified::Zip273Receiver> {
+    pub fn zip273(&self) -> Option<&unified::Zip273Receiver> {
         match self {
             TransparentReceiver::Legacy(_) => None,
-            TransparentReceiver::PqP2sh(receiver) => Some(receiver),
+            TransparentReceiver::Zip273(receiver) => Some(receiver),
         }
     }
 
@@ -102,7 +102,7 @@ impl TransparentReceiver {
     pub fn is_legacy(&self) -> bool {
         match self {
             TransparentReceiver::Legacy(_) => true,
-            TransparentReceiver::PqP2sh(_) => false,
+            TransparentReceiver::Zip273(_) => false,
         }
     }
 
@@ -111,7 +111,7 @@ impl TransparentReceiver {
         match self {
             TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash(_)) => Typecode::P2PKH,
             TransparentReceiver::Legacy(TransparentAddress::ScriptHash(_)) => Typecode::P2SH,
-            TransparentReceiver::PqP2sh(_) => Typecode::ZIP273,
+            TransparentReceiver::Zip273(_) => Typecode::ZIP273,
         }
     }
 
@@ -124,7 +124,7 @@ impl TransparentReceiver {
             TransparentReceiver::Legacy(TransparentAddress::ScriptHash(data)) => {
                 unified::Receiver::P2sh(data)
             }
-            TransparentReceiver::PqP2sh(receiver) => unified::Receiver::Zip273(receiver),
+            TransparentReceiver::Zip273(receiver) => unified::Receiver::Zip273(receiver),
         }
     }
 }
@@ -137,7 +137,7 @@ impl From<TransparentAddress> for TransparentReceiver {
 
 impl From<unified::Zip273Receiver> for TransparentReceiver {
     fn from(receiver: unified::Zip273Receiver) -> Self {
-        Self::PqP2sh(receiver)
+        Self::Zip273(receiver)
     }
 }
 
@@ -227,7 +227,7 @@ impl UnifiedAddress {
                 }
 
                 Uitem::Data(unified::Receiver::Zip273(receiver)) => {
-                    transparent = Some(TransparentReceiver::PqP2sh(*receiver));
+                    transparent = Some(TransparentReceiver::Zip273(*receiver));
                 }
 
                 Uitem::Data(unified::Receiver::Unknown { typecode, data }) => {
@@ -324,7 +324,7 @@ impl UnifiedAddress {
     ///
     /// Inputs:
     /// - `orchard`: the Orchard receiver of the address, if any.
-    /// - `pq_p2sh`: the post-quantum P2SH receiver of the address.
+    /// - `zip273`: the post-quantum P2SH receiver of the address.
     /// - `expiry_height`: the [ZIP 316] expiry height metadata of the address, if any.
     /// - `expiry_time`: the [ZIP 316] expiry time metadata of the address, in seconds since
     ///   the Unix epoch, if any.
@@ -336,9 +336,9 @@ impl UnifiedAddress {
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
-    pub fn from_pq_p2sh_receiver(
+    pub fn from_zip273_receiver(
         #[cfg(feature = "orchard")] orchard: Option<orchard::Address>,
-        pq_p2sh: unified::Zip273Receiver,
+        zip273: unified::Zip273Receiver,
         expiry_height: Option<consensus::BlockHeight>,
         expiry_time: Option<u64>,
     ) -> Self {
@@ -347,7 +347,7 @@ impl UnifiedAddress {
             orchard,
             #[cfg(feature = "sapling")]
             sapling: None,
-            transparent: Some(TransparentReceiver::PqP2sh(pq_p2sh)),
+            transparent: Some(TransparentReceiver::Zip273(zip273)),
             unknown: vec![],
             expiry_height,
             expiry_time,
@@ -398,14 +398,14 @@ impl UnifiedAddress {
     }
 
     /// Returns whether this address has a post-quantum P2SH receiver.
-    pub fn has_pq_p2sh(&self) -> bool {
-        self.pq_p2sh().is_some()
+    pub fn has_zip273(&self) -> bool {
+        self.zip273().is_some()
     }
 
     /// Returns the post-quantum P2SH receiver within this Unified Address, if any.
-    pub fn pq_p2sh(&self) -> Option<&unified::Zip273Receiver> {
+    pub fn zip273(&self) -> Option<&unified::Zip273Receiver> {
         match self.transparent.as_ref()? {
-            TransparentReceiver::PqP2sh(receiver) => Some(receiver),
+            TransparentReceiver::Zip273(receiver) => Some(receiver),
             TransparentReceiver::Legacy(_) => None,
         }
     }
@@ -540,7 +540,7 @@ impl UnifiedAddress {
         feature = "transparent-inputs"
     ))]
     pub fn prune_to_request(&self, request: UnifiedAddressRequest) -> Option<Self> {
-        let (orchard, sapling, p2pkh, pq_p2sh, unknown) = match request {
+        let (orchard, sapling, p2pkh, zip273, unknown) = match request {
             UnifiedAddressRequest::AllAvailableKeys(epoch) => {
                 // Without the `orchard` or `sapling` feature, `self.unknown` holds the receiver of
                 // the disabled feature.
@@ -564,7 +564,7 @@ impl UnifiedAddress {
                 requirements.orchard(),
                 requirements.sapling(),
                 requirements.p2pkh(),
-                requirements.pq_p2sh(),
+                requirements.zip273(),
                 vec![],
             ),
         };
@@ -576,7 +576,7 @@ impl UnifiedAddress {
             (orchard, self.has_orchard()),
             (sapling, self.has_sapling()),
             (p2pkh, has_legacy),
-            (pq_p2sh, self.has_pq_p2sh()),
+            (zip273, self.has_zip273()),
         ]
         .into_iter()
         .all(|(requirement, is_present)| is_present || requirement != Require);
@@ -588,7 +588,7 @@ impl UnifiedAddress {
             sapling: self.sapling.filter(|_| sapling != Omit),
             transparent: self.transparent.filter(|receiver| match receiver {
                 TransparentReceiver::Legacy(_) => p2pkh != Omit,
-                TransparentReceiver::PqP2sh(_) => pq_p2sh != Omit,
+                TransparentReceiver::Zip273(_) => zip273 != Omit,
             }),
             unknown,
             expiry_height: self.expiry_height,
@@ -793,7 +793,7 @@ impl UnifiedAddress {
         let result = result.chain(self.sapling.map(Receiver::Sapling));
         let result = result.chain(self.transparent.map(|receiver| match receiver {
             TransparentReceiver::Legacy(addr) => Receiver::Transparent(addr),
-            TransparentReceiver::PqP2sh(receiver) => Receiver::PqP2sh(receiver),
+            TransparentReceiver::Zip273(receiver) => Receiver::Zip273(receiver),
         }));
         result.collect()
     }
@@ -813,7 +813,7 @@ pub enum Receiver {
     /// A post-quantum P2SH receiver, as specified in [ZIP 273].
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
-    PqP2sh(unified::Zip273Receiver),
+    Zip273(unified::Zip273Receiver),
 }
 
 impl Receiver {
@@ -853,7 +853,7 @@ impl Receiver {
             Receiver::Transparent(TransparentAddress::ScriptHash(data)) => {
                 ZcashAddress::from_transparent_p2sh(net, *data)
             }
-            Receiver::PqP2sh(receiver) => {
+            Receiver::Zip273(receiver) => {
                 let item = Uitem::Data(unified::Receiver::Zip273(*receiver));
                 let ua = unified::Address::try_from_items(Revision::R2, vec![item]).expect(
                     "Revision 2 permits a unified address with a single post-quantum P2SH receiver.",
@@ -911,7 +911,7 @@ impl Receiver {
             Receiver::Transparent(TransparentAddress::ScriptHash(data)) => {
                 unified::Receiver::P2sh(*data)
             }
-            Receiver::PqP2sh(receiver) => unified::Receiver::Zip273(*receiver),
+            Receiver::Zip273(receiver) => unified::Receiver::Zip273(*receiver),
         }
     }
 }
@@ -954,8 +954,8 @@ impl From<TransparentReceiver> for Address {
     fn from(receiver: TransparentReceiver) -> Self {
         match receiver {
             TransparentReceiver::Legacy(address) => Self::Transparent(address),
-            TransparentReceiver::PqP2sh(receiver) => {
-                let unified_address = UnifiedAddress::from_pq_p2sh_receiver(
+            TransparentReceiver::Zip273(receiver) => {
+                let unified_address = UnifiedAddress::from_zip273_receiver(
                     #[cfg(feature = "orchard")]
                     None,
                     receiver,
@@ -1152,7 +1152,7 @@ impl Address {
                 PoolType::Transparent(TransparentPool::Legacy) => {
                     ua.transparent().is_some_and(TransparentReceiver::is_legacy)
                 }
-                PoolType::Transparent(TransparentPool::Zip273) => ua.has_pq_p2sh(),
+                PoolType::Transparent(TransparentPool::Zip273) => ua.has_zip273(),
                 PoolType::Shielded(ShieldedPool::Sapling) => ua.has_sapling(),
                 // Ironwood shares the Orchard receiver.
                 PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => {
@@ -1331,7 +1331,7 @@ mod tests {
         feature = "sapling",
         feature = "transparent-inputs"
     ))]
-    fn arb_pq_p2sh_address() -> impl Strategy<Value = Address> {
+    fn arb_zip273_address() -> impl Strategy<Value = Address> {
         arb_zip273_receiver().prop_map(|receiver| {
             let container = unified::Address::try_from_items(
                 Revision::R2,
@@ -1352,7 +1352,7 @@ mod tests {
         fn zcash_keys_and_zcash_address_agree_on_the_pools_that_an_address_can_receive(
             address in prop_oneof![
                 arb_addr(UnifiedAddressRequest::ALLOW_ALL),
-                arb_pq_p2sh_address(),
+                arb_zip273_address(),
             ],
             pool in arb_pool_type(),
         ) {
@@ -1589,7 +1589,7 @@ mod tests {
     }
 
     #[test]
-    fn address_with_only_pq_p2sh_receiver_round_trips_as_tu_address() {
+    fn address_with_only_zip273_receiver_round_trips_as_tu_address() {
         let receiver =
             unified::Zip273Receiver::from_parts(unified::Zip273Scheme::BONSAI, [0x5A; 32]);
         let container = unified::Address::try_from_items(
@@ -1608,29 +1608,29 @@ mod tests {
     }
 
     /// Commitment bytes for the post-quantum P2SH receivers in the tests.
-    const PQ_P2SH_COMMITMENT: [u8; 32] = [0x5A; 32];
+    const ZIP273_COMMITMENT: [u8; 32] = [0x5A; 32];
 
     /// A post-quantum P2SH receiver for the Bonsai scheme.
-    fn pq_p2sh_receiver() -> unified::Zip273Receiver {
-        unified::Zip273Receiver::from_parts(unified::Zip273Scheme::BONSAI, PQ_P2SH_COMMITMENT)
+    fn zip273_receiver() -> unified::Zip273Receiver {
+        unified::Zip273Receiver::from_parts(unified::Zip273Scheme::BONSAI, ZIP273_COMMITMENT)
     }
 
     #[test]
-    fn decoded_pq_p2sh_receiver_is_a_transparent_receiver_without_a_transparent_address() {
+    fn decoded_zip273_receiver_is_a_transparent_receiver_without_a_transparent_address() {
         let container = unified::Address::try_from_items(
             Revision::R2,
-            vec![Uitem::Data(unified::Receiver::Zip273(pq_p2sh_receiver()))],
+            vec![Uitem::Data(unified::Receiver::Zip273(zip273_receiver()))],
         )
         .expect("a post-quantum P2SH receiver alone is a valid Revision 2 address");
         let ua = UnifiedAddress::try_from(container).expect("the receivers are valid");
 
-        assert_eq!(ua.pq_p2sh(), Some(&pq_p2sh_receiver()));
-        assert!(ua.has_pq_p2sh());
+        assert_eq!(ua.zip273(), Some(&zip273_receiver()));
+        assert!(ua.has_zip273());
         assert!(ua.unknown().is_empty());
         assert!(ua.has_transparent());
         assert_eq!(
             ua.transparent(),
-            Some(&TransparentReceiver::PqP2sh(pq_p2sh_receiver()))
+            Some(&TransparentReceiver::Zip273(zip273_receiver()))
         );
         assert_eq!(ua.receiver_types(), vec![Typecode::ZIP273]);
 
@@ -1647,7 +1647,7 @@ mod tests {
     }
 
     #[test]
-    fn decoded_address_keeps_unknown_receiver_beside_pq_p2sh_receiver() {
+    fn decoded_address_keeps_unknown_receiver_beside_zip273_receiver() {
         // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316, which
         // has no meaning in any revision.
         const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
@@ -1655,7 +1655,7 @@ mod tests {
         let container = unified::Address::try_from_items(
             Revision::R2,
             vec![
-                Uitem::Data(unified::Receiver::Zip273(pq_p2sh_receiver())),
+                Uitem::Data(unified::Receiver::Zip273(zip273_receiver())),
                 Uitem::Data(unified::Receiver::Unknown {
                     typecode: EXPERIMENTAL_TYPECODE,
                     data: vec![0; 32],
@@ -1666,17 +1666,17 @@ mod tests {
         let encoded = container.encode(&NetworkType::Main);
 
         let ua = UnifiedAddress::decode(&MAIN_NETWORK, &encoded).expect("the receivers are valid");
-        assert_eq!(ua.pq_p2sh(), Some(&pq_p2sh_receiver()));
+        assert_eq!(ua.zip273(), Some(&zip273_receiver()));
         assert_eq!(ua.unknown(), [(EXPERIMENTAL_TYPECODE, vec![0; 32])]);
         assert_eq!(ua.encode(&MAIN_NETWORK), encoded);
     }
 
     #[test]
-    fn pq_p2sh_only_address_round_trips_through_its_encoding() {
+    fn zip273_only_address_round_trips_through_its_encoding() {
         #[cfg(feature = "orchard")]
-        let ua = UnifiedAddress::from_pq_p2sh_receiver(None, pq_p2sh_receiver(), None, None);
+        let ua = UnifiedAddress::from_zip273_receiver(None, zip273_receiver(), None, None);
         #[cfg(not(feature = "orchard"))]
-        let ua = UnifiedAddress::from_pq_p2sh_receiver(pq_p2sh_receiver(), None, None);
+        let ua = UnifiedAddress::from_zip273_receiver(zip273_receiver(), None, None);
 
         assert_eq!(
             UnifiedAddress::decode(&MAIN_NETWORK, &ua.encode(&MAIN_NETWORK)),
@@ -1689,19 +1689,19 @@ mod tests {
     }
 
     /// A Unified Address whose only receiver is the post-quantum P2SH receiver of
-    /// [`pq_p2sh_receiver`].
-    fn pq_p2sh_only_address() -> UnifiedAddress {
+    /// [`zip273_receiver`].
+    fn zip273_only_address() -> UnifiedAddress {
         #[cfg(feature = "orchard")]
-        return UnifiedAddress::from_pq_p2sh_receiver(None, pq_p2sh_receiver(), None, None);
+        return UnifiedAddress::from_zip273_receiver(None, zip273_receiver(), None, None);
         #[cfg(not(feature = "orchard"))]
-        return UnifiedAddress::from_pq_p2sh_receiver(pq_p2sh_receiver(), None, None);
+        return UnifiedAddress::from_zip273_receiver(zip273_receiver(), None, None);
     }
 
     #[test]
-    fn understood_receivers_of_pq_p2sh_address_include_the_pq_p2sh_receiver() {
+    fn understood_receivers_of_zip273_address_include_the_zip273_receiver() {
         assert!(matches!(
-            pq_p2sh_only_address().as_understood_receivers().as_slice(),
-            [Receiver::PqP2sh(receiver)] if *receiver == pq_p2sh_receiver()
+            zip273_only_address().as_understood_receivers().as_slice(),
+            [Receiver::Zip273(receiver)] if *receiver == zip273_receiver()
         ));
     }
 
@@ -1711,9 +1711,9 @@ mod tests {
             address_net in arb_network_type(),
             net in arb_network_type(),
         ) {
-            let address = pq_p2sh_only_address().to_zcash_address(address_net);
+            let address = zip273_only_address().to_zcash_address(address_net);
 
-            let corresponds = Receiver::PqP2sh(pq_p2sh_receiver()).corresponds_on(net, &address);
+            let corresponds = Receiver::Zip273(zip273_receiver()).corresponds_on(net, &address);
 
             let exp_corresponds = net == address_net;
             prop_assert_eq!(corresponds, exp_corresponds);
@@ -1721,26 +1721,26 @@ mod tests {
     }
 
     #[test]
-    fn pq_p2sh_receiver_corresponds_only_to_an_address_that_holds_it() {
-        let holder = pq_p2sh_only_address().to_zcash_address(NetworkType::Main);
-        assert!(Receiver::PqP2sh(pq_p2sh_receiver()).corresponds(&holder));
+    fn zip273_receiver_corresponds_only_to_an_address_that_holds_it() {
+        let holder = zip273_only_address().to_zcash_address(NetworkType::Main);
+        assert!(Receiver::Zip273(zip273_receiver()).corresponds(&holder));
 
         let other = unified::Zip273Receiver::from_parts(unified::Zip273Scheme::BONSAI, [0x00; 32]);
-        assert!(!Receiver::PqP2sh(other).corresponds(&holder));
+        assert!(!Receiver::Zip273(other).corresponds(&holder));
     }
 
     #[test]
-    fn pq_p2sh_receiver_converts_to_single_receiver_revision_2_address() {
+    fn zip273_receiver_converts_to_single_receiver_revision_2_address() {
         let expected = unified::Address::try_from_items(
             Revision::R2,
-            vec![Uitem::Data(unified::Receiver::Zip273(pq_p2sh_receiver()))],
+            vec![Uitem::Data(unified::Receiver::Zip273(zip273_receiver()))],
         )
         .expect("a post-quantum P2SH receiver alone is a valid Revision 2 address");
 
         // A Revision 0 address cannot hold a post-quantum P2SH receiver, so the
         // conversion uses Revision 2 for either requested revision.
         for revision in [Revision::R0, Revision::R2] {
-            let addr = Receiver::PqP2sh(pq_p2sh_receiver())
+            let addr = Receiver::Zip273(zip273_receiver())
                 .to_zcash_address_revision(NetworkType::Main, revision);
             assert_eq!(
                 unified::Address::decode(&addr.encode()),
@@ -1751,16 +1751,16 @@ mod tests {
 
     #[cfg(feature = "orchard")]
     #[test]
-    fn address_with_orchard_and_pq_p2sh_receivers_round_trips_and_prunes() {
+    fn address_with_orchard_and_zip273_receivers_round_trips_and_prunes() {
         let orchard = {
             let sk =
                 orchard::keys::SpendingKey::from_zip32_seed(&[0; 32], 0, AccountId::ZERO).unwrap();
             let fvk = orchard::keys::FullViewingKey::from(&sk);
             fvk.address_at(0u32, orchard::keys::Scope::External)
         };
-        let ua = UnifiedAddress::from_pq_p2sh_receiver(
+        let ua = UnifiedAddress::from_zip273_receiver(
             Some(orchard),
-            pq_p2sh_receiver(),
+            zip273_receiver(),
             Some(BlockHeight::from_u32(EXPIRY_HEIGHT)),
             None,
         );
@@ -1769,33 +1769,33 @@ mod tests {
             .expect("the encoding is a valid unified address");
         assert_eq!(decoded, ua);
         assert_eq!(decoded.orchard(), Some(&orchard));
-        assert_eq!(decoded.pq_p2sh(), Some(&pq_p2sh_receiver()));
+        assert_eq!(decoded.zip273(), Some(&zip273_receiver()));
 
         let orchard_only = ua
             .prune_retaining(&[Typecode::ORCHARD, MetadataTypecode::ExpiryHeight.into()])
             .unwrap()
             .expect("the Orchard receiver remains");
-        assert!(!orchard_only.has_pq_p2sh());
+        assert!(!orchard_only.has_zip273());
         assert!(orchard_only.has_orchard());
 
         let pq_only = ua
             .prune_retaining(&[Typecode::ZIP273, MetadataTypecode::ExpiryHeight.into()])
             .unwrap()
             .expect("the post-quantum P2SH receiver remains");
-        assert!(pq_only.has_pq_p2sh());
+        assert!(pq_only.has_zip273());
         assert!(!pq_only.has_orchard());
     }
 
     /// The Revision 0 encoding, on Mainnet, of a Unified Address that holds the Orchard
     /// receiver at index 0 of account 0 of the all-zero seed, and the receiver of
-    /// [`pq_p2sh_receiver`]. A producer must not make this address, so `zcash_address`
+    /// [`zip273_receiver`]. A producer must not make this address, so `zcash_address`
     /// cannot encode it, and the test holds a fixed encoding.
     #[cfg(feature = "orchard")]
-    const R0_ORCHARD_AND_PQ_P2SH_ADDRESS: &str = "u136t3z6j7492mxnffjkzs5wsrqwdzkjks4luu7nnzlfc70ztp9lzzuc3e9xvlzas62vrymdnnch3hnghquxwmfvsdu4f4jdkadve57c25kjrg38549nmq7ks30tapnp8ldm480ad0lqkkt3fw8sg95p66lqschwxk";
+    const R0_ORCHARD_AND_ZIP273_ADDRESS: &str = "u136t3z6j7492mxnffjkzs5wsrqwdzkjks4luu7nnzlfc70ztp9lzzuc3e9xvlzas62vrymdnnch3hnghquxwmfvsdu4f4jdkadve57c25kjrg38549nmq7ks30tapnp8ldm480ad0lqkkt3fw8sg95p66lqschwxk";
 
     #[cfg(feature = "orchard")]
     #[test]
-    fn decoded_revision_0_address_with_pq_p2sh_receiver_is_encoded_at_revision_2() {
+    fn decoded_revision_0_address_with_zip273_receiver_is_encoded_at_revision_2() {
         let orchard = {
             let sk =
                 orchard::keys::SpendingKey::from_zip32_seed(&[0; 32], 0, AccountId::ZERO).unwrap();
@@ -1803,14 +1803,14 @@ mod tests {
             fvk.address_at(0u32, orchard::keys::Scope::External)
         };
         assert_matches!(
-            unified::Address::decode(R0_ORCHARD_AND_PQ_P2SH_ADDRESS),
+            unified::Address::decode(R0_ORCHARD_AND_ZIP273_ADDRESS),
             Ok((NetworkType::Main, Revision::R0, _))
         );
 
-        let ua = UnifiedAddress::decode(&MAIN_NETWORK, R0_ORCHARD_AND_PQ_P2SH_ADDRESS)
+        let ua = UnifiedAddress::decode(&MAIN_NETWORK, R0_ORCHARD_AND_ZIP273_ADDRESS)
             .expect("a consumer accepts the Revision 0 address");
         assert_eq!(ua.orchard(), Some(&orchard));
-        assert_eq!(ua.pq_p2sh(), Some(&pq_p2sh_receiver()));
+        assert_eq!(ua.zip273(), Some(&zip273_receiver()));
 
         // A producer of an address with this receiver must use the Revision 2 `tu` form.
         let encoded = ua.encode(&MAIN_NETWORK);
