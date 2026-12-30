@@ -6317,8 +6317,9 @@ rows for Orchard and for Ironwood; a minimum of 0 counts as 1.
 ## 19. A formal statement in Lean
 
 The rules and the search core of this document are stated formally in Lean. The Lean files
-are in the directory of this document, and their README describes the modules. This
-section says what the formal statement contains.
+are in the directory of this document. Their `README.md` describes the model and says
+how to navigate it, `modules.md` describes each Lean file, and `glossary.md` defines the
+terms. This section says what the formal statement contains.
 
 **The structure behind the lemma.** Let the inputs of the request pass the test of the
 range (section 10.1). Fix an attempt, a mode, the transparent inputs of the candidates, and the note counts
