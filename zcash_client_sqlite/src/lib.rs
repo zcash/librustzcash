@@ -1441,6 +1441,8 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
     type AccountId = AccountUuid;
     type Account = wallet::Account;
 
+    /// Returns a vector with the IDs of all accounts known to this wallet, in the order in which
+    /// the accounts were created.
     fn get_account_ids(&self) -> Result<Vec<Self::AccountId>, Self::Error> {
         Ok(wallet::get_account_ids(self.conn.borrow())?)
     }
