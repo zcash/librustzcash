@@ -361,10 +361,11 @@ tag that is already pushed is published: ask before replacing it.
 
 ### Verify, then push
 
-Verify each tag's signature and target:
+Verify each tag's signature and target. Read the log: it must show
+`Good signature`.
 
 ```sh
-git tag -v <tag-name> 2>&1 | grep -E 'Good signature|BAD signature'
+git tag -v <tag-name> > <scratch>/tagverify-<crate>.log 2>&1; echo "EXIT: $?"
 git rev-parse <tag-name>^{commit}
 ```
 
