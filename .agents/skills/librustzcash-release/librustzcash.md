@@ -112,10 +112,16 @@ with:
 git log upstream/<base> --format='%H %s' --grep='^Release <crate> version <version>$'
 ```
 
+Compare that commit with the commit recorded in the published crate's
+`.cargo_vcs_info.json` (Phase 1), and tag the recorded commit.
+
 Tagging before merge is **enforced**: the `release-tags` job in
 `.github/workflows/ci.yml` compares each `Cargo.toml`'s `[package] version`
 between the PR's base and head and, for every crate whose version changed,
 requires the tag `<name>-<new version>` to exist upstream naming a commit the
 PR introduces. It is a dependency of `required-checks`, the context the
-"Merge Requirements" ruleset requires. The order is: push branch → open draft
-PR → tag → push tags → CI goes green → mark ready for review → merge.
+"Merge Requirements" ruleset requires. Tags are created only after the user
+says that the release has been published, so the `release-tags` job fails
+until the tags are pushed. The order is: push branch → open draft PR → mark
+ready for review → approving review → the user publishes → tag the published
+commits → push the tags when the user approves → CI goes green → merge.
