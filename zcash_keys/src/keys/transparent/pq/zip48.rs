@@ -14,7 +14,7 @@ use alloc::{
 };
 use core::fmt;
 
-use blake2b_simd::{Params, State};
+use blake2b_simd::Params;
 use nonempty::NonEmpty;
 use transparent::bundle::pq::{
     Commitment, Format, PqKeyIndex, Scheme,
@@ -25,6 +25,9 @@ use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zip32::{AccountId, fingerprint::SeedFingerprint};
 
 use super::PqKeyOrigin;
+
+mod encoding;
+pub use encoding::{BatchExport, ExportError, PolicyExport, PolicyMismatch};
 
 /// The fewest cosigners of a policy. A wallet with one key uses the single-key body of
 /// ZIP 273 instead.
@@ -91,6 +94,10 @@ pub struct KeyBatch {
     keys: NonEmpty<PublicKey>,
 }
 
+fn valid_batch_range(start: PqKeyIndex, count: u32) -> bool {
+    count > 0 && count - 1 <= PqKeyIndex::MAX.to_u32() - start.to_u32()
+}
+
 impl KeyBatch {
     /// Constructs the batch of `keys` of `cosigner`, from the key index `start`.
     ///
@@ -103,18 +110,15 @@ impl KeyBatch {
         start: PqKeyIndex,
         keys: NonEmpty<PublicKey>,
     ) -> Result<Self, KeyBatchError> {
-        let last = u32::try_from(keys.len() - 1)
-            .ok()
-            .and_then(|offset| start.to_u32().checked_add(offset))
-            .and_then(PqKeyIndex::from_u32);
-        match last {
-            Some(_) => Ok(Self {
-                cosigner,
-                start,
-                keys,
-            }),
-            None => Err(KeyBatchError::IndexOverflow),
+        let count = u32::try_from(keys.len()).map_err(|_| KeyBatchError::IndexOverflow)?;
+        if !valid_batch_range(start, count) {
+            return Err(KeyBatchError::IndexOverflow);
         }
+        Ok(Self {
+            cosigner,
+            start,
+            keys,
+        })
     }
 
     /// Returns the cosigner of the batch.
@@ -183,6 +187,13 @@ pub struct PqWalletPolicy {
     cosigners: Vec<Cosigner>,
 }
 
+fn canonical_network(network: NetworkType) -> NetworkType {
+    match network {
+        NetworkType::Main => NetworkType::Main,
+        NetworkType::Test | NetworkType::Regtest => NetworkType::Test,
+    }
+}
+
 impl PqWalletPolicy {
     /// Constructs a policy without keys, in the agreed cosigner order.
     ///
@@ -219,10 +230,7 @@ impl PqWalletPolicy {
             });
         }
         Ok(Self {
-            network: match network {
-                NetworkType::Main => NetworkType::Main,
-                NetworkType::Test | NetworkType::Regtest => NetworkType::Test,
-            },
+            network: canonical_network(network),
             required,
             cosigners,
         })
@@ -238,16 +246,6 @@ impl PqWalletPolicy {
     /// Each cosigner contributes its ZIP 374 origin at child zero, even when no
     /// key has been supplied there. A match does not authenticate any contribution.
     pub fn identifier(&self) -> PolicyId {
-        // ZIP 374 encodes unsigned integers and list lengths in little-endian base 128.
-        fn varint(state: &mut State, mut value: u32) {
-            // A continuation byte carries the low seven bits with the top bit set.
-            while value >= 128 {
-                state.update(&[(value as u8) | 0x80]);
-                value >>= 7;
-            }
-            state.update(&[value as u8]);
-        }
-
         let mut state = Params::new()
             .hash_length(32)
             .personal(b"ZcashZIP48PolID1")
@@ -260,20 +258,11 @@ impl PqWalletPolicy {
             // At most 20 cosigners, so the list length is a single byte.
             u8::try_from(self.cosigners.len()).expect("at most 20 cosigners"),
         ]);
+        let mut origin = Vec::new();
         for cosigner in &self.cosigners {
-            let id = cosigner.id();
-            let origin = id.origin(self.network, PqKeyIndex::ZERO);
-            state.update(&id.seed_fingerprint.to_bytes());
-            varint(&mut state, u32::from(origin.tree().zip_number()));
-            let path = origin.registered_path();
-            varint(
-                &mut state,
-                u32::try_from(path.len()).expect("ZIP 48 paths have five elements"),
-            );
-            for child in path {
-                varint(&mut state, child);
-            }
-            state.update(&[origin.scheme().to_byte(), origin.mode().to_byte()]);
+            origin.clear();
+            encoding::write_origin(cosigner.id(), self.network, PqKeyIndex::ZERO, &mut origin);
+            state.update(&origin);
         }
         PolicyId(
             state

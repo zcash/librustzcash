@@ -180,7 +180,7 @@ since Mermaid layout is hard to reason about in plain text.
 | Crate | Role |
 | --- | --- |
 | `f4jumble` | Encoding for Unified addresses |
-| `zcash_encoding` | Readers and writers for the binary encodings that Zcash formats share (`CompactSize`, vectors, optional values) |
+| `zcash_encoding` | Readers and writers for the binary encodings that Zcash formats share (`CompactSize`, `VarInt`, vectors, optional values) |
 | `equihash` | Proof-of-work protocol implementation |
 | `zcash_history` | ZIP 221 chain history tree (Merkle Mountain Range) |
 | `zcash` | Re-export of `zcash_primitives` as `zcash::primitives`; defines nothing of its own |
@@ -294,7 +294,7 @@ Look first in the crate that provides each kind of item:
 | Transaction version numbers, version group IDs, SLIP 44 coin types | `zcash_protocol::constants` |
 | ZIP 218 shielded action limits (`GLOBAL_SHIELDED_BUDGET`, ...) | `zcash_protocol::zip218` |
 | ZIP 318 parameters (`DENOM_CAP`, `PREP_TX_ACTIONS`, ...) | `zcash_protocol::zip318` |
-| `CompactSize`, length-prefixed vectors, optional values | `zcash_encoding` |
+| `CompactSize`, `VarInt`, length-prefixed vectors, optional values | `zcash_encoding` |
 | String-encoding prefixes for addresses and Unified containers; Unified typecodes | `zcash_address::constants`, `zcash_address::unified` |
 | String-encoding prefixes for keys | `zcash_keys::constants` |
 | Unified keys, Unified Addresses, and their string encodings | `zcash_keys::{keys, address, encoding}` |

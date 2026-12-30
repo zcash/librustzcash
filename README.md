@@ -242,7 +242,7 @@ crate provides, and what belongs in other crates. The list below is a summary.
 * `payment_uri`: Parsing and validation for cross-chain payment request URIs
 * `eip681`: Parsing for Ethereum EIP 681 transaction request URIs
 * `f4jumble`: Encoding for Unified addresses
-* `zcash_encoding`: Bitcoin-derived transaction encoding utilities for Zcash
+* `zcash_encoding`: Binary encoding utilities for Zcash, including `CompactSize` and ZIP 374 integers
 * `equihash`: Proof-of-work protocol implementation
 * `zcash_history`: Zcash blockchain history tree
   - the ZIP 221 Merkle Mountain Range over per-block metadata
