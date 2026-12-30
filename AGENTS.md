@@ -439,7 +439,8 @@ either path can read a skill's `SKILL.md` directly.
 
 ## CI Checks (all must pass)
 
-- `cargo test --workspace` across 6 feature-flag configurations
+- `cargo test --workspace` in each feature-flag configuration of the
+  `required-test` matrix in `.github/workflows/ci.yml`
 - `cargo clippy --all-features --all-targets -- -D warnings`
 - Direct `--lib` feature-boundary checks for `zcash_primitives`, `pczt`, and the
   `zcash` facade's default API, independently of workspace feature unification
