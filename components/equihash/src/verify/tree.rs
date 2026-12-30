@@ -9,6 +9,21 @@ pub(super) type Digest = [u8; 64];
 /// kernel's lane count.
 const HASH_BATCH: usize = 64;
 
+/// Unpacks pairs of big-endian 20-bit values into two zero-extended
+/// three-byte values. The middle input byte supplies four bits to each.
+fn expand_leaf_200_9(packed: &[u8; 25], row: &mut [u8; 30]) {
+    for (src, dst) in packed.chunks_exact(5).zip(row.chunks_exact_mut(6)) {
+        dst.copy_from_slice(&[
+            src[0] >> 4,
+            (src[0] << 4) | (src[1] >> 4),
+            (src[1] << 4) | (src[2] >> 4),
+            src[2] & 0x0f,
+            src[3],
+            src[4],
+        ]);
+    }
+}
+
 /// Validates the solution tree for `indices`, where `hash` writes the digest
 /// of each block index in a batch.
 ///
@@ -54,12 +69,17 @@ pub(super) fn validate_tree(
         for (offset, (index, digest)) in chunk.iter().zip(digests.iter()).enumerate() {
             let leaf = batch * HASH_BATCH + offset;
             let start = (index % per_hash) as usize * leaf_bytes;
-            expand_array_into(
-                &digest[start..start + leaf_bytes],
-                p.collision_bit_length(),
-                0,
-                &mut row,
-            );
+            let packed = &digest[start..start + leaf_bytes];
+            if (p.n, p.k) == (200, 9) {
+                expand_leaf_200_9(
+                    packed.try_into().expect("200 bits occupy 25 bytes"),
+                    row.as_mut_slice()
+                        .try_into()
+                        .expect("ten three-byte digits"),
+                );
+            } else {
+                expand_array_into(packed, p.collision_bit_length(), 0, &mut row);
+            }
 
             // Each set low bit of `leaf` marks a pending left sibling.
             let mut height = 0;
@@ -99,5 +119,29 @@ pub(super) fn validate_tree(
         Ok(())
     } else {
         Err(Kind::NonZeroRootHash)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{expand_array_into, expand_leaf_200_9};
+
+    #[test]
+    fn specialized_leaf_matches_generic_for_each_input_bit() {
+        let check = |packed: &[u8; 25]| {
+            let mut actual = [0xa5; 30];
+            let mut expected = [0; 30];
+            expand_leaf_200_9(packed, &mut actual);
+            expand_array_into(packed, 20, 0, &mut expected);
+            assert_eq!(actual, expected);
+        };
+        for fill in [0, 0xff] {
+            check(&[fill; 25]);
+            for bit in 0..200 {
+                let mut packed = [fill; 25];
+                packed[bit / 8] ^= 1 << (bit % 8);
+                check(&packed);
+            }
+        }
     }
 }
