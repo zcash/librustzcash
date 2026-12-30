@@ -2649,6 +2649,12 @@ pub trait WalletRead {
     /// to the specified address filter, if the account identifier specified refers to a valid
     /// account for this wallet.
     ///
+    /// An address conforms to a [`UnifiedAddressRequest::AllAvailableKeys`] request if it has every
+    /// receiver that the request requires. It may also have a Sapling receiver that new addresses
+    /// omit in the epoch of the request, because the wallet may have generated the address in an
+    /// earlier epoch. This method returns such an address unchanged. Use
+    /// [`UnifiedAddress::prune_to_request`] to remove the receivers that the request omits.
+    ///
     /// This will return `Ok(None)` if no previously generated address conforms to the specified
     /// request.
     fn get_last_generated_address_matching(

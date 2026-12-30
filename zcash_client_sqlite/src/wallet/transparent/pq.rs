@@ -5609,7 +5609,7 @@ mod tests {
                 .wallet()
                 .get_last_generated_address_matching(
                     account,
-                    UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252),
+                    UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip219),
                 )
                 .unwrap()
                 .unwrap()

@@ -88,6 +88,7 @@ use zcash_primitives::{block::BlockHash, transaction::Transaction};
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight, BranchId, NetworkType, NetworkUpgrade, Parameters},
+    zip315,
 };
 use zip32::fingerprint::SeedFingerprint;
 
@@ -893,7 +894,7 @@ pub fn import_wallet<C, P, CL, R, S>(
 ) -> Result<ZewifImportReport, ZewifImportError<S::Error>>
 where
     C: std::borrow::BorrowMut<rusqlite::Connection>,
-    P: consensus::Parameters,
+    P: consensus::Parameters + zip315::Parameters,
     CL: Clock,
     R: Rng,
     S: SecretSink,

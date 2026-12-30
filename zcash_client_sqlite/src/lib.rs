@@ -120,6 +120,7 @@ use zcash_protocol::{
     consensus::{self, BlockHeight, TxIndex},
     memo::Memo,
     value::Zatoshis,
+    zip315,
 };
 use zip32::{DiversifierIndex, fingerprint::SeedFingerprint};
 
@@ -2195,8 +2196,12 @@ where
     }
 }
 
-impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
-    for WalletDb<C, P, CL, R>
+impl<
+    C: BorrowMut<rusqlite::Connection>,
+    P: consensus::Parameters + zip315::Parameters,
+    CL: Clock,
+    R: Rng,
+> WalletWrite for WalletDb<C, P, CL, R>
 {
     type UtxoRef = UtxoId;
 
@@ -2580,7 +2585,7 @@ where
     }
 }
 
-impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
+impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWrite
     for WalletDb<SqlTransaction<'_>, P, CL, R>
 {
     type UtxoRef = UtxoId;
@@ -4763,7 +4768,10 @@ mod tests {
     };
     use zip32::DiversifierIndex;
     #[cfg(feature = "orchard")]
-    use {zcash_client_backend::data_api::error::Error, zcash_protocol::PoolType};
+    use {
+        zcash_client_backend::data_api::error::Error,
+        zcash_protocol::{PoolType, zip315::Parameters as _},
+    };
 
     use crate::{
         AccountUuid,
@@ -5286,6 +5294,126 @@ mod tests {
                 .validate_seed(account.id(), &SecretVec::new(vec![1u8; 32]))
                 .unwrap()
         });
+    }
+
+    /// The Sapling activation height of every network that [`epoch_test_network`] returns, and the
+    /// birthday of the test account on such a network.
+    #[cfg(feature = "orchard")]
+    const EPOCH_TEST_BIRTHDAY: consensus::BlockHeight = consensus::BlockHeight::from_u32(100_000);
+
+    /// Returns a network on which Sapling activates at [`EPOCH_TEST_BIRTHDAY`], NU5 at `nu5`, and
+    /// NU8 at `nu8`.
+    #[cfg(feature = "orchard")]
+    fn epoch_test_network(
+        nu5: consensus::BlockHeight,
+        nu8: consensus::BlockHeight,
+    ) -> LocalNetwork {
+        LocalNetwork::new(&[
+            (
+                consensus::NetworkUpgrade::Overwinter,
+                consensus::BlockHeight::from_u32(1),
+            ),
+            (consensus::NetworkUpgrade::Sapling, EPOCH_TEST_BIRTHDAY),
+            (consensus::NetworkUpgrade::Nu5, nu5),
+            (consensus::NetworkUpgrade::Nu8, nu8),
+        ])
+        .expect("the network upgrades activate in order")
+    }
+
+    /// Returns a wallet on `network` that has one account, born at [`EPOCH_TEST_BIRTHDAY`].
+    #[cfg(feature = "orchard")]
+    fn epoch_test_state(network: LocalNetwork) -> TestState<(), TestDb, LocalNetwork> {
+        TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build()
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn the_default_address_of_an_account_has_the_receivers_of_its_birthday_epoch() {
+        let later = EPOCH_TEST_BIRTHDAY + 100;
+        for (network, exp_sapling) in [
+            // The birthday is below the first epoch.
+            (epoch_test_network(later, later + 100), true),
+            (epoch_test_network(EPOCH_TEST_BIRTHDAY, later), true),
+            (
+                epoch_test_network(EPOCH_TEST_BIRTHDAY, EPOCH_TEST_BIRTHDAY),
+                false,
+            ),
+        ] {
+            let st = epoch_test_state(network);
+            let account = st.test_account().cloned().unwrap();
+
+            let addresses = st.wallet().list_addresses(account.id()).unwrap();
+            let default_address = addresses
+                .iter()
+                .find_map(|info| match info.address() {
+                    Address::Unified(ua) => Some(ua),
+                    _ => None,
+                })
+                .expect("the wallet stores a default address");
+
+            assert!(default_address.has_orchard());
+            assert_eq!(default_address.has_sapling(), exp_sapling);
+        }
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn an_address_of_an_earlier_epoch_is_current_until_the_wallet_generates_another() {
+        let nu8 = EPOCH_TEST_BIRTHDAY + 100;
+        let network = epoch_test_network(EPOCH_TEST_BIRTHDAY, nu8);
+        let mut st = epoch_test_state(network);
+        let account = st.test_account().cloned().unwrap();
+        st.wallet_mut().update_chain_tip(nu8).unwrap();
+        let epoch = network.epoch(nu8).expect("NU5 is active");
+        let request = UnifiedAddressRequest::AllAvailableKeys(epoch);
+
+        let earlier = st
+            .wallet()
+            .get_last_generated_address_matching(account.id(), request)
+            .unwrap()
+            .expect("the default address matches the request");
+        let pruned = earlier
+            .prune_to_request(request)
+            .expect("the address has an Orchard receiver");
+        let (generated, _) = st
+            .wallet_mut()
+            .get_next_available_address(account.id(), request)
+            .unwrap()
+            .expect("the account exists");
+        let current = st
+            .wallet()
+            .get_last_generated_address_matching(account.id(), request)
+            .unwrap();
+
+        assert_eq!(epoch, Epoch::Zip219);
+        assert!(earlier.has_sapling());
+        assert!(!pruned.has_sapling());
+        assert_eq!(pruned.orchard(), earlier.orchard());
+        assert_eq!(pruned.transparent(), earlier.transparent());
+        assert!(!generated.has_sapling());
+        assert_eq!(current, Some(generated));
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn a_custom_request_that_omits_the_sapling_receiver_does_not_match_an_address_that_has_one() {
+        let nu8 = EPOCH_TEST_BIRTHDAY + 100;
+        let st = epoch_test_state(epoch_test_network(EPOCH_TEST_BIRTHDAY, nu8));
+        let account = st.test_account().cloned().unwrap();
+
+        let address = st
+            .wallet()
+            .get_last_generated_address_matching(
+                account.id(),
+                UnifiedAddressRequest::unsafe_custom(Require, Omit, Allow),
+            )
+            .unwrap();
+
+        assert_eq!(address, None);
     }
 
     #[test]

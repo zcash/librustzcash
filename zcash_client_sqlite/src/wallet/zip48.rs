@@ -8,7 +8,7 @@ use zcash_client_backend::data_api::{
 };
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_keys::keys::transparent::zip48;
-use zcash_protocol::consensus;
+use zcash_protocol::{consensus, zip315};
 use zip32::fingerprint::SeedFingerprint;
 
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
 /// [`SqliteClientError::AccountCollision`] if any viewing key item of an existing account
 /// matches the P2SH viewing key item of `fvk`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn import_account<P: consensus::Parameters>(
+pub(crate) fn import_account<P: consensus::Parameters + zip315::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
     account_name: &str,
