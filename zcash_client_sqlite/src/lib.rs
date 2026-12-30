@@ -5341,7 +5341,7 @@ mod tests {
     fn the_default_address_of_an_account_has_the_receivers_of_its_birthday_epoch() {
         let later = EPOCH_TEST_BIRTHDAY + 100;
         for (network, exp_sapling) in [
-            // The birthday is below the first epoch.
+            // Unified Addresses did not exist at the birthday.
             (epoch_test_network(later, later + 100), true),
             (epoch_test_network(EPOCH_TEST_BIRTHDAY, later), true),
             (

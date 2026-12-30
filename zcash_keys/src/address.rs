@@ -529,10 +529,12 @@ impl UnifiedAddress {
     ///   receiver of an unknown type. A requirement for a P2PKH receiver applies equally to a P2SH
     ///   receiver.
     /// - **Outputs:** The address, with the metadata of this address. Returns `None` if this
-    ///   address lacks a receiver that the request requires, or if no receiver remains.
+    ///   address lacks a receiver that the request requires, if no receiver remains, or if
+    ///   [`Epoch::has_unified_addresses`] returns `false` for the epoch of the request.
     /// - **Side effects:** None.
     ///
     /// [`Epoch`]: zcash_protocol::zip315::Epoch
+    /// [`Epoch::has_unified_addresses`]: zcash_protocol::zip315::Epoch::has_unified_addresses
     /// [`Epoch::omits_sapling_receiver`]: zcash_protocol::zip315::Epoch::omits_sapling_receiver
     #[cfg(any(
         feature = "orchard",
@@ -541,6 +543,9 @@ impl UnifiedAddress {
     ))]
     pub fn prune_to_request(&self, request: UnifiedAddressRequest) -> Option<Self> {
         let (orchard, sapling, p2pkh, zip273, unknown) = match request {
+            UnifiedAddressRequest::AllAvailableKeys(epoch) if !epoch.has_unified_addresses() => {
+                return None;
+            }
             UnifiedAddressRequest::AllAvailableKeys(epoch) => {
                 // Without the `orchard` or `sapling` feature, `self.unknown` holds the receiver of
                 // the disabled feature.

@@ -796,9 +796,12 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
     // imported viewing key), derive an address containing the common subset of receivers.
     //
     // The wallet records this address as exposed at the account birthday, so the address has the
-    // default receivers of that height. An account whose birthday is below the first epoch gets
-    // an address of the first epoch.
-    let birthday_epoch = params.epoch(birthday.height()).unwrap_or(Epoch::Zip252);
+    // default receivers of that height. If Unified Addresses did not exist at the birthday, the
+    // address has the receivers of the first epoch that has them.
+    let birthday_epoch = params
+        .epoch(birthday.height())
+        .filter(Epoch::has_unified_addresses)
+        .unwrap_or(Epoch::Zip252);
     let default_request = UnifiedAddressRequest::AllAvailableKeys(birthday_epoch);
     let (address, d_idx) = account.default_address(default_request)?;
     upsert_address(
