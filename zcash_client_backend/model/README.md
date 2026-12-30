@@ -1,7 +1,11 @@
 # Lean model of input selection
 
 This directory holds a Lean 4 model of the rules that wallet input selection in
-`zcash_client_backend` follows. The files cover the closure states of the value pools, rule V2, the
+`zcash_client_backend` follows. The design of these rules is in `input-selection-design.md` in this
+directory. The model states each of its rules in full, so a reader can read the model without that
+document. No Lean file refers to the document.
+
+The Lean files cover the closure states of the value pools, rule V2, the
 shielded change outputs or the transparent change output of a change mode, a change mode without a
 change output, rule V1, candidates and change modes, rules V3 and V0, and the conditions under which
 a candidate is admissible or sufficient in a change mode. They also cover the function
