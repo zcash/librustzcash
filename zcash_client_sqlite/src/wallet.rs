@@ -577,7 +577,25 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
             (ViewingKey::Full { ufvk: new_ufvk, .. }, _) => {
                 // FVK import over an existing account. The upgrade function
                 // validates that the new FVK strictly adds capability.
-                return upgrade_account_ufvk(conn, params, &existing_account, new_ufvk, &uivk);
+                let account =
+                    upgrade_account_ufvk(conn, params, &existing_account, new_ufvk, &uivk)?;
+                // A new item can change the default diversifier index and the receivers of the
+                // default address.
+                record_default_address(
+                    conn,
+                    params,
+                    #[cfg(feature = "transparent-inputs")]
+                    gap_limits,
+                    &account,
+                )?;
+                #[cfg(feature = "transparent-inputs")]
+                transparent::reconcile_and_extend_gaps(
+                    conn,
+                    params,
+                    gap_limits,
+                    transparent::observations::ReconcileScope::AllAddresses,
+                )?;
+                return Ok(account);
             }
             (ViewingKey::Incoming(_), Some(_)) => {
                 // IVK-over-FVK: the existing account already has full viewing
@@ -593,6 +611,22 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
                 // must agree with it at every index that both hold.
                 #[cfg(feature = "transparent-inputs")]
                 transparent::pq::store_uivk_receivers(conn, params, account.internal_id(), &uivk)?;
+                // A new item can change the default diversifier index and the receivers of the
+                // default address.
+                record_default_address(
+                    conn,
+                    params,
+                    #[cfg(feature = "transparent-inputs")]
+                    gap_limits,
+                    &account,
+                )?;
+                #[cfg(feature = "transparent-inputs")]
+                transparent::reconcile_and_extend_gaps(
+                    conn,
+                    params,
+                    gap_limits,
+                    transparent::observations::ReconcileScope::AllAddresses,
+                )?;
                 return Ok(account);
             }
         }
@@ -794,62 +828,13 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
     // Always derive the default Unified Address for the account. If the account's viewing
     // key has fewer components than the wallet supports (most likely due to this being an
     // imported viewing key), derive an address containing the common subset of receivers.
-    //
-    // The wallet records this address as exposed at the account birthday, so the address has the
-    // default receivers of that height. If Unified Addresses did not exist at the birthday, the
-    // address has the receivers of the first epoch that has them.
-    let birthday_epoch = params
-        .epoch(birthday.height())
-        .filter(Epoch::has_unified_addresses)
-        .unwrap_or(Epoch::Zip252);
-    let default_request = UnifiedAddressRequest::AllAvailableKeys(birthday_epoch);
-    let (address, d_idx) = account.default_address(default_request)?;
-    upsert_address(
+    record_default_address(
         conn,
         params,
-        account_id,
-        d_idx,
-        &address,
-        Some(birthday.height()),
-        false,
+        #[cfg(feature = "transparent-inputs")]
+        gap_limits,
+        &account,
     )?;
-
-    // Pre-generate external transparent addresses prior to the index of the default address.
-    #[cfg(feature = "transparent-inputs")]
-    if let Some(last_idx) = NonHardenedChildIndex::try_from(d_idx)
-        .ok()
-        .and_then(|default_addr_idx| default_addr_idx.index().checked_sub(1))
-        .and_then(NonHardenedChildIndex::from_index)
-    {
-        transparent::generate_address_range(
-            conn,
-            params,
-            account_id,
-            TransparentKeyScope::EXTERNAL,
-            UnifiedAddressRequest::ALLOW_ALL,
-            NonHardenedChildIndex::ZERO..=last_idx,
-            false,
-        )?
-    }
-
-    // Pre-generate transparent addresses up to the gap limits for the external, internal,
-    // and ephemeral key scopes.
-    #[cfg(feature = "transparent-inputs")]
-    for key_scope in [
-        TransparentKeyScope::EXTERNAL,
-        TransparentKeyScope::INTERNAL,
-        TransparentKeyScope::EPHEMERAL,
-    ] {
-        transparent::generate_gap_addresses(
-            conn,
-            params,
-            gap_limits,
-            account_id,
-            key_scope,
-            UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
-            false,
-        )?;
-    }
 
     // Store the post-quantum P2SH receivers that the viewing key carries.
     #[cfg(feature = "transparent-inputs")]
@@ -1990,6 +1975,55 @@ fn select_last_exposed_address<P: consensus::Parameters>(
     .transpose()
 }
 
+/// Returns the Unified Address that the wallet exposed for an account at an external diversifier
+/// index.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `account_id`: the account.
+/// - `diversifier_index`: the diversifier index.
+/// - `max_exposed_height`: the greatest height at which the wallet may have exposed the address.
+///
+/// Outputs: the address, as the wallet recorded it, or `None` if the wallet has exposed no address
+/// at the index at or below `max_exposed_height`. Returns [`SqliteClientError::CorruptedData`] if
+/// the row holds an invalid Unified Address, and [`SqliteClientError::DbError`] if the query fails.
+///
+/// Side effects: None.
+fn exposed_external_address<P: consensus::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    account_id: AccountRef,
+    diversifier_index: DiversifierIndex,
+    max_exposed_height: BlockHeight,
+) -> Result<Option<ExposedAddress>, SqliteClientError> {
+    conn.query_row(
+        "SELECT address, exposed_at_height
+         FROM addresses
+         WHERE account_id = :account_id
+         AND key_scope = :key_scope
+         AND diversifier_index_be = :diversifier_index_be
+         AND exposed_at_height <= :max_exposed_height",
+        named_params![
+            ":account_id": account_id.0,
+            ":key_scope": KeyScope::EXTERNAL.encode(),
+            ":diversifier_index_be": encode_diversifier_index_be(diversifier_index),
+            ":max_exposed_height": u32::from(max_exposed_height),
+        ],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)),
+    )
+    .optional()?
+    .map(|(address, exposed_at_height)| {
+        Ok(ExposedAddress {
+            address: UnifiedAddress::decode(params, &address)
+                .map_err(|e| SqliteClientError::CorruptedData(e.to_string()))?,
+            diversifier_index,
+            exposed_at_height: BlockHeight::from(exposed_at_height),
+        })
+    })
+    .transpose()
+}
+
 /// Returns `Ok(None)` for an error that reports that a key has no address of the requested form,
 /// either at any diversifier index or at the given index.
 fn if_satisfiable<T>(
@@ -2036,6 +2070,15 @@ pub(crate) fn get_last_generated_address<P: consensus::Parameters + zip315::Para
         return Ok(None);
     };
 
+    // The recorded address at the default index can lack receivers of the default address, if the
+    // viewing key gained an item after the wallet exposed the address.
+    let default_index = if_satisfiable(uivk.default_address_at_height(params, height))?
+        .map(|(_, diversifier_index)| diversifier_index);
+    let exposed_default = default_index
+        .map(|j| exposed_external_address(conn, params, account.internal_id(), j, height))
+        .transpose()?
+        .flatten();
+
     // An epoch in which the key has no default Unified Address gives no requirements.
     let last_exposed = Epoch::ALL
         .iter()
@@ -2053,16 +2096,25 @@ pub(crate) fn get_last_generated_address<P: consensus::Parameters + zip315::Para
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
+        .chain(exposed_default)
         .max_by_key(|exposed| (exposed.exposed_at_height, exposed.diversifier_index));
 
     last_exposed
         .map(|exposed| {
+            let derived = uivk.address_in_epoch(exposed.diversifier_index, epoch);
             // The wallet can issue a post-quantum P2SH receiver that the UIVK lacks. Such an
             // address has the same form in every epoch that has Unified Addresses.
-            if exposed.address.has_zip273() && epoch.has_unified_addresses() {
+            let is_receiver_derivable = matches!(
+                &derived,
+                Ok(Address::Unified(ua)) if ua.zip273() == exposed.address.zip273()
+            );
+            if exposed.address.has_zip273()
+                && epoch.has_unified_addresses()
+                && !is_receiver_derivable
+            {
                 Ok(Some(Address::from(exposed.address)))
             } else {
-                if_satisfiable(uivk.address_in_epoch(exposed.diversifier_index, epoch))
+                if_satisfiable(derived)
             }
         })
         .transpose()
@@ -2080,6 +2132,125 @@ pub(crate) fn is_default_type_address(
         uivk.address(j, UnifiedAddressRequest::AllAvailableKeys(*epoch))
             .is_ok_and(|default_type| &default_type == address)
     })
+}
+
+/// Records the default address of an account, and the transparent addresses of the account that
+/// the wallet must watch.
+///
+/// Account creation, an upgrade of the viewing key of an account, and the migration that repairs
+/// earlier upgrades call this function.
+///
+/// Preconditions: the `accounts` row of the account holds the viewing key of `account`. The
+/// caller then calls `transparent::reconcile_and_extend_gaps` in the same transaction, to
+/// compare the new addresses with the transactions that the wallet already stores.
+///
+/// Inputs:
+/// - `gap_limits`: the gap limits of the wallet.
+/// - `account`: the account with its current viewing key.
+///
+/// Outputs: `Ok(())`. Returns [`SqliteClientError::AddressGeneration`] if the viewing key has no
+/// default Unified Address, and [`SqliteClientError::DbError`] if a statement fails.
+///
+/// Side effects:
+/// - The wallet stores the external transparent addresses up to the default diversifier index, and
+///   the addresses in the gap limit of each transparent key scope. An existing row without a
+///   transparent receiver gets the receiver, and a row of a standalone import becomes a row of
+///   this account, as `transparent::store_address_range` describes.
+/// - If the wallet has not exposed an address at the default diversifier index, the wallet records
+///   the default address there as exposed at the account birthday. The address has the receivers of
+///   the epoch at the birthday, or of [`Epoch::Zip252`] if Unified Addresses did not exist then.
+///   An address that the wallet has already exposed at the index keeps its encoding and its
+///   exposure height.
+pub(crate) fn record_default_address<P: consensus::Parameters + zip315::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    #[cfg(feature = "transparent-inputs")] gap_limits: &GapLimits,
+    account: &Account,
+) -> Result<(), SqliteClientError> {
+    let account_id = account.internal_id();
+    let birthday_epoch = params
+        .epoch(account.birthday())
+        .filter(Epoch::has_unified_addresses)
+        .unwrap_or(Epoch::Zip252);
+    let request = UnifiedAddressRequest::AllAvailableKeys(birthday_epoch);
+    let (address, diversifier_index) = account.default_address(request)?;
+
+    #[cfg(feature = "transparent-inputs")]
+    if let Ok(default_index) = NonHardenedChildIndex::try_from(diversifier_index) {
+        let earlier_indices = default_index
+            .index()
+            .checked_sub(1)
+            .and_then(NonHardenedChildIndex::from_index)
+            .map(|last| {
+                (
+                    UnifiedAddressRequest::ALLOW_ALL,
+                    NonHardenedChildIndex::ZERO..=last,
+                )
+            });
+        let ranges = earlier_indices
+            .into_iter()
+            .chain([(request, default_index..=default_index)]);
+        for (request, range) in ranges {
+            transparent::generate_address_range(
+                conn,
+                params,
+                account_id,
+                TransparentKeyScope::EXTERNAL,
+                request,
+                range,
+                false,
+            )?;
+        }
+    }
+
+    let is_exposed = conn
+        .query_row(
+            "SELECT exposed_at_height IS NOT NULL
+             FROM addresses
+             WHERE account_id = :account_id
+             AND key_scope = :key_scope
+             AND diversifier_index_be = :diversifier_index_be",
+            named_params![
+                ":account_id": account_id.0,
+                ":key_scope": KeyScope::EXTERNAL.encode(),
+                ":diversifier_index_be": encode_diversifier_index_be(diversifier_index),
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !is_exposed {
+        upsert_address(
+            conn,
+            params,
+            account_id,
+            diversifier_index,
+            &address,
+            Some(account.birthday()),
+            true,
+        )?;
+    }
+
+    // Pre-generate transparent addresses up to the gap limits for the external, internal,
+    // and ephemeral key scopes.
+    #[cfg(feature = "transparent-inputs")]
+    for key_scope in [
+        TransparentKeyScope::EXTERNAL,
+        TransparentKeyScope::INTERNAL,
+        TransparentKeyScope::EPHEMERAL,
+    ] {
+        transparent::generate_gap_addresses(
+            conn,
+            params,
+            gap_limits,
+            account_id,
+            key_scope,
+            UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
+            false,
+        )?;
+    }
+
+    Ok(())
 }
 
 /// Adds the given external address and diversifier index to the addresses table.
@@ -2420,7 +2591,6 @@ pub(crate) fn get_change_receivers<P: Parameters>(
     Ok(ChangeReceivers::from_uivk(&account.uivk()))
 }
 
-#[cfg(feature = "transparent-inputs")]
 pub(crate) fn get_account_internal<P: Parameters>(
     conn: &rusqlite::Connection,
     params: &P,

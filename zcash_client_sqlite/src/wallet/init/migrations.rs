@@ -126,6 +126,7 @@ migration_modules!(
     ensure_default_transparent_address,
     ensure_orchard_ua_receiver,
     ephemeral_addresses,
+    expose_default_addresses,
     fix_bad_change_flagging,
     fix_bad_ironwood_change_flagging,
     fix_broken_commitment_trees,
@@ -220,14 +221,16 @@ use schemerz_rusqlite::RusqliteMigration;
 use secrecy::SecretVec;
 use uuid::Uuid;
 use zcash_address::unified::{Encoding as _, Ufvk, Uivk};
-use zcash_protocol::consensus;
+use zcash_protocol::{consensus, zip315};
 
+#[cfg(feature = "transparent-inputs")]
+use crate::GapLimits;
 use crate::util::Clock;
 
 use super::WalletMigrationError;
 
 pub(super) fn all_migrations<
-    P: consensus::Parameters + 'static,
+    P: consensus::Parameters + zip315::Parameters + 'static,
     C: Clock + Clone + 'static,
     R: Rng + Clone + 'static,
 >(
@@ -235,6 +238,7 @@ pub(super) fn all_migrations<
     clock: C,
     rng: R,
     seed: Option<Rc<SecretVec<u8>>>,
+    #[cfg(feature = "transparent-inputs")] gap_limits: GapLimits,
 ) -> Vec<Box<dyn RusqliteMigration<Error = WalletMigrationError>>> {
     // Edges implied by transitivity may be omitted. A node whose parents cannot be reached by a
     // drawn edge names them in `(<- parent, ...)`.
@@ -367,6 +371,8 @@ pub(super) fn all_migrations<
     //
     // zip48_cosigners (<- zip48_account_descriptors)
     // ironwood_birthday_tree_size (<- ivk_item_cache)
+    // expose_default_addresses (<- zip48_cosigners, pq_transparent_pool_code,
+    //     sapling_ironwood_migration_tables)
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
@@ -520,6 +526,11 @@ pub(super) fn all_migrations<
         Box::new(sapling_ironwood_migration_tables::Migration),
         Box::new(pq_spending_keys::Migration),
         Box::new(pq_transparent_pool_code::Migration),
+        Box::new(expose_default_addresses::Migration {
+            params: params.clone(),
+            #[cfg(feature = "transparent-inputs")]
+            gap_limits,
+        }),
     ]
 }
 
@@ -924,8 +935,14 @@ pub(crate) mod tests {
     /// between the two views of the graph.
     #[test]
     fn current_leaf_migrations_are_the_dag_leaves() {
-        let migrations =
-            super::all_migrations(&Network::TestNetwork, test_clock(), test_rng(), None);
+        let migrations = super::all_migrations(
+            &Network::TestNetwork,
+            test_clock(),
+            test_rng(),
+            None,
+            #[cfg(feature = "transparent-inputs")]
+            crate::GapLimits::default(),
+        );
 
         let all_ids: HashSet<Uuid> = migrations.iter().map(|m| m.id()).collect();
         let depended: HashSet<Uuid> = migrations.iter().flat_map(|m| m.dependencies()).collect();
@@ -941,8 +958,14 @@ pub(crate) mod tests {
     /// registered without its module being declared.)
     #[test]
     fn all_migrations_registers_every_module() {
-        let migrations =
-            super::all_migrations(&Network::TestNetwork, test_clock(), test_rng(), None);
+        let migrations = super::all_migrations(
+            &Network::TestNetwork,
+            test_clock(),
+            test_rng(),
+            None,
+            #[cfg(feature = "transparent-inputs")]
+            crate::GapLimits::default(),
+        );
 
         let runtime_ids: HashSet<Uuid> = migrations.iter().map(|m| m.id()).collect();
         let listed_ids: HashSet<Uuid> = super::ALL_MIGRATION_IDS.iter().copied().collect();
@@ -960,8 +983,14 @@ pub(crate) mod tests {
     /// added to the dependencies of the migrations checked here.
     #[test]
     fn migrations_running_wallet_code_are_ordered_against_every_migration() {
-        let migrations =
-            super::all_migrations(&Network::TestNetwork, test_clock(), test_rng(), None);
+        let migrations = super::all_migrations(
+            &Network::TestNetwork,
+            test_clock(),
+            test_rng(),
+            None,
+            #[cfg(feature = "transparent-inputs")]
+            crate::GapLimits::default(),
+        );
         let dependencies: HashMap<Uuid, HashSet<Uuid>> = migrations
             .iter()
             .map(|m| (m.id(), m.dependencies()))
@@ -985,6 +1014,7 @@ pub(crate) mod tests {
         for id in [
             super::transparent_tx_address_observations::MIGRATION_ID,
             super::repair_funding_attribution::MIGRATION_ID,
+            super::expose_default_addresses::MIGRATION_ID,
         ] {
             let applied_before = transitive_dependencies(id);
             let unordered: Vec<Uuid> = dependencies
@@ -1404,11 +1434,11 @@ pub(crate) mod tests {
     /// uses the wallet's own [`consensus::Parameters`]), and the schema version the row is
     /// written against. The IVK-cache and birthday-tree-size columns are left `NULL`; nothing
     /// under test reads them, so this is not a faithful general-purpose account fixture.
-    fn insert_uivk_only_account(
+    pub(crate) fn insert_uivk_only_account(
         conn: &Connection,
         uuid: [u8; 16],
         uivk: &UnifiedIncomingViewingKey,
-        uivk_network: &Network,
+        uivk_network: &impl Parameters,
         birthday_height: BlockHeight,
     ) -> i64 {
         conn.query_row(

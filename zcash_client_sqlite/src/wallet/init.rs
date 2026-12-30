@@ -744,6 +744,8 @@ fn init_wallet_db_internal<
                 wdb.clock.clone(),
                 wdb.rng.clone(),
                 seed.clone(),
+                #[cfg(feature = "transparent-inputs")]
+                wdb.gap_limits,
             )
             .into_iter(),
         )
