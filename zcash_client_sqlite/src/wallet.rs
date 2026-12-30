@@ -1889,14 +1889,59 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
         }
     };
     let omit_flags = ReceiverFlags::omitted(requirements).difference(permitted_flags);
+    Ok(select_last_exposed_address(
+        conn,
+        params,
+        account.internal_id(),
+        (require_flags, require_any_flags),
+        omit_flags,
+        None,
+    )?
+    .map(|exposed| (exposed.address, exposed.diversifier_index)))
+}
+
+/// An address that the wallet has exposed.
+struct ExposedAddress {
+    address: UnifiedAddress,
+    diversifier_index: DiversifierIndex,
+    exposed_at_height: BlockHeight,
+}
+
+/// Returns the most recently exposed Unified Address of an account that has given receiver types.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `account_id`: the account.
+/// - `(require_flags, require_any_flags)`: the receiver types that the address must all have, and
+///   the receiver types of which the address must have at least one, as
+///   [`ReceiverFlags::required`] returns them.
+/// - `omit_flags`: the receiver types that the address must not have.
+/// - `max_exposed_height`: the greatest height at which the wallet may have exposed the address,
+///   or `None` for no limit.
+///
+/// Outputs: the address exposed at the greatest height, with the greatest diversifier index among
+/// those exposed at that height, or `None` if no exposed address conforms. Returns
+/// [`SqliteClientError::CorruptedData`] if the selected row holds invalid data, and
+/// [`SqliteClientError::DbError`] if the query fails.
+///
+/// Side effects: None.
+fn select_last_exposed_address<P: consensus::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    account_id: AccountRef,
+    (require_flags, require_any_flags): (ReceiverFlags, ReceiverFlags),
+    omit_flags: ReceiverFlags,
+    max_exposed_height: Option<BlockHeight>,
+) -> Result<Option<ExposedAddress>, SqliteClientError> {
     // This returns the most recently exposed address (the address that was exposed at the
     // greatest block height, using the largest diversifier index to break ties) that conforms
     // to the specified requirements. A row of the post-quantum key scope holds a
     // post-quantum-only address, so the conditions on the receiver flags hold for such a row
     // only if a post-quantum-only address satisfies the request.
-    let addr: Option<(String, Option<Vec<u8>>)> = conn
+    let addr: Option<(String, Option<Vec<u8>>, u32)> = conn
         .query_row(
-            "SELECT address, diversifier_index_be
+            "SELECT address, diversifier_index_be, exposed_at_height
              FROM addresses
              WHERE account_id = :account_id
              AND key_scope IN (:external_key_scope, :pq_key_scope)
@@ -1904,21 +1949,23 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
              AND (:require_any_flags = 0 OR (receiver_flags & :require_any_flags) != 0)
              AND (receiver_flags & :omit_flags) = 0
              AND exposed_at_height IS NOT NULL
+             AND (:max_exposed_height IS NULL OR exposed_at_height <= :max_exposed_height)
              ORDER BY exposed_at_height DESC, diversifier_index_be DESC
              LIMIT 1",
             named_params![
-                ":account_id": account.internal_id().0,
+                ":account_id": account_id.0,
                 ":external_key_scope": KeyScope::EXTERNAL.encode(),
                 ":pq_key_scope": KeyScope::PqExternal.encode(),
+                ":max_exposed_height": max_exposed_height.map(u32::from),
                 ":require_flags": require_flags.bits(),
                 ":require_any_flags": require_any_flags.bits(),
                 ":omit_flags": omit_flags.bits(),
             ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
 
-    addr.map(|(addr_str, di_vec)| {
+    addr.map(|(addr_str, di_vec, exposed_at_height)| {
         let diversifier_index = decode_diversifier_index_be(di_vec)?.ok_or_else(|| {
             SqliteClientError::CorruptedData(
                 "Addresses in an external key scope must have a diversifier index".to_owned(),
@@ -1934,9 +1981,105 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
                     "Addresses table contains {addr_str} which is not a unified address",
                 ))),
             })
-            .map(|addr| (addr, diversifier_index))
+            .map(|address| ExposedAddress {
+                address,
+                diversifier_index,
+                exposed_at_height: BlockHeight::from(exposed_at_height),
+            })
     })
     .transpose()
+}
+
+/// Returns `Ok(None)` for an error that reports that a key has no address of the requested form,
+/// either at any diversifier index or at the given index.
+fn if_satisfiable<T>(
+    result: Result<T, AddressGenerationError>,
+) -> Result<Option<T>, SqliteClientError> {
+    match result {
+        Ok(address) => Ok(Some(address)),
+        Err(
+            AddressGenerationError::NoSatisfiableReceiver
+            | AddressGenerationError::InvalidSaplingDiversifierIndex(_),
+        ) => Ok(None),
+        Err(e) => Err(SqliteClientError::AddressGeneration(e)),
+    }
+}
+
+/// Implements [`WalletRead::get_default_address`].
+///
+/// [`WalletRead::get_default_address`]: zcash_client_backend::data_api::WalletRead::get_default_address
+pub(crate) fn get_default_address<P: consensus::Parameters + zip315::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    account_uuid: AccountUuid,
+    height: BlockHeight,
+) -> Result<Option<Address>, SqliteClientError> {
+    let account =
+        get_account(conn, params, account_uuid)?.ok_or(SqliteClientError::AccountUnknown)?;
+    let default_address = account.uivk().default_address_at_height(params, height);
+    Ok(if_satisfiable(default_address)?.map(|(address, _)| address))
+}
+
+/// Implements [`WalletRead::get_last_generated_address`].
+///
+/// [`WalletRead::get_last_generated_address`]: zcash_client_backend::data_api::WalletRead::get_last_generated_address
+pub(crate) fn get_last_generated_address<P: consensus::Parameters + zip315::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    account_uuid: AccountUuid,
+    height: BlockHeight,
+) -> Result<Option<Address>, SqliteClientError> {
+    let account =
+        get_account(conn, params, account_uuid)?.ok_or(SqliteClientError::AccountUnknown)?;
+    let uivk = account.uivk();
+    let Some(epoch) = params.epoch(height) else {
+        return Ok(None);
+    };
+
+    // An epoch in which the key has no default Unified Address gives no requirements.
+    let last_exposed = Epoch::ALL
+        .iter()
+        .filter_map(|e| uivk.to_receiver_requirements(*e).ok())
+        .map(|requirements| {
+            select_last_exposed_address(
+                conn,
+                params,
+                account.internal_id(),
+                ReceiverFlags::required(requirements),
+                ReceiverFlags::omitted(requirements),
+                Some(height),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .max_by_key(|exposed| (exposed.exposed_at_height, exposed.diversifier_index));
+
+    last_exposed
+        .map(|exposed| {
+            // The wallet can issue a post-quantum P2SH receiver that the UIVK lacks. Such an
+            // address has the same form in every epoch that has Unified Addresses.
+            if exposed.address.has_zip273() && epoch.has_unified_addresses() {
+                Ok(Some(Address::from(exposed.address)))
+            } else {
+                if_satisfiable(uivk.address_in_epoch(exposed.diversifier_index, epoch))
+            }
+        })
+        .transpose()
+        .map(Option::flatten)
+}
+
+/// Returns whether `address` is the default-type address of `uivk` at diversifier index `j` in
+/// some epoch.
+pub(crate) fn is_default_type_address(
+    uivk: &UnifiedIncomingViewingKey,
+    j: DiversifierIndex,
+    address: &UnifiedAddress,
+) -> bool {
+    Epoch::ALL.iter().any(|epoch| {
+        uivk.address(j, UnifiedAddressRequest::AllAvailableKeys(*epoch))
+            .is_ok_and(|default_type| &default_type == address)
+    })
 }
 
 /// Adds the given external address and diversifier index to the addresses table.

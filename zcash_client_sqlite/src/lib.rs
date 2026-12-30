@@ -105,7 +105,7 @@ use zcash_client_backend::{
     wallet::{LockOwner, Note, NoteId, OutputRef, ReceivedNote, WalletTransparentOutput, WalletTx},
 };
 use zcash_keys::{
-    address::UnifiedAddress,
+    address::{Address, UnifiedAddress},
     keys::{
         AddressGenerationError::*, ReceiverRequirement, UnifiedAddressRequest,
         UnifiedFullViewingKey, UnifiedSpendingKey,
@@ -191,7 +191,7 @@ use {
 };
 
 #[cfg(any(test, feature = "test-dependencies", feature = "transparent-inputs"))]
-use {crate::wallet::encoding::KeyScope, zcash_keys::address::Address};
+use crate::wallet::encoding::KeyScope;
 
 #[cfg(any(test, feature = "test-dependencies", not(feature = "orchard")))]
 use zcash_protocol::PoolType;
@@ -1437,8 +1437,8 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
     }
 }
 
-impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRead
-    for WalletDb<C, P, CL, R>
+impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters + zip315::Parameters, CL, R>
+    WalletRead for WalletDb<C, P, CL, R>
 {
     type Error = SqliteClientError;
     type AccountId = AccountUuid;
@@ -1591,6 +1591,22 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
             request,
         )
         .map(|res| res.map(|(addr, _)| addr))
+    }
+
+    fn get_default_address(
+        &self,
+        account: Self::AccountId,
+        height: BlockHeight,
+    ) -> Result<Option<Address>, Self::Error> {
+        wallet::get_default_address(self.conn.borrow(), &self.params, account, height)
+    }
+
+    fn get_last_generated_address(
+        &self,
+        account: Self::AccountId,
+        height: BlockHeight,
+    ) -> Result<Option<Address>, Self::Error> {
+        wallet::get_last_generated_address(self.conn.borrow(), &self.params, account, height)
     }
 
     fn get_account_birthday(&self, account: Self::AccountId) -> Result<BlockHeight, Self::Error> {
@@ -1962,8 +1978,8 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
 }
 
 #[cfg(any(test, feature = "test-dependencies"))]
-impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletTest
-    for WalletDb<C, P, CL, R>
+impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters + zip315::Parameters, CL, R>
+    WalletTest for WalletDb<C, P, CL, R>
 {
     fn get_tx_history(
         &self,
@@ -2850,7 +2866,7 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
             match account.uivk().address(diversifier_index, request) {
                 Ok(address) => {
                     let chain_tip_height = wallet::chain_tip_height(self.conn.borrow())?;
-                    wallet::upsert_address_and_reconcile(
+                    let recorded = wallet::upsert_address_and_reconcile(
                         self.conn.borrow(),
                         &self.params,
                         account.internal_id(),
@@ -2860,9 +2876,24 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
                         true,
                         #[cfg(feature = "transparent-inputs")]
                         &self.gap_limits,
-                    )?;
+                    );
 
-                    Ok(Some(address))
+                    match recorded {
+                        Ok(_) => Ok(Some(address)),
+                        // The wallet exposed this address with the default receivers of another
+                        // epoch. The table keeps the address that the wallet first exposed.
+                        Err(SqliteClientError::DiversifierIndexReuse(_, exposed))
+                            if matches!(request, UnifiedAddressRequest::AllAvailableKeys(_))
+                                && wallet::is_default_type_address(
+                                    &account.uivk(),
+                                    diversifier_index,
+                                    &exposed,
+                                ) =>
+                        {
+                            Ok(Some(address))
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 #[cfg(feature = "transparent-inputs")]
                 Err(InvalidTransparentChildIndex(_)) => Ok(None),
@@ -5402,6 +5433,178 @@ mod tests {
         assert_eq!(pruned.transparent(), earlier.transparent());
         assert!(!generated.has_sapling());
         assert_eq!(current, Some(generated));
+    }
+
+    /// Imports the viewing key of a fixed seed into a new wallet on `network`, with a birthday at
+    /// `birthday`, and returns the wallet and the account.
+    #[cfg(feature = "orchard")]
+    fn epoch_test_import(
+        network: LocalNetwork,
+        birthday: consensus::BlockHeight,
+    ) -> (TestState<(), TestDb, LocalNetwork>, AccountUuid) {
+        let mut st = TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(TestDbFactory::default())
+            .build();
+        let ufvk = UnifiedSpendingKey::from_seed(&network, &[0; 32], zip32::AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let account = st
+            .wallet_mut()
+            .import_account_ufvk(
+                "",
+                &ufvk,
+                &empty_birthday_at(birthday),
+                AccountPurpose::ViewOnly,
+                None,
+            )
+            .unwrap();
+        (st, account.id())
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn two_accounts_with_one_key_and_different_birthdays_have_the_same_default_address() {
+        let nu5 = EPOCH_TEST_BIRTHDAY + 100;
+        let nu8 = nu5 + 100;
+        let network = epoch_test_network(nu5, nu8);
+        let wallets = [EPOCH_TEST_BIRTHDAY + 1, nu5, nu8]
+            .map(|birthday| epoch_test_import(network, birthday));
+
+        let default_at = |height| {
+            let defaults = wallets
+                .each_ref()
+                .map(|(st, account)| st.wallet().get_default_address(*account, height).unwrap());
+            assert!(defaults.iter().all(|address| address == &defaults[0]));
+            defaults[0].clone()
+        };
+
+        assert_eq!(default_at(EPOCH_TEST_BIRTHDAY - 1), None);
+        let Some(Address::Sapling(sapling)) = default_at(nu5 - 1) else {
+            panic!("the default address before NU5 is a bare Sapling address");
+        };
+        let Some(Address::Unified(before_nu8)) = default_at(nu8 - 1) else {
+            panic!("the default address from NU5 is a Unified Address");
+        };
+        let Some(Address::Unified(from_nu8)) = default_at(nu8) else {
+            panic!("the default address from NU8 is a Unified Address");
+        };
+        assert_eq!(before_nu8.sapling(), Some(&*sapling));
+        assert_eq!(from_nu8.sapling(), None);
+        assert!(from_nu8.has_orchard());
+        assert_eq!(from_nu8.orchard(), before_nu8.orchard());
+        assert_eq!(from_nu8.transparent(), before_nu8.transparent());
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn a_request_for_the_address_of_an_unknown_account_is_an_error() {
+        let network = epoch_test_network(EPOCH_TEST_BIRTHDAY, EPOCH_TEST_BIRTHDAY);
+        let st = epoch_test_state(network);
+        let unknown = AccountUuid(Uuid::nil());
+
+        assert_matches!(
+            st.wallet()
+                .get_default_address(unknown, EPOCH_TEST_BIRTHDAY),
+            Err(SqliteClientError::AccountUnknown)
+        );
+        assert_matches!(
+            st.wallet()
+                .get_last_generated_address(unknown, EPOCH_TEST_BIRTHDAY),
+            Err(SqliteClientError::AccountUnknown)
+        );
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn the_last_generated_address_has_the_receivers_of_the_requested_height() {
+        let nu8 = EPOCH_TEST_BIRTHDAY + 100;
+        let network = epoch_test_network(EPOCH_TEST_BIRTHDAY, nu8);
+        let mut st = epoch_test_state(network);
+        let account = st.test_account().unwrap().id();
+        let tip = nu8 - 50;
+        st.wallet_mut().update_chain_tip(tip).unwrap();
+        let default_type = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252);
+        let (generated, _) = st
+            .wallet_mut()
+            .get_next_available_address(account, default_type)
+            .unwrap()
+            .unwrap();
+        // An address that a custom request gives is not a default-type address.
+        st.wallet_mut()
+            .get_next_available_address(account, UnifiedAddressRequest::ORCHARD)
+            .unwrap()
+            .unwrap();
+        let last_at = |height| {
+            st.wallet()
+                .get_last_generated_address(account, height)
+                .unwrap()
+        };
+        let default_at = |height| st.wallet().get_default_address(account, height).unwrap();
+
+        assert_eq!(last_at(EPOCH_TEST_BIRTHDAY - 1), None);
+        assert!(default_at(tip - 1).is_some());
+        assert_eq!(last_at(tip - 1), default_at(tip - 1));
+        assert_eq!(last_at(tip), Some(Address::from(generated.clone())));
+        assert_eq!(
+            last_at(nu8),
+            generated
+                .prune_to_request(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip219))
+                .map(Address::from)
+        );
+        // The wallet still returns the address as the wallet recorded it.
+        assert_eq!(
+            st.wallet()
+                .get_last_generated_address_matching(account, default_type)
+                .unwrap(),
+            Some(generated)
+        );
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn a_default_type_request_at_the_index_of_an_address_of_another_epoch_gives_the_current_form() {
+        let nu8 = EPOCH_TEST_BIRTHDAY + 100;
+        let network = epoch_test_network(EPOCH_TEST_BIRTHDAY, nu8);
+        let mut st = epoch_test_state(network);
+        let account = st.test_account().cloned().unwrap();
+        st.wallet_mut().update_chain_tip(nu8).unwrap();
+        let earlier = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252);
+        let current = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip219);
+        let (recorded, index) = account
+            .usk()
+            .to_unified_full_viewing_key()
+            .default_address(earlier)
+            .unwrap();
+        let addresses_before = st.wallet().list_addresses(account.id()).unwrap();
+
+        let given = st
+            .wallet_mut()
+            .get_address_for_index(account.id(), index, current)
+            .unwrap();
+        let custom = st.wallet_mut().get_address_for_index(
+            account.id(),
+            index,
+            UnifiedAddressRequest::ORCHARD,
+        );
+
+        assert_eq!(given, recorded.prune_to_request(current));
+        assert_matches!(
+            custom,
+            Err(SqliteClientError::DiversifierIndexReuse(i, address))
+                if i == index && *address == recorded
+        );
+        let addresses_after = st.wallet().list_addresses(account.id()).unwrap();
+        assert_eq!(
+            addresses_before
+                .iter()
+                .map(|a| a.address())
+                .collect::<Vec<_>>(),
+            addresses_after
+                .iter()
+                .map(|a| a.address())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[cfg(feature = "orchard")]

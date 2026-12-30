@@ -3600,6 +3600,22 @@ impl WalletRead for MockWalletDb {
         Ok(None)
     }
 
+    fn get_default_address(
+        &self,
+        _account: Self::AccountId,
+        _height: BlockHeight,
+    ) -> Result<Option<Address>, Self::Error> {
+        Ok(None)
+    }
+
+    fn get_last_generated_address(
+        &self,
+        _account: Self::AccountId,
+        _height: BlockHeight,
+    ) -> Result<Option<Address>, Self::Error> {
+        Ok(None)
+    }
+
     fn get_account_birthday(&self, _account: Self::AccountId) -> Result<BlockHeight, Self::Error> {
         Err(())
     }

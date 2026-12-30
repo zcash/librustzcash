@@ -2715,6 +2715,19 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(looked_up.encode(st.network()), issued.encode(st.network()));
+
+            // The receiver at index 2 is not in the UIVK, so the wallet cannot derive this address
+            // from the UIVK.
+            let height = st.wallet().chain_height().unwrap().unwrap();
+            let last_at_tip = st
+                .wallet()
+                .get_last_generated_address(account, height)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                last_at_tip.encode(st.network()),
+                issued.encode(st.network())
+            );
         }
     }
 
