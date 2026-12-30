@@ -10,8 +10,10 @@ usable (`SearchContext.RequiredBundlesUsable`), and its error
 (`RequestError.requiredBundleNotUsable`). The module also has examples of the errors of the two
 checks before it, for a payment in a closed value pool (`RequestError.closedPoolPayment`) and in a
 value pool that is not usable (`RequestError.paymentPoolNotUsable`), with the value pool that each
-error holds. The examples use the fixed context `requestSearch` of the module `Fixtures`, with other
-paddings, payouts, closure states and usable value pools:
+error holds. The wallet routes no payment to a value pool of either kind, so the routing does not
+produce the fixed contexts of the examples of these two errors. The examples use the fixed context
+`requestSearch` of the module `Fixtures`, with other paddings, payouts, closure states and usable
+value pools:
 
 * two value pools fail the check, and the error holds the first in the pool order;
 * the check and the check of the change modes both fail, and the error of the check of the required

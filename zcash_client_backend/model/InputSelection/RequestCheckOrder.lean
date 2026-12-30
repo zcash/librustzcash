@@ -110,7 +110,10 @@ mode for some potential attempt. The result is the error of the first check that
 `some .payoutBelowRelayDust`, `some .onlyCoinbaseSources`, `some .ephemeralWithOtherSource`, or
 `some .noPotentialChangeMode`; and `none` when every check passes. The last check fails for every
 request without a permitted value pool and without a transparent source class. The checks about
-transparent sources come before it, so such a request can also have one of their errors. -/
+transparent sources come before it, so such a request can also have one of their errors. The model
+has no routing and takes the payouts as given. The first two checks pass for the payments that the
+wallet routed. So the function returns one of the first two errors only for a fixed context that the
+routing does not produce. -/
 def checkError? (sc : SearchContext) : Option RequestError :=
   (sc.firstClosedPoolPayment?.map .closedPoolPayment).or <|
   (sc.firstPaymentNotUsable?.map .paymentPoolNotUsable).or <|

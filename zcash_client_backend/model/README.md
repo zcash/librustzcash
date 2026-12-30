@@ -168,7 +168,10 @@ dust threshold, coinbase outputs are not the only sources of a request with a tr
 among its payouts or of a payment for which the change strategy has the policy
 `requireTransparentChange`, a request that names an ephemeral receiver names no other source, and
 the change strategy lists a change mode for some potential attempt. The error of the request is the
-error of the first check that fails. The wallet then applies the test of the range, to the notes and
+error of the first check that fails. The wallet routes each payment to a receiver of the address of
+the payment before it checks the request, and the first two checks pass for the payments that it
+routed. The model has no routing and takes the payouts as given.
+After the seven checks, the wallet applies the test of the range, to the notes and
 the transparent outputs of the source classes together. A failed check is an error of the request,
 and so is a failed test of the range. The wallet then searches the attempts in their order, and
 stops at the first attempt whose search returns a result or ends with an error. After a search
@@ -2410,7 +2413,11 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   exactly when the request has a potential attempt
   (`SearchContext.hasPotentialChangeMode_withStrategy_iff`). The model has the first transaction of
   a ZIP 320 payment alone, and no transaction version. The first two checks are facts of the
-  guarantees of the rule context of each kind of attempt.
+  guarantees of the rule context of each kind of attempt. These two checks pass for the payments
+  that the wallet routed: the wallet routes a payment only to a transparent output, or to a value
+  pool that is usable and in neither the first nor the second stage of closure. The model has no
+  routing and takes the payouts as given. The definitions of the checks apply to every fixed
+  context, also to one that the routing does not produce, for which the first two checks can fail.
 - **Transparent sources of a request.** What the request names as transparent sources, in the field
   `SearchContext.transparentSources` (`TransparentSources`): the transparent input classes that the
   spend policy of the caller permits, the number of distinct ephemeral receivers, the number of
@@ -2443,9 +2450,12 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   that holds a payment and is not usable (`RequestError.paymentPoolNotUsable`), and a value pool
   whose bundle the padding of the caller requires and that is not usable
   (`RequestError.requiredBundleNotUsable`). A payment of the value zero counts as a payment. The
-  model has the payments of each value pool without their positions in the request, so the errors do
-  not hold these positions. The other errors hold no value, among them those of the three checks
-  about transparent outputs and transparent sources (`RequestError.payoutBelowRelayDust`,
+  first two of these errors do not occur for the payments that the wallet routed (see "Checks of a
+  request"). When the wallet cannot route a payment, the request fails with an error of the routing.
+  An error of the routing can hold the position of the payment in the request. The model has no
+  error of the routing and no position of a payment, so no error of the model holds such a position.
+  The other errors of a request hold no value, among them those of the three checks about
+  transparent outputs and transparent sources (`RequestError.payoutBelowRelayDust`,
   `RequestError.onlyCoinbaseSources`, `RequestError.ephemeralWithOtherSource`). An error of a
   request is not an error that ends a search.
 - **Search over a list of attempts.** The wallet goes through the attempts in order, runs the search

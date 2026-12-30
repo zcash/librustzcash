@@ -24,10 +24,17 @@ The wallet makes the seven checks in this order:
 * a request that names an ephemeral receiver names no other source (`SearchContext.EphemeralAlone`);
 * the change strategy lists a change mode for some potential attempt.
 
-The checks apply to the payouts after the wallet routes each payment, to a value pool or to a
-transparent output. The check of the required bundles depends on the padding of a value pool only
-when a builder takes a padding argument for the style of its bundle (`BundleStyle.requiresBundle`).
-A value pool passes the check without a permission to spend, an eligible note or a cap.
+The wallet routes each payment of a request to a receiver of the address of the payment before it
+checks the request. The wallet routes a payment only to a transparent output, or to a value pool
+that is usable and in neither the first nor the second stage of closure. So the first two checks
+pass for the payments that the wallet routed. When the wallet cannot route a payment, the request
+fails with an error of the routing. The model has no routing: a fixed context holds the payments of
+each value pool as given. The definitions of the checks apply to every fixed context, also to one
+that the routing does not produce, for which the first two checks can fail.
+
+The check of the required bundles depends on the padding of a value pool only when a builder takes a
+padding argument for the style of its bundle (`BundleStyle.requiresBundle`). A value pool passes the
+check without a permission to spend, an eligible note or a cap.
 
 A potential attempt has a source value pool or a transparent source class. So a request whose spend
 policy permits transparent sources alone can pass the check of the change modes. A request without a
