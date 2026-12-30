@@ -332,7 +332,15 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         | SqliteClientError::PqSpendingKeyModeMismatch(_)
         | SqliteClientError::PqReceiverConflict(_)
         | SqliteClientError::PqReceiversNotProvisioned(_)
-        | SqliteClientError::PqWindowFull(_)) => WalletMigrationError::Other(Box::new(e)),
+        | SqliteClientError::PqWindowFull(_)
+        | SqliteClientError::ThresholdPolicyNetworkMismatch { .. }
+        | SqliteClientError::ThresholdPolicyWithoutAddress
+        | SqliteClientError::ThresholdPolicyNotAnExtension(_)
+        | SqliteClientError::NotAThresholdPolicyAccount(_)
+        | SqliteClientError::ReceiversOfThresholdPolicyAccount(_)
+        | SqliteClientError::ThresholdPolicyAddressIssuance(_)) => {
+            WalletMigrationError::Other(Box::new(e))
+        }
     }
 }
 
@@ -1091,6 +1099,9 @@ mod tests {
             db::TABLE_SCHEMERZ_MIGRATIONS,
             db::TABLE_SENT_NOTES,
             db::TABLE_SQLITE_SEQUENCE,
+            db::TABLE_THRESHOLD_POLICY_ACCOUNTS,
+            db::TABLE_THRESHOLD_POLICY_COSIGNERS,
+            db::TABLE_THRESHOLD_POLICY_KEYS,
             db::TABLE_TRANSACTIONS,
             db::TABLE_TRANSPARENT_RECEIVED_OUTPUT_SPENDS,
             db::TABLE_TRANSPARENT_RECEIVED_OUTPUTS,

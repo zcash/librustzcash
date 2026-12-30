@@ -4,6 +4,10 @@
 //! The stored key indices of an account form a prefix `[0, N)` of the [ZIP 333] index space:
 //! [`store_receivers`] admits a receiver only at a key index that is already stored or at `N`.
 //!
+//! A policy account is the exception. Its receivers are the receivers of the defined children of
+//! its policy, which [`threshold_policy`] stores with [`store_receiver`] at the key index equal to
+//! the child, so its stored key indices can have gaps.
+//!
 //! [ZIP 333]: https://zips.z.cash/zip-0333
 
 use std::{collections::BTreeSet, num::NonZeroU32, ops::RangeInclusive};
@@ -32,7 +36,7 @@ use zcash_keys::{
 use zcash_protocol::consensus::{self, BlockHeight, NetworkType, NetworkUpgrade};
 use zip32::DiversifierIndex;
 
-use super::{decode_key_index, settled_at_or_below, used_key_indices};
+use super::{decode_key_index, settled_at_or_below, threshold_policy, used_key_indices};
 use crate::{
     AccountRef, AccountUuid,
     error::SqliteClientError,
@@ -42,16 +46,18 @@ use crate::{
     },
 };
 
-/// Returns the number of key indices, counted from 0, at which the account stores a
-/// post-quantum P2SH receiver.
+/// Returns the number of consecutive key indices, counted from 0, at which the account stores
+/// a post-quantum P2SH receiver.
 ///
 /// Preconditions: None.
 ///
 /// Inputs: `account_id`: the account.
 ///
-/// Outputs: `N`, where the stored key indices of the account are `[0, N)`. Returns
-/// [`SqliteClientError::CorruptedData`] if the stored key indices do not form such a prefix, and
-/// [`SqliteClientError::DbError`] if the query fails.
+/// Outputs: `N`, where the account stores a receiver at each key index of `[0, N)`, and none
+/// at `N`. A policy account can store receivers at key indices above `N`. For any other
+/// account, `[0, N)` are all of the stored key indices: the function returns
+/// [`SqliteClientError::CorruptedData`] if the stored key indices of such an account do not
+/// form a prefix. Returns [`SqliteClientError::DbError`] if a query fails.
 ///
 /// Side effects: None.
 pub(crate) fn provisioned_len(
@@ -74,14 +80,36 @@ pub(crate) fn provisioned_len(
         None => count == 0,
         Some(max_index) => max_index.checked_add(1) == Some(count),
     };
-    if !is_prefix {
+    let prefix_len = if is_prefix {
+        count
+    } else if threshold_policy::is_policy_account(conn, account_id)? {
+        let mut stmt = conn.prepare_cached(
+            "SELECT pq_key_index FROM addresses
+             WHERE account_id = :account_id AND key_scope = :key_scope
+             ORDER BY pq_key_index",
+        )?;
+        let mut rows = stmt.query(named_params![
+            ":account_id": account_id.0,
+            ":key_scope": KeyScope::PqExternal.encode(),
+        ])?;
+        // The prefix ends at the first stored key index that differs from the number of stored
+        // key indices below it.
+        let mut len = 0i64;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, i64>(0)? != len {
+                break;
+            }
+            len += 1;
+        }
+        len
+    } else {
         return Err(SqliteClientError::CorruptedData(format!(
             "The {count} post-quantum P2SH receivers of an account do not occupy the key indices \
              from 0"
         )));
-    }
-    u32::try_from(count).map_err(|_| {
-        SqliteClientError::CorruptedData(format!("Post-quantum P2SH receiver count {count}"))
+    };
+    u32::try_from(prefix_len).map_err(|_| {
+        SqliteClientError::CorruptedData(format!("Post-quantum P2SH receiver count {prefix_len}"))
     })
 }
 
@@ -116,9 +144,10 @@ pub(crate) fn watch_window(
 /// Inputs: `account_id`, `size`: the account and the size of its watch window in the external
 /// post-quantum key scope.
 ///
-/// Outputs: `Some(N..=last)`, where `[0, N)` are the stored key indices of the account and
-/// `last` is the last index of its [`watch_window`], if `N <= last`; `None` otherwise. Returns
-/// the errors of [`provisioned_len`] and [`watch_window`].
+/// Outputs: `Some(N..=last)`, where `N` is the [`provisioned_len`] of the account and `last`
+/// is the last index of its [`watch_window`], if `N <= last`; `None` otherwise. `None` for a
+/// policy account: its receivers come from its policy, and no key derives them. Returns the
+/// errors of [`provisioned_len`], [`watch_window`] and [`threshold_policy::is_policy_account`].
 ///
 /// Side effects: None.
 pub(crate) fn receiver_request(
@@ -126,6 +155,9 @@ pub(crate) fn receiver_request(
     account_id: AccountRef,
     size: NonZeroU32,
 ) -> Result<Option<RangeInclusive<PqKeyIndex>>, SqliteClientError> {
+    if threshold_policy::is_policy_account(conn, account_id)? {
+        return Ok(None);
+    }
     let Some(window) = watch_window(conn, account_id, size)? else {
         return Ok(None);
     };
@@ -135,24 +167,38 @@ pub(crate) fn receiver_request(
         .map(|first_missing| first_missing..=window.last()))
 }
 
+/// An SQL expression that tells whether the wallet watches every post-quantum P2SH receiver that it
+/// stores for the account in the `accounts` row, whatever the watch window of the account is.
+///
+/// This holds for an account with only an incoming viewing key, and for a policy account. The
+/// receivers of such an account come from a list or from a policy, and the wallet derives none of
+/// them, so the account can have a stored receiver above its watch window.
+macro_rules! watches_every_receiver {
+    () => {
+        "(accounts.ufvk IS NULL OR EXISTS (
+             SELECT 1 FROM threshold_policy_accounts p WHERE p.account_id = accounts.id
+         ))"
+    };
+}
+
 /// Returns the last key index whose stored post-quantum P2SH receiver the wallet watches for an
 /// account.
 ///
 /// Preconditions: None.
 ///
 /// Inputs:
-/// - `incoming_only`: whether the account has only an incoming viewing key.
+/// - `watch_all`: whether the wallet watches every stored receiver of the account, as
+///   `watches_every_receiver` defines it.
 /// - `window`: the [`watch_window`] of the account.
 ///
-/// Outputs: [`PqKeyIndex::MAX`] for an account with only an incoming viewing key, which watches
-/// every receiver that the wallet stores for it. For any other account, the last index of
+/// Outputs: [`PqKeyIndex::MAX`] if `watch_all` is true. Otherwise, the last index of
 /// `window`, or [`PqKeyIndex::MAX`] if the index space is exhausted, so that the account still
 /// watches every stored receiver.
 ///
 /// Side effects: None.
-fn last_watched_index(incoming_only: bool, window: Option<&Window<PqKeyIndex>>) -> PqKeyIndex {
+fn last_watched_index(watch_all: bool, window: Option<&Window<PqKeyIndex>>) -> PqKeyIndex {
     match window {
-        Some(window) if !incoming_only => window.last(),
+        Some(window) if !watch_all => window.last(),
         _ => PqKeyIndex::MAX,
     }
 }
@@ -203,10 +249,11 @@ fn receiver_exposure(
 /// Returns the post-quantum P2SH receivers that the wallet watches for an account, with their
 /// metadata.
 ///
-/// The wallet watches every stored receiver of an account with only an incoming viewing key,
-/// and every stored receiver up to the last index of the [`watch_window`] of any other account.
-/// The wallet watches the receiver at key index 0 of every account that stores one.
-/// [`history_requests`] requests the transaction history of these receivers.
+/// The wallet watches every stored receiver of a policy account and of an account with only an
+/// incoming viewing key. It watches every stored receiver up to the last index of the
+/// [`watch_window`] of any other account. The wallet watches the receiver at key index 0 of every
+/// account that stores one. [`history_requests`] requests the transaction history of these
+/// receivers.
 ///
 /// Preconditions: None.
 ///
@@ -226,16 +273,20 @@ pub(crate) fn watched_receivers(
     account_id: AccountRef,
     window_size: NonZeroU32,
 ) -> Result<Vec<(Zip273Receiver, TransparentAddressMetadata)>, SqliteClientError> {
-    let incoming_only: bool = conn
+    let watch_all: bool = conn
         .query_row(
-            "SELECT ufvk IS NULL FROM accounts WHERE id = :account_id",
+            concat!(
+                "SELECT ",
+                watches_every_receiver!(),
+                " FROM accounts WHERE id = :account_id"
+            ),
             named_params![":account_id": account_id.0],
             |row| row.get(0),
         )
         .optional()?
         .ok_or(SqliteClientError::AccountUnknown)?;
     let window = watch_window(conn, account_id, window_size)?;
-    let last = last_watched_index(incoming_only, window.as_ref());
+    let last = last_watched_index(watch_all, window.as_ref());
 
     let mut stmt = conn.prepare_cached(
         "SELECT cached_pq_p2sh_receiver, pq_key_index, exposed_at_height,
@@ -290,9 +341,9 @@ fn nu8_activation<P: consensus::Parameters>(params: &P) -> Option<BlockHeight> {
 
 /// Requests the unchecked history of every watched PQ receiver.
 ///
-/// Full viewing accounts watch the provisioned indices up to the end of the ZIP 333 watch
-/// window, including earlier indices. Incoming viewing accounts watch their stored list.
-/// [`watched_receivers`] returns the watched receivers of one account.
+/// The wallet watches every stored receiver of a policy account and of an account with only an
+/// incoming viewing key. For any other account, it watches the stored receivers up to the end of
+/// the ZIP 333 watch window. [`watched_receivers`] returns the watched receivers of one account.
 ///
 /// Preconditions: None.
 ///
@@ -320,12 +371,13 @@ pub(crate) fn history_requests<P: consensus::Parameters>(
     let Some(nu8_activation) = nu8_activation(params) else {
         return Ok(vec![]);
     };
-    let mut accounts = conn.prepare_cached(
-        "SELECT DISTINCT accounts.id, accounts.ufvk IS NULL
-         FROM accounts
+    let mut accounts = conn.prepare_cached(concat!(
+        "SELECT DISTINCT accounts.id, ",
+        watches_every_receiver!(),
+        " FROM accounts
          JOIN addresses ON addresses.account_id = accounts.id
          WHERE addresses.key_scope = :key_scope",
-    )?;
+    ))?;
     let mut receivers = conn.prepare_cached(concat!(
         "SELECT a.cached_pq_p2sh_receiver, a.transparent_receiver_next_check_time, ",
         pq_history_start!(),
@@ -343,9 +395,9 @@ pub(crate) fn history_requests<P: consensus::Parameters>(
     let mut requests = vec![];
     while let Some(row) = rows.next()? {
         let account_id = AccountRef(row.get(0)?);
-        let incoming_only: bool = row.get(1)?;
+        let watch_all: bool = row.get(1)?;
         let last = last_watched_index(
-            incoming_only,
+            watch_all,
             watch_window(conn, account_id, window_size)?.as_ref(),
         );
         let mut rows = receivers.query(named_params![
@@ -498,7 +550,8 @@ pub(crate) fn store_receivers<P: consensus::Parameters>(
 /// Stores a post-quantum P2SH receiver of an account at a key index.
 ///
 /// The function does not require that the stored key indices of the account form a prefix.
-/// [`store_receivers`] adds that rule for the receivers of [ZIP 333].
+/// [`store_receivers`] adds that rule for the receivers of [ZIP 333], and [`threshold_policy`]
+/// stores the receivers of a policy account without it.
 ///
 /// Preconditions: None.
 ///
@@ -803,7 +856,8 @@ pub(crate) fn provision_requested_receivers<P: consensus::Parameters>(
     let mode = account_key_mode(conn, account_id)?;
     let derive = |index| derive_public_key(params, account_index, signer, mode, index);
 
-    // An account provisioned from the seed has a full viewing key, so it is not incoming-only.
+    // An account provisioned from the seed has a full viewing key and stores no policy, so the
+    // wallet watches its receivers only up to the end of its watch window.
     let last_watched = last_watched_index(
         false,
         watch_window(conn, account_id, gap_limits.pq_external())?.as_ref(),
@@ -1380,8 +1434,8 @@ pub(crate) fn expose_stored_address<P: consensus::Parameters>(
         )
         .optional()?;
     let Some((row_id, receiver_bytes)) = stored else {
-        // The stored key indices form a prefix `[0, N)` and `key_index` lies outside it, so
-        // `N <= key_index`, and `N` is a key index.
+        // The account stores a receiver at each key index of `[0, N)` and none at `key_index`,
+        // so `N <= key_index`, and `N` is a key index.
         let first_missing =
             PqKeyIndex::from_u32(provisioned_len(conn, account_id)?).unwrap_or(key_index);
         return Err(SqliteClientError::PqReceiversNotProvisioned(
@@ -1417,7 +1471,7 @@ pub(super) fn decode_receiver(bytes: &[u8]) -> Result<Zip273Receiver, SqliteClie
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeSet, HashMap};
 
     use assert_matches::assert_matches;
@@ -1560,7 +1614,7 @@ mod tests {
         zcash_protocol::constants::V7_TX_VERSION,
     };
 
-    type TestStateT = TestState<BlockCache, TestDb, LocalNetwork>;
+    pub(crate) type TestStateT = TestState<BlockCache, TestDb, LocalNetwork>;
 
     /// The sequence number of an input that does not use a relative lock time.
     const FINAL_SEQUENCE: u32 = u32::MAX;
@@ -1578,7 +1632,7 @@ mod tests {
     const SAPLING_ACTIVATION: BlockHeight = BlockHeight::from_u32(100_000);
 
     /// A network on which every network upgrade through NU8 activates at [`SAPLING_ACTIVATION`].
-    const NU8_NETWORK: LocalNetwork =
+    pub(crate) const NU8_NETWORK: LocalNetwork =
         match LocalNetwork::new(&[(NetworkUpgrade::Nu8, SAPLING_ACTIVATION)]) {
             Ok(network) => network,
             Err(_) => panic!("the network's upgrades activate in order"),
@@ -1601,13 +1655,13 @@ mod tests {
     /// A wallet on [`TestBuilder::DEFAULT_NETWORK`], on which NU8 does not activate, with one
     /// account derived from a seed, whose UIVK has no post-quantum list, and with one scanned
     /// block.
-    fn setup() -> TestStateT {
+    pub(crate) fn setup() -> TestStateT {
         setup_on(TestBuilder::DEFAULT_NETWORK)
     }
 
     /// A wallet on `network` with one account derived from a seed and born at the Sapling
     /// activation height, whose UIVK has no post-quantum list, and with one scanned block.
-    fn setup_on(network: LocalNetwork) -> TestStateT {
+    pub(crate) fn setup_on(network: LocalNetwork) -> TestStateT {
         let mut st = TestBuilder::new()
             .with_network(network)
             .with_data_store_factory(TestDbFactory::default())
@@ -1643,7 +1697,10 @@ mod tests {
             .unwrap()
     }
 
-    fn stored_receivers(st: &TestStateT, account_id: AccountUuid) -> Vec<Zip273Receiver> {
+    pub(crate) fn stored_receivers(
+        st: &TestStateT,
+        account_id: AccountUuid,
+    ) -> Vec<Zip273Receiver> {
         let conn = &st.wallet().db().conn;
         let mut stmt = conn
             .prepare(
@@ -1668,7 +1725,7 @@ mod tests {
 
     /// Imports a view-only account with the given UIVK, or upgrades the account whose UIVK it
     /// subsumes, in one transaction.
-    fn try_import_uivk_account(
+    pub(crate) fn try_import_uivk_account(
         st: &mut TestStateT,
         uivk: UnifiedIncomingViewingKey,
     ) -> Result<AccountUuid, SqliteClientError> {
@@ -1709,7 +1766,10 @@ mod tests {
 
     /// A UIVK whose only item is the post-quantum list `receivers`. Under ZIP 273, a key that
     /// carries the list holds no Sapling or transparent item.
-    fn pq_only_uivk(st: &TestStateT, receivers: &[Zip273Receiver]) -> UnifiedIncomingViewingKey {
+    pub(crate) fn pq_only_uivk(
+        st: &TestStateT,
+        receivers: &[Zip273Receiver],
+    ) -> UnifiedIncomingViewingKey {
         let list = Zip273Receivers::from_receivers(receivers).unwrap();
         let container =
             Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::Zip273(list))]).unwrap();
@@ -3387,7 +3447,7 @@ mod tests {
     }
 
     /// The height of the block after the chain tip.
-    fn next_height(st: &TestStateT) -> TargetHeight {
+    pub(crate) fn next_height(st: &TestStateT) -> TargetHeight {
         TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1)
     }
 
@@ -3422,13 +3482,17 @@ mod tests {
     const MAX_ECONOMIC_EXCESS: u64 = MAX_MONEY / 8;
 
     /// Generates the amount by which a value exceeds the fee threshold.
-    fn arb_economic_excess() -> impl Strategy<Value = Zatoshis> {
+    pub(crate) fn arb_economic_excess() -> impl Strategy<Value = Zatoshis> {
         (1..=MAX_ECONOMIC_EXCESS).prop_map(|excess| Zatoshis::from_u64(excess).unwrap())
     }
 
     /// Returns the value `excess` above the fee threshold at `target_height`, which is
     /// economically relevant.
-    fn economic_value(st: &TestStateT, target_height: TargetHeight, excess: Zatoshis) -> Zatoshis {
+    pub(crate) fn economic_value(
+        st: &TestStateT,
+        target_height: TargetHeight,
+        excess: Zatoshis,
+    ) -> Zatoshis {
         let threshold = zip317::marginal_fee(st.network(), BlockHeight::from(target_height));
         (threshold + excess).unwrap()
     }
@@ -3574,7 +3638,7 @@ mod tests {
             })
     }
 
-    fn pq_history(st: &TestStateT) -> Vec<TransactionsInvolvingAddress> {
+    pub(crate) fn pq_history(st: &TestStateT) -> Vec<TransactionsInvolvingAddress> {
         st.wallet()
             .transaction_data_requests()
             .unwrap()
