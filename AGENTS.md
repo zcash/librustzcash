@@ -378,10 +378,10 @@ New features and non-fix changes should branch from `main`.
 Plans, design specs, and brainstorming documents produced by agents are working
 artifacts of a development session, not repository history. Never commit them.
 
-- Write them to the `.plans/` directory at the repository root, which is listed
-  in `.gitignore`.
-- If `.plans/` does not exist yet, create it (and ensure `.plans/` appears in
-  the checked-in `.gitignore`).
+- Write them to the `.plans/` directory at the repository root. Create the
+  directory if it does not exist yet.
+- Keep `.plans/` out of git through your global gitignore or
+  `.git/info/exclude`.
 - After writing a plan or spec, report its full absolute path, untruncated, so
   it can be copy-pasted.
 
