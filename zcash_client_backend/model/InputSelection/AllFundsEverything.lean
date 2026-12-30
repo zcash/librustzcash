@@ -87,7 +87,7 @@ def excludedOutputs (q : AllFundsRequest) (reports : EverythingReports) :
 the value pool. The result is `true` when `x` is a value pool of the request
 (`SearchContext.requestPools`) and `x` is not usable. Such a value pool is no named value pool
 (`AllFundsRequest.namedPool`). -/
-def permittedNotUsable (q : AllFundsRequest) (x : Pool) : Bool :=
+def requestPoolNotUsable (q : AllFundsRequest) (x : Pool) : Bool :=
   q.context.requestPools x && !q.context.usable x
 
 /-- The value pools of the request that are not usable and that have a note worth more than the
@@ -96,7 +96,7 @@ storage. The result has each such value pool, in the pool order, with the number
 reports for it. -/
 def notUsableNotes (q : AllFundsRequest) (reports : EverythingReports) :
     List (Pool × UnqualifiedInputs) :=
-  reportedClasses (Pool.all.filter q.permittedNotUsable) reports.notUsable fun x numbers =>
+  reportedClasses (Pool.all.filter q.requestPoolNotUsable) reports.notUsable fun x numbers =>
     decide (q.context.layout.classFloor q.context.feeRule (.notes x) < numbers.greatest)
 
 /-- No value pool is in the list of `AllFundsRequest.notUsableNotes` exactly when, for each value
@@ -108,15 +108,15 @@ theorem notUsableNotes_eq_nil_iff (q : AllFundsRequest) (reports : EverythingRep
         q.context.layout.classFloor q.context.feeRule (.notes x) := by
   rw [notUsableNotes, reportedClasses, List.filter_eq_nil_iff]
   constructor
-  · intro h x hpermitted husable
+  · intro h x hrequest husable
     refine Nat.le_of_not_lt fun hlt => h (x, reports.notUsable x) (List.mem_map.mpr
       ⟨x, List.mem_filter.mpr ⟨Pool.mem_all x, ?_⟩, rfl⟩) (decide_eq_true hlt)
-    rw [permittedNotUsable, hpermitted, husable]
+    rw [requestPoolNotUsable, hrequest, husable]
     rfl
   · intro h p hp hlt
     obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hp
-    obtain ⟨hpermitted, husable⟩ := Bool.and_eq_true_iff.mp (List.mem_filter.mp hx).2
-    exact Nat.not_lt_of_le (h x hpermitted ((Bool.not_eq_true' _).mp husable))
+    obtain ⟨hrequest, husable⟩ := Bool.and_eq_true_iff.mp (List.mem_filter.mp hx).2
+    exact Nat.not_lt_of_le (h x hrequest ((Bool.not_eq_true' _).mp husable))
       (of_decide_eq_true hlt)
 
 /-- No report of storage has an input worth more than the floor of its class: the lists of the named
