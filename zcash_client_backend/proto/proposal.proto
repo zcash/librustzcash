@@ -139,6 +139,8 @@ enum FeeRule {
     // ZIP 317: MAX(10000, 5000 * logical_actions) ZAT, or
     // MAX(2000, 1000 * logical_actions) ZAT once the ZIP 2009 fee reduction is in effect
     Zip317 = 3;
+    // ZIP 317 priority: 10 times the fee of the Zip317 rule
+    Zip317Priority = 4;
 }
 
 // The proposed change outputs and fee value.

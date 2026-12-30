@@ -40,6 +40,27 @@ pub enum StandardFeeRule {
     /// [ZIP 317]: https://zips.z.cash/zip-0317
     /// [`zip317::marginal_fee`]: zcash_primitives::transaction::fees::zip317::marginal_fee
     Zip317,
+    /// The [ZIP 317] priority fee rule: [`PRIORITY_FEE_MULTIPLIER`] times the fee of
+    /// [`StandardFeeRule::Zip317`] for the same transaction at the same target height.
+    ///
+    /// A transaction that pays this fee is distinguishable from the transactions that pay the
+    /// fee of [`StandardFeeRule::Zip317`].
+    ///
+    /// [ZIP 317]: https://zips.z.cash/zip-0317
+    /// [`PRIORITY_FEE_MULTIPLIER`]: zcash_primitives::transaction::fees::zip317::PRIORITY_FEE_MULTIPLIER
+    Zip317Priority,
+}
+
+impl StandardFeeRule {
+    /// Returns the [ZIP 317] fee rule that this rule stands for.
+    ///
+    /// [ZIP 317]: https://zips.z.cash/zip-0317
+    fn zip317_rule(self) -> prim_zip317::FeeRule {
+        match self {
+            Self::Zip317 => prim_zip317::FeeRule::standard(),
+            Self::Zip317Priority => prim_zip317::FeeRule::priority(),
+        }
+    }
 }
 
 impl FeeRule for StandardFeeRule {
@@ -56,18 +77,16 @@ impl FeeRule for StandardFeeRule {
         orchard_action_count: usize,
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
-        match self {
-            Self::Zip317 => prim_zip317::FeeRule::standard().fee_required(
-                params,
-                target_height,
-                transparent_input_sizes,
-                transparent_output_sizes,
-                sapling_input_count,
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            ),
-        }
+        self.zip317_rule().fee_required(
+            params,
+            target_height,
+            transparent_input_sizes,
+            transparent_output_sizes,
+            sapling_input_count,
+            sapling_output_count,
+            orchard_action_count,
+            ironwood_action_count,
+        )
     }
 }
 
@@ -840,18 +859,20 @@ pub(crate) mod tests {
         address::TransparentAddress,
         bundle::{OutPoint, TxOut},
     };
+    use proptest::prelude::*;
     use zcash_keys::keys::UnifiedSpendingKey;
     use zcash_primitives::transaction::{
         TxVersion,
         fees::{
             FeeRule as _,
             transparent::{self, InputSize},
-            zip317::{GRACE_ACTIONS, minimum_fee},
+            zip317::{GRACE_ACTIONS, PRIORITY_FEE_MULTIPLIER, minimum_fee},
         },
     };
     use zcash_protocol::{
         consensus::{Network, NetworkUpgrade, Parameters},
         value::Zatoshis,
+        zip315::testing::arb_target_height,
     };
 
     use crate::{
@@ -959,6 +980,28 @@ pub(crate) mod tests {
                 (marginal_fee(&network, from) * CANONICAL_CROSSING_ACTIONS).unwrap()
             );
             assert_eq!(u64::from(crossing_fee(from)), 3_000);
+        }
+    }
+
+    proptest! {
+        /// The marginal fee of [`StandardFeeRule::Zip317Priority`] is
+        /// [`PRIORITY_FEE_MULTIPLIER`] times the marginal fee of [`StandardFeeRule::Zip317`] at
+        /// the same target height, and both rules have the same grace actions.
+        #[test]
+        fn zip317_priority_marginal_fee_is_a_multiple_of_the_zip317_marginal_fee(
+            target_height in arb_target_height(),
+        ) {
+            let standard_marginal_fee =
+                StandardFeeRule::Zip317.marginal_fee(&Network::TestNetwork, target_height);
+            let exp_marginal_fee = (standard_marginal_fee * PRIORITY_FEE_MULTIPLIER).unwrap();
+            let exp_grace_actions = StandardFeeRule::Zip317.grace_actions();
+
+            let priority_marginal_fee =
+                StandardFeeRule::Zip317Priority.marginal_fee(&Network::TestNetwork, target_height);
+            let grace_actions = StandardFeeRule::Zip317Priority.grace_actions();
+
+            prop_assert_eq!(priority_marginal_fee, exp_marginal_fee);
+            prop_assert_eq!(grace_actions, exp_grace_actions);
         }
     }
 

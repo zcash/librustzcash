@@ -22,7 +22,9 @@ use zcash_primitives::{
     block::BlockHash,
     transaction::{
         Transaction,
-        fees::zip317::{FeeRule as Zip317FeeRule, marginal_fee, minimum_fee},
+        fees::zip317::{
+            FeeRule as Zip317FeeRule, PRIORITY_FEE_MULTIPLIER, marginal_fee, minimum_fee,
+        },
     },
 };
 use zcash_protocol::{
@@ -15927,6 +15929,62 @@ pub fn proposal_fee_is_fixed_at_its_target_height_across_fee_reduction<T: Shield
         (marginal_fee(st.network(), target_height) * logical_actions).unwrap()
     );
     assert!(reduced_fee < pre_reduction_fee);
+}
+
+/// A proposal made with [`StandardFeeRule::Zip317Priority`] has [`PRIORITY_FEE_MULTIPLIER`] times
+/// the fee of a proposal for the same payment made with [`StandardFeeRule::Zip317`], and the
+/// transaction built from it pays that fee.
+pub fn priority_fee_rule_pays_a_multiple_of_the_standard_fee<T: ShieldedPoolTester>(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    /// The value of the note that funds the wallet: enough for the payment and the priority
+    /// fee, with change above the dust threshold.
+    const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+    /// The value of the payment.
+    const PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+    /// The seed of the spending key of the recipient, which is outside the wallet.
+    const RECIPIENT_SEED: [u8; 32] = [0xf5; 32];
+
+    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<T>();
+    st.add_a_single_note_checking_balance(NOTE_VALUE);
+    let account_id = st.get_account().id();
+    let recipient = T::fvk_default_address(&T::sk_to_fvk(&T::sk(&RECIPIENT_SEED)));
+    let standard_proposal = st
+        .propose_standard_transfer::<Infallible>(
+            account_id,
+            StandardFeeRule::Zip317,
+            ConfirmationsPolicy::MIN,
+            &recipient,
+            PAYMENT_VALUE,
+            None,
+            None,
+            T::SHIELDED_PROTOCOL,
+        )
+        .unwrap();
+    let standard_fee = standard_proposal.steps().first().balance().fee_required();
+    let exp_fee = (standard_fee * PRIORITY_FEE_MULTIPLIER).unwrap();
+
+    let proposal = st
+        .propose_standard_transfer::<Infallible>(
+            account_id,
+            StandardFeeRule::Zip317Priority,
+            ConfirmationsPolicy::MIN,
+            &recipient,
+            PAYMENT_VALUE,
+            None,
+            None,
+            T::SHIELDED_PROTOCOL,
+        )
+        .unwrap();
+    let txids = st.create_proposed_expecting(&proposal, 1);
+    let tx = st
+        .get_tx_from_history(txids[0])
+        .unwrap()
+        .expect("the built transaction is in the history");
+
+    assert_eq!(proposal.steps().first().balance().fee_required(), exp_fee);
+    assert_eq!(tx.fee_paid(), Some(exp_fee));
 }
 
 /// The wallet classifies a note as uneconomic by the ZIP 317 marginal fee in effect at the target

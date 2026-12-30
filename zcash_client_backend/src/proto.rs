@@ -835,6 +835,7 @@ impl proposal::Proposal {
             proto_version: PROPOSAL_SER_V1,
             fee_rule: match value.fee_rule() {
                 StandardFeeRule::Zip317 => proposal::FeeRule::Zip317,
+                StandardFeeRule::Zip317Priority => proposal::FeeRule::Zip317Priority,
             }
             .into(),
             min_target_height: value.min_target_height().into(),
@@ -866,6 +867,7 @@ impl proposal::Proposal {
             PROPOSAL_SER_V1 => {
                 let fee_rule = match self.fee_rule() {
                     proposal::FeeRule::Zip317 => StandardFeeRule::Zip317,
+                    proposal::FeeRule::Zip317Priority => StandardFeeRule::Zip317Priority,
                     other => {
                         return Err(ProposalDecodingError::FeeRuleNotSupported(other));
                     }
