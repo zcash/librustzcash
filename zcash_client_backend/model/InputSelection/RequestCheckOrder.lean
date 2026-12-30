@@ -20,7 +20,7 @@ The module holds these theorems:
   `SearchContext.checkError?_eq_requiredBundleNotUsable_iff`,
   `SearchContext.checkError?_eq_payoutBelowRelayDust_iff`,
   `SearchContext.checkError?_eq_onlyCoinbaseSources_iff`,
-  `SearchContext.checkError?_eq_ephemeralWithOtherSource_iff`,
+  `SearchContext.checkError?_eq_ephemeralWithOtherReceiver_iff`,
   `SearchContext.checkError?_eq_noPotentialChangeMode_iff`). Each of the errors of the first three
   checks holds the first value pool, in the pool order, that fails the check
   (`SearchContext.firstClosedPoolPayment?`, `SearchContext.firstPaymentNotUsable?`,
@@ -58,7 +58,7 @@ inductive RequestError where
   `requireTransparentChange`, and coinbase outputs are the only sources that the request names. -/
   | onlyCoinbaseSources
   /-- The request names an ephemeral receiver together with another source. -/
-  | ephemeralWithOtherSource
+  | ephemeralWithOtherReceiver
   /-- The lists fail the test of the range of the request. For a payment, it is the test
   `SearchContext.passesRange` of the lists of the search. For an all-funds request, it is the test
   over all named input classes, and the two functions for such a request return this error too. -/
@@ -107,7 +107,7 @@ names an ephemeral receiver names no other source, and then that the change stra
 mode for some potential attempt. The result is the error of the first check that fails:
 `some (.closedPoolPayment x)`, `some (.paymentPoolNotUsable x)` or
 `some (.requiredBundleNotUsable x)`, each for the first value pool `x` that fails that check,
-`some .payoutBelowRelayDust`, `some .onlyCoinbaseSources`, `some .ephemeralWithOtherSource`, or
+`some .payoutBelowRelayDust`, `some .onlyCoinbaseSources`, `some .ephemeralWithOtherReceiver`, or
 `some .noPotentialChangeMode`; and `none` when every check passes. The last check fails for every
 request without a permitted value pool and without a transparent source class. The checks about
 transparent sources come before it, so such a request can also have one of their errors. The model
@@ -120,7 +120,7 @@ def checkError? (sc : SearchContext) : Option RequestError :=
   (sc.firstRequiredNotUsable?.map .requiredBundleNotUsable).or <|
   (RequestError.unless sc.PayoutsAboveRelayDust .payoutBelowRelayDust).or <|
   (RequestError.unless sc.NotOnlyCoinbase .onlyCoinbaseSources).or <|
-  (RequestError.unless sc.EphemeralAlone .ephemeralWithOtherSource).or <|
+  (RequestError.unless sc.EphemeralAlone .ephemeralWithOtherReceiver).or <|
   RequestError.unless sc.HasPotentialChangeMode .noPotentialChangeMode
 
 /-- No check fails exactly when the checks pass: `sc.checkError? = none` exactly when
@@ -149,7 +149,7 @@ theorem checkError?_eq_some_iff (sc : SearchContext) (e : RequestError) :
         sc.RequiredBundlesUsable ∧
       ((¬ sc.PayoutsAboveRelayDust ∧ .payoutBelowRelayDust = e) ∨ sc.PayoutsAboveRelayDust ∧
       ((¬ sc.NotOnlyCoinbase ∧ .onlyCoinbaseSources = e) ∨ sc.NotOnlyCoinbase ∧
-      ((¬ sc.EphemeralAlone ∧ .ephemeralWithOtherSource = e) ∨ sc.EphemeralAlone ∧
+      ((¬ sc.EphemeralAlone ∧ .ephemeralWithOtherReceiver = e) ∨ sc.EphemeralAlone ∧
       (¬ sc.HasPotentialChangeMode ∧ .noPotentialChangeMode = e)))))) := by
   simp only [checkError?, Option.or_eq_some_iff, RequestError.unless_eq_none_iff,
     RequestError.unless_eq_some_iff, Option.map_eq_none_iff, Option.map_eq_some_iff,
@@ -202,8 +202,8 @@ theorem checkError?_eq_onlyCoinbaseSources_iff (sc : SearchContext) :
 
 /-- The check of the ephemeral receivers comes sixth: its error is the result exactly when the first
 five checks pass and the sixth fails. -/
-theorem checkError?_eq_ephemeralWithOtherSource_iff (sc : SearchContext) :
-    sc.checkError? = some .ephemeralWithOtherSource ↔
+theorem checkError?_eq_ephemeralWithOtherReceiver_iff (sc : SearchContext) :
+    sc.checkError? = some .ephemeralWithOtherReceiver ↔
       sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
         sc.PayoutsAboveRelayDust ∧ sc.NotOnlyCoinbase ∧ ¬ sc.EphemeralAlone := by
   simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, or_false,

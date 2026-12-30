@@ -156,11 +156,11 @@ another transparent receiver, with a second ephemeral receiver, and with a permi
 is not usable. Without an ephemeral receiver, it passes with every other source. -/
 example :
     (sourcesSearch ironwoodPayment noPools (receiverSources 1 1)).checkError? =
-        some .ephemeralWithOtherSource ∧
+        some .ephemeralWithOtherReceiver ∧
       (sourcesSearch ironwoodPayment noPools (receiverSources 2 0)).checkError? =
-        some .ephemeralWithOtherSource ∧
+        some .ephemeralWithOtherReceiver ∧
       ({ sourcesSearch ironwoodPayment (.single .sapling) (receiverSources 1 0) with
-        usable := .single .ironwood }).checkError? = some .ephemeralWithOtherSource ∧
+        usable := .single .ironwood }).checkError? = some .ephemeralWithOtherReceiver ∧
       (sourcesSearch ironwoodPayment allPools (receiverSources 0 3)).checkError? = none := by
   decide
 
@@ -200,13 +200,13 @@ example (modes : AttemptKind → SourceSummary → List ChangeMode) (lists : Sea
         SearchContext.not_hasPotentialChangeMode_of_no_source (fun _ => rfl) fun _ => rfl⟩) lists
 
 /-- The conditions of the failed check for every request, by
-`SearchContext.checkError?_eq_ephemeralWithOtherSource_iff` and
+`SearchContext.checkError?_eq_ephemeralWithOtherReceiver_iff` and
 `SearchContext.not_ephemeralAlone_iff`: a request with the error of the ephemeral receivers names an
 ephemeral receiver. -/
-example (sc : SearchContext) (h : sc.checkError? = some .ephemeralWithOtherSource) :
+example (sc : SearchContext) (h : sc.checkError? = some .ephemeralWithOtherReceiver) :
     1 ≤ sc.transparentSources.ephemeralReceivers :=
   ((SearchContext.not_ephemeralAlone_iff sc).mp
-    ((SearchContext.checkError?_eq_ephemeralWithOtherSource_iff sc).mp h).2.2.2.2.2).1
+    ((SearchContext.checkError?_eq_ephemeralWithOtherReceiver_iff sc).mp h).2.2.2.2.2).1
 
 /-! ## The order of the checks -/
 
@@ -215,7 +215,7 @@ the closed value pools holds Sapling, the error of the payments holds Ironwood, 
 required bundles holds Orchard. -/
 def errorsInOrder : List RequestError :=
   [.closedPoolPayment .sapling, .paymentPoolNotUsable .ironwood, .requiredBundleNotUsable .orchard,
-    .payoutBelowRelayDust, .onlyCoinbaseSources, .ephemeralWithOtherSource,
+    .payoutBelowRelayDust, .onlyCoinbaseSources, .ephemeralWithOtherReceiver,
     .noPotentialChangeMode]
 
 /-- A request in which the checks with the errors `errors` fail, for a list `errors` of errors of
@@ -244,7 +244,7 @@ def failing (errors : List RequestError) : SearchContext :=
     permitted := fun _ => decide (.onlyCoinbaseSources ∉ errors)
     transparentSources :=
       { classSources [p2pkhCoinbase] with
-        ephemeralReceivers := if .ephemeralWithOtherSource ∈ errors then 1 else 0 }
+        ephemeralReceivers := if .ephemeralWithOtherReceiver ∈ errors then 1 else 0 }
     listedModes := fun k src =>
       if .noPotentialChangeMode ∈ errors then [] else requestSearch.listedModes k src }
 
