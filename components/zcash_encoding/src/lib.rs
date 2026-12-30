@@ -8,7 +8,7 @@
 //! This crate provides functions that read and write encodings common to several Zcash
 //! formats:
 //!
-//! - [`CompactSize`] integers;
+//! - [`CompactSize`] and [`VarInt`] integers;
 //! - sequences with a [`CompactSize`] length prefix ([`Vector`]);
 //! - sequences without a length prefix ([`Array`]);
 //! - optional values ([`Optional`]);
@@ -50,6 +50,62 @@ pub const MAX_COMPACT_SIZE: u32 = 0x02000000;
 /// This bounds the memory allocated ahead of the bytes actually read, because the
 /// declared length of a vector comes from untrusted input.
 const BYTE_VECTOR_READ_CHUNK_LEN: usize = 4096;
+
+/// Canonical unsigned little-endian base-128 integers (ULEB128) as defined in
+/// [ZIP 374](https://zips.z.cash/zip-0374#data-type-encodings). Each byte carries seven bits, with
+/// the high bit set if another byte follows. Only the shortest encoding is valid.
+///
+/// ZIP 374 specifies ULEB128 for `u32` values to preserve byte-for-byte compatibility
+/// with the Postcard wire format used by the `pczt` crate. [`CompactSize`] differs
+/// starting at 128, which encodes as `80 01` in ULEB128 and `80` in `CompactSize` (hex).
+pub struct VarInt;
+
+impl VarInt {
+    /// Reads one canonical unsigned 32-bit integer from `reader`.
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::InvalidData`] for overflow or a non-minimal encoding.
+    /// Propagates read errors, including [`io::ErrorKind::UnexpectedEof`] for a
+    /// truncated integer. Consumes at most five bytes, including on error.
+    pub fn read_u32<R: Read>(mut reader: R) -> io::Result<u32> {
+        let mut value = 0;
+        for shift in (0..u32::BITS).step_by(7) {
+            let mut buf = [0];
+            reader.read_exact(&mut buf)?;
+            let byte = buf[0];
+            // In the final group only four bits fit, so the continuation bit must be clear.
+            if u32::from(byte) > (u32::MAX >> shift) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "varint exceeds u32",
+                ));
+            }
+            if shift != 0 && byte == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "non-minimal varint",
+                ));
+            }
+            value |= u32::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Ok(value);
+            }
+        }
+        unreachable!("the last group cannot have a continuation bit")
+    }
+
+    /// Writes the shortest unsigned base-128 encoding of `value` to `writer`.
+    ///
+    /// # Errors
+    /// Propagates write errors. The writer may have received a prefix on error.
+    pub fn write_u32<W: Write>(mut writer: W, mut value: u32) -> io::Result<()> {
+        while value >= 0x80 {
+            writer.write_all(&[(value as u8) | 0x80])?;
+            value >>= 7;
+        }
+        writer.write_all(&[value as u8])
+    }
+}
 
 /// Namespace for functions for compact encoding of integers.
 ///
@@ -477,9 +533,48 @@ mod tests {
     use super::*;
     use alloc::string::String;
     use core::fmt::Debug;
+    use corez::io::ErrorKind::{InvalidData, UnexpectedEof};
     use proptest::prelude::*;
 
+    #[test]
+    fn varint_boundaries() {
+        for (value, exp_bytes) in [
+            (0, &[0][..]),
+            (127, &[0x7f]),
+            (128, &[0x80, 1]),
+            (u32::MAX, &[0xff, 0xff, 0xff, 0xff, 0x0f]),
+        ] {
+            let mut bytes = vec![];
+            VarInt::write_u32(&mut bytes, value).unwrap();
+            assert_eq!(bytes, exp_bytes);
+            assert_eq!(VarInt::read_u32(exp_bytes).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn varint_rejects_invalid_encodings() {
+        for (bytes, exp_error) in [
+            (&[0x80][..], UnexpectedEof),
+            (&[0x80, 0], InvalidData),
+            (&[0xff, 0xff, 0xff, 0xff, 0x10], InvalidData),
+            (&[0x80; 5], InvalidData),
+        ] {
+            assert_eq!(VarInt::read_u32(bytes).unwrap_err().kind(), exp_error);
+        }
+    }
+
     proptest! {
+        #[test]
+        fn varint_roundtrip(exp_value in any::<u32>(), suffix in any::<u8>()) {
+            let mut bytes = vec![];
+            VarInt::write_u32(&mut bytes, exp_value).unwrap();
+            bytes.push(suffix);
+            let mut input = bytes.as_slice();
+            let value = VarInt::read_u32(&mut input).unwrap();
+            prop_assert_eq!(value, exp_value);
+            prop_assert_eq!(input, &[suffix]);
+        }
+
         #[test]
         fn reverse_hex_roundtrip(bytes in prop::array::uniform32(any::<u8>())) {
             let encoded = ReverseHex::encode(&bytes);
