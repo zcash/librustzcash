@@ -6,7 +6,8 @@ import InputSelection.Examples.Fixtures
 
 The order between the assignments of closure states under the consensus rules at three
 ranges of heights, which `InputSelection.Examples.Fixtures` defines, and examples of the
-rule of each closure state. The root module
+rules of the first stage of closure, of the second stage of closure and of the state
+"not active". The root module
 `InputSelection` and the model modules import no example module. `lake build`
 checks every example module.
 -/
@@ -28,7 +29,7 @@ example : ¬ fromNU5UntilNU6_3 ≤ fromNU6_3 ∧ ¬ fromNU6_3 ≤ fromNU5UntilNU
 from NU8. -/
 example : PoolClosures.stricter fromNU6_3 fromNU8 = fromNU8 := by decide
 
-/-! ## The rule of each closure state -/
+/-! ## The rules of the closure states other than open -/
 
 /-- The rule of the first stage of closure holds for one output worth 4 against one
 spend worth 5. -/

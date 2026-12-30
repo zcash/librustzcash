@@ -149,8 +149,8 @@ example :
 
 /-! ## No result, a record, and a candidate in both sequences -/
 
-/-- Two Ironwood notes of 26,000, at the positions 0 and 1. Storage lists notes of equal value by
-position, so both lists are in the same order. -/
+/-- Two Ironwood notes of 26,000, at the positions 0 and 1. Storage lists notes of one
+lock class of equal value by position, so both lists are in the same order. -/
 def twoEqual : SearchLists :=
   ironwoodLists [note 26_000 0, note 26_000 1] [note 26_000 0, note 26_000 1]
 

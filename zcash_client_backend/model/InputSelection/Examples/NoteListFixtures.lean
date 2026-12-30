@@ -5,8 +5,8 @@ import InputSelection.Examples.Fixtures
 # Values for the examples of the note lists of one value pool
 
 The spendable notes of one value pool in both lock classes (`view`), with notes of equal value, a
-note worth exactly the floor 1,000, a note worth 0 and notes worth less than the floor. The module
-`NoteListCases` uses this value.
+note worth exactly the floor 1,000, a note worth 0 and notes worth less than the floor. The modules
+`NoteListCases` and `BothClassAnswerCases` use this value.
 
 The root module `InputSelection` and the model modules import no example module.
 `lake build` checks every example module.

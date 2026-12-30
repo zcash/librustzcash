@@ -25,7 +25,8 @@ The module holds these theorems:
 * a binary search for a change mode without a change output that ends without an error returns
   exactly the least covering count
   (`SearchContext.familyLeastCountErr_eq_some_iff_isLeastCoveringCount`);
-* the first member of a family that the wallet evaluates is the member with the least covering count
+* for a listed change mode without a change output in which some member of a family covers, the
+  first member of the family that the wallet evaluates is the member with the least covering count
   (`SearchContext.head_ascending_of_isLeastCoveringCount`). When the change mode without a change
   output is the first listed one, and that member is admissible in it and within the limits, that
   member is the result of the search within the family, with no further note

@@ -307,14 +307,14 @@ theorem candidate_mostValuable_allNotes (a : MostValuableArrangement e) :
 
 end MostValuableArrangement
 
-/-! ## The arrangement in which storage lists the notes -/
+/-! ## The arrangement in which storage lists the notes of one lock class -/
 
 namespace Note
 
-/-- The order in which storage lists notes most valuable first. The arguments `a` and `b`
-are notes of one value pool. The result is `true` when storage can list `a` before `b`: `a`
-is worth more than `b`, or the two notes have the same value and the position of `a` is at
-most the position of `b`. -/
+/-- The order in which storage lists the notes of one lock class most valuable first. The arguments
+`a` and `b` are notes of one value pool. The result is `true` when `a` can come before `b` in that
+order: `a` is worth more than `b`, or the two notes have the same value and the position of `a` is
+at most the position of `b`. -/
 def mostValuableBefore (a b : Note) : Bool :=
   decide (b.value < a.value) || (decide (b.value = a.value) && decide (a.position ≤ b.position))
 
@@ -343,7 +343,8 @@ namespace EligibleNotes
 
 variable {floor : Nat}
 
-/-- The arrangement in which storage lists the eligible notes. The argument `e` is the
+/-- The arrangement of the eligible notes by value, and by position among notes of equal value.
+Storage lists the eligible notes of one lock class in this order. The argument `e` is the
 eligible notes. The list of each value pool holds the eligible notes of that value pool
 sorted by `Note.mostValuableBefore`: by value from the most valuable, and notes of equal value
 by position. -/

@@ -290,8 +290,10 @@ example (s : ChangeStrategy) (hp : s.policy ≠ .requireTransparentChange) (hasM
 
 /-- The transparent change output that a transaction can have, for every change strategy, by
 `ChangeStrategy.transparentChange_of_coinbase_or_memo` and
-`ChangeStrategy.transparentChange_of_not_coinbase`: none with a source class with coinbase outputs
-or with a change memo, and otherwise the output of the account, when it has one. -/
+`ChangeStrategy.transparentChange_of_not_coinbase`, in three cases. For one source summary with
+coinbase outputs, there is none. With a change memo, there is none for every source summary. Without
+a change memo, and without notes, coinbase outputs and post-quantum outputs among the sources, it is
+the output `accountTransparentChange?`, when the account has one. -/
 example (s : ChangeStrategy) (hasMemo : Bool) (src : SourceSummary) :
     s.transparentChange hasMemo (coinbaseWith noPools) = [] ∧ s.transparentChange true src = [] ∧
       s.transparentChange false (withoutNotes false) =

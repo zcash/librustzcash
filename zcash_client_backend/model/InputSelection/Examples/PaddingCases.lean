@@ -9,8 +9,8 @@ import InputSelection.Examples.PoolSetFixtures
 The layout of an action bundle for the default padding and for the minimums 1, 4 and 0; an empty
 bundle that the padding requires, with the fee and the ZIP 218 numbers of a transaction that has it;
 the logical actions that the first spend adds for each padding; an action bundle in a value pool in
-the second stage of closure; the cap of a value pool under two paddings with the same limits; one
-counterexample for each theorem whose statement has a hypothesis on the padding; the grace theorem
+the second stage of closure; the cap of a value pool under two paddings with the same limits;
+counterexamples for theorems whose hypothesis on the padding is left out; the grace theorem
 with the minimum 0 and 1 grace action; and the first spend of a bundle that the padding requires,
 under every fee rule.
 

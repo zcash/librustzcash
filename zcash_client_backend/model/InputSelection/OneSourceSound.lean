@@ -17,8 +17,9 @@ the search within such an attempt (`SearchContext.oneSourceSearch`).
 * The candidates of the sequence by value hold the most valuable notes, and those of the sequence by
   age the first notes of the order by age (`SearchContext.prefixIn_eligibleByValue_eq_mostValuable`,
   `SearchContext.prefixIn_eligibleByAge_eq_byAge`). The two sequences can hold candidates with the
-  same notes, such as the all-notes candidate when the attempt has at most as many eligible notes as
-  the cap (`SearchContext.ofNotes_prefixIn_lists_eq_allNotes`).
+  same notes. When the attempt has at most as many eligible notes as the cap, the first notes of
+  either list, as many as the eligible notes, are the notes of the all-notes candidate
+  (`SearchContext.ofNotes_prefixIn_lists_eq_allNotes`).
 * No selection of eligible notes of the attempt with more notes than the bound is within the limits
   in a listed change mode (`SearchContext.not_withinLimits_of_sizeBound_lt`).
 * Soundness: a result is sound (`SearchContext.ResultSound`), and its notes lie in `x` with a note
@@ -194,7 +195,7 @@ theorem prefixIn_eligibleByAge_eq_byAge (hagree : lists.AgreesWith v sc.params)
   unfold Note.prefixIn
   rw [ListTake.take_take_of_min_length_le (by omega)]
 
-/-- The two sequences hold the same all-notes candidate. For lists that agree with the view and an
+/-- The all-notes candidate from each of the two lists. For lists that agree with the view and an
 attempt of the list with the only source value pool `x`, let the attempt have at most as many
 eligible notes in `x` as the cap of `x`. Then the candidate with all of them as the first notes of
 the list by age, and the candidate with all of them as the first notes of the list by

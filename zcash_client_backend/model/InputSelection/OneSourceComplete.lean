@@ -30,14 +30,16 @@ This module holds the theorems about the search within an attempt with one sourc
   the error can come from its own evaluation, in a change mode listed before the one in which it is
   admissible.
 * No result: the wallet evaluates every candidate of the list, and no change mode passes for any of
-  them (`SearchContext.oneSourceSearch_noResult`); so it evaluates every count up to each bound
-  (`SearchContext.oneSourceSearch_noResult_sizes`). The all-notes candidate is a candidate of the
-  sequence by value exactly when the attempt has at most as many eligible notes in `x` as the cap
-  of `x`, and no count below their number breaks the limits in every listed change mode
-  (`SearchContext.exists_allNotes_mem_valueSequence_iff`). The wallet then evaluates it when the
-  search has no result (`SearchContext.oneSourceSearch_noResult_allNotes`). When the all-notes
-  candidate is within the limits in a listed change mode, the wallet evaluates it, and calls the
-  balance function for it in every listed change mode in which it is within the limits
+  them (`SearchContext.oneSourceSearch_noResult`). So the wallet evaluates every positive count up
+  to the bound of the sequence by value and, under `accumulate`, every positive count up to the
+  bound of the sequence by age (`SearchContext.oneSourceSearch_noResult_sizes`). The all-notes
+  candidate is a candidate of the sequence by value exactly when the attempt has at most as many
+  eligible notes in `x` as the cap of `x`, and no positive count below their number breaks the
+  limits in every listed change mode (`SearchContext.exists_allNotes_mem_valueSequence_iff`). The
+  wallet then evaluates it when the search has no result
+  (`SearchContext.oneSourceSearch_noResult_allNotes`). When the all-notes candidate is within the
+  limits in a listed change mode, the wallet evaluates it, and calls the balance function for it in
+  every listed change mode in which it is within the limits
   (`SearchContext.oneSourceSearch_noResult_allNotes_of_withinLimits`).
 
 No definition or theorem of this module names a particular value pool.

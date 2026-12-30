@@ -18,7 +18,9 @@ numbers is at most the global limit: the global budget of ZIP 218. The size esti
 at most the size bound. The transparent input bytes are at most the byte budget: the sum over the
 transparent input classes of the number of inputs times the size of an input of the class, without
 a weight (`TransparentLayout.totalInputBytes`). A layout breaks a limit when its number exceeds the
-limit. The model has no limit on the number of transparent inputs.
+limit. No limit of `Limits` is on the number of transparent inputs. Only a coinbase shielding has a
+limit on that number, which is not a limit of `Limits`: the count of the caller
+(`PathBound.coinbaseInputs`).
 
 A value of `Limits` holds the effective values of the limits. For each limit other than the byte
 budget, the effective value is the lesser of the configured value and the value under the consensus
@@ -76,7 +78,7 @@ structure Limits where
   bytes are the sum over the transparent input classes of the number of inputs times the size of an
   input of the class, without a weight of a fee rule. The effective value of the byte budget is the
   lesser of the configured byte budget and the effective size bound; the consensus rules have no
-  byte budget of their own. The model has no limit on the number of transparent inputs. -/
+  byte budget of their own. No limit of `Limits` is on the number of transparent inputs. -/
   transparentInputBudget : Nat
 
 /-- One of the limits of a value of `Limits`. -/

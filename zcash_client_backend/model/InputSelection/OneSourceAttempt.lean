@@ -27,15 +27,16 @@ The module holds these theorems:
   candidate (`Note.ofNotes_prefixIn_length_eq_allNotes`);
 * the spend counts of a selection of an attempt with one source value pool
   (`Selection.counts_eq_update_of_single`);
-* the bound: it is at most the length; no count below it breaks the limits in every listed change
-  mode; when it is below the length, it breaks them, and so does every greater count, under the
-  monotonicity of the size estimate; and it is the length exactly when no count below the length
-  breaks them (`SearchContext.sizeBound_le` and the theorems after it);
+* the bound: it is at most the length; no positive count below it breaks the limits in every listed
+  change mode; when it is below the length, it breaks them, and so does every greater count, under
+  the monotonicity of the size estimate; and it is the length exactly when no positive count below
+  the length breaks them (`SearchContext.sizeBound_le` and the theorems after it);
 * the list of the candidates under each note selection
   (`SearchContext.oneSourceCandidates_of_accumulate`,
   `SearchContext.oneSourceCandidates_of_preferFewest`); a candidate is in the list exactly when it
   is in the sequence by age under `accumulate` or in the sequence by value
-  (`SearchContext.mem_oneSourceCandidates_iff`); every count up to each bound is in the list
+  (`SearchContext.mem_oneSourceCandidates_iff`); every positive count up to the bound by value is
+  in the list, and under `accumulate` every positive count up to the bound by age
   (`SearchContext.prefixIn_mem_oneSourceCandidates_of_le`); no sequence holds a candidate twice,
   and the candidates of a sequence come in the increasing order of their number of notes
   (`Note.prefixesIn_pairwise_length`, `SearchContext.nodup_ageSequence_valueSequence`).
@@ -367,8 +368,8 @@ theorem mem_oneSourceCandidates_iff (sc : SearchContext) (lists : SearchLists) (
     rw [oneSourceCandidates_of_preferFewest hsel]
     exact ⟨Or.inr, fun h => h.resolve_left fun ⟨hne, _⟩ => nomatch hne⟩
 
-/-- Every count up to the bound of the sequence by value is in the list, and under `accumulate`
-every count up to the bound of the sequence by age is in the list. -/
+/-- Every positive count up to the bound of the sequence by value is in the list, and under
+`accumulate` every positive count up to the bound of the sequence by age is in the list. -/
 theorem prefixIn_mem_oneSourceCandidates_of_le (sc : SearchContext) (lists : SearchLists)
     (a : Attempt) (x : Pool) {k : Nat} (hk1 : 1 ≤ k) :
     (k ≤ sc.valueBound lists a x →

@@ -8,8 +8,8 @@ An attempt with the only source value pool Ironwood, two eligible notes, and two
 every candidate of the attempt spends (`notesAndOutputs`): the candidate of a selection and of the
 same notes without the outputs, the comparison of its spend counts with those of another selection,
 the sum of its input totals, the input totals of two selections in the transparent input classes,
-and the candidate of the most valuable notes. The same notes with one more output worth
-`MAX_MONEY` pass the bound `MAX_MONEY`.
+and the candidate of the most valuable notes. The two notes with one output worth `MAX_MONEY`, in
+place of the two outputs, are worth more than `MAX_MONEY` in all, and the two notes alone are not.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

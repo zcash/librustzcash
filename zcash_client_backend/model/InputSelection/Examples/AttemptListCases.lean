@@ -8,8 +8,10 @@ import InputSelection.Examples.AttemptListFixtures
 This module uses the view `view` of the module `AttemptListFixtures`, with two value pools and both
 lock classes. It holds the lock classes of the attempts of the policies, the eligible notes of
 attempts with both lock classes under each choice of the preferred lock class, the lists by value
-and by age with the caps 3, 4, 6 and 8 (proved from the theorems of the model, with the ordered
-lists proved by the uniqueness of the order of the eligible notes of an attempt), the note worth
+with the caps 3, 4, 6 and 8 and the lists by age with the caps 3 and 4, with the unlocked lock class
+first, and the list by value with the cap 3 and the list by age with the cap 4 also with the
+admitted-locked lock class first (proved from the theorems of the model, with the ordered lists
+proved by the uniqueness of the order of the eligible notes of an attempt), the note worth
 5,000 of the preferred lock class before the note of the same value of the other lock class in the
 order by value, whichever position is lower, an attempt with one lock class, the most-valuable list
 with its dust notes, a family from the lists whose least sufficient count, computed from the lists

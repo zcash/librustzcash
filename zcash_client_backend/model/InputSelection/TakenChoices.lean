@@ -30,20 +30,22 @@ The module defines:
 The module holds these theorems:
 
 * a list is a set of sources exactly when it is a non-empty sublist of the list of keys
-  (`CountChoices.mem_sourceSets_iff`), and the sets have the order above
-  (`CountChoices.pairwise_sourceSets`). Their number is two to the power of the number of keys, less
-  one (`CountChoices.length_sourceSets`);
+  (`CountChoices.mem_sourceSets_iff`). The number of the sets is two to the power of the number of
+  keys, less one (`CountChoices.length_sourceSets`). For distinct keys, the sets have the order
+  above (`CountChoices.pairwise_sourceSets`);
 * for a test that smaller counts pass when greater ones do, the counts of the last key from 1 that
   pass are those up to `CountChoices.lastCount` (`CountChoices.eq_true_iff_le_lastCount`). So a
   wallet can find the count by a binary search. The model has it as the result of a search from the
   greatest count downward;
-* of two choices taken from one set, the one that comes first has the greater count at the first key
-  of the set at which they differ (`CountChoices.pairwise_takenFrom`);
-* a taken choice passes the test, has a positive count of some key and of keys of the list alone,
-  and has at most the greatest count of each key (`CountChoices.of_mem_taken`);
-* the taken choices cover all choices (`CountChoices.exists_mem_taken`): for every choice with a
-  positive count that passes the test, some taken choice has the same keys with a positive count and
-  at least the count of each key.
+* for distinct keys, of two choices taken from one set, the one that comes first has the greater
+  count at the first key of the set at which they differ (`CountChoices.pairwise_takenFrom`);
+* for distinct keys with positive greatest counts, a taken choice passes the test, has a positive
+  count of some key and of keys of the list alone, and has at most the greatest count of each key
+  (`CountChoices.of_mem_taken`);
+* for distinct keys, the taken choices cover the choices on these keys that pass the test
+  (`CountChoices.exists_mem_taken`). Take a choice that passes the test, has a positive count of
+  some key and of keys of the list alone, and has at most the greatest count of each key. Then some
+  taken choice has the same keys with a positive count and at least the count of each key.
 
 No definition or theorem of this module names a particular value pool or a particular input class.
 -/
@@ -298,7 +300,8 @@ theorem of_mem_taken (hnd : keys.Nodup) (hbounds : ∀ k ∈ keys, 0 < bounds k)
   obtain ⟨k, hk⟩ := List.exists_mem_of_ne_nil S hne
   exact ⟨htest, ⟨k, (hpos k).mpr hk⟩, fun j hj => hsub.subset ((hpos j).mp hj), hle⟩
 
-/-- The choices taken from a set cover its choices. Let `S` be a non-empty set without duplicates.
+/-- The choices taken from a set cover the choices of the set that pass the test. Let `S` be a
+non-empty set without duplicates.
 Let `n` pass the test, have a positive count at exactly the keys of `S`, and have at most the
 greatest count of each key. Then some choice that is taken from `S` has at least the count of `n` at
 each key, and the count 0 at each key at which `n` has it. -/
@@ -359,7 +362,7 @@ theorem exists_mem_takenFrom (hnd : S.Nodup) (hne : S ≠ []) {n : κ → Nat}
       rw [Fun.update_of_ne hjk, Fun.update_of_ne hjk]
       exact hj
 
-/-- The taken choices cover all choices.
+/-- The taken choices cover the choices with a positive count that pass the test.
 
 Hypotheses: the list of keys has no duplicate; the choice `n` passes the test, has a positive count
 at some key and at no key outside the list, and has at most the greatest count of each key.

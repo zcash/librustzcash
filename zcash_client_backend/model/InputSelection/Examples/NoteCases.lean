@@ -5,7 +5,7 @@ import InputSelection.Examples.Fixtures
 # Examples for notes, selections and the most valuable notes
 
 Eligible notes in two value pools with notes of equal value (`twoPoolNotes`), and these
-notes in the order in which storage lists them, also as the result of
+notes in the order in which storage lists the notes of one lock class, also as the result of
 `EligibleNotes.byValue`; three selections with the same spend counts and their candidates;
 a selection with the notes of another selection in another order, and its candidate; two
 arrangements ordered most valuable first that differ in the order of notes of equal value,
@@ -47,8 +47,8 @@ def twoPoolNotes : EligibleNotes 5_000 :=
     floor_lt_value := by decide
     notes_of_not_source := by decide }
 
-/-- The eligible notes `twoPoolNotes` in the order in which storage lists them most valuable
-first: by value from the most valuable, and notes of equal value by position. -/
+/-- The eligible notes `twoPoolNotes` in the order in which storage lists the notes of one lock
+class most valuable first: by value from the most valuable, and notes of equal value by position. -/
 def twoPoolByValue : MostValuableArrangement twoPoolNotes :=
   { notes := fun
       | .sapling => [note 25_000 1, note 25_000 2, note 8_000 0]

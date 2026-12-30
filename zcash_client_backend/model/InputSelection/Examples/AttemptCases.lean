@@ -7,8 +7,9 @@ import InputSelection.Examples.AttemptFixtures
 
 The examples use the fixed contexts of the module `AttemptFixtures`. The module holds the caps and
 the value pools with queries when one value pool is not usable, one is not permitted, and one has
-the cap 0; the attempts under each of the three policies for locked notes, with eligible notes in
-one, two and three value pools; payouts in one value pool, also a payment of the value zero and a
+the cap 0; the attempts under each of the three policies for locked notes with eligible notes in
+three value pools, and under some of the policies with eligible notes in one and in two value pools;
+payouts in one value pool, also a payment of the value zero and a
 ZIP 233 amount, and payouts with a transparent payment, also one of the value zero, with an
 ephemeral output of ZIP 320, or with no payment; two attempts with the same source value pools and
 lock classes that differ in their kind; the source summary of an attempt; a value pool that is a
