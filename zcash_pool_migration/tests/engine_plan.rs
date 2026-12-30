@@ -323,7 +323,7 @@ fn stores_loads_and_updates_a_migration() {
         None,
     )
     .expect("a signed transaction carries its built artifact");
-    let state = MigrationState::from_parts(
+    let mut state = MigrationState::from_parts(
         MigrationStatus::Committed,
         denominations,
         PreparationPlan::from_parts(Vec::new(), Vec::new()),
@@ -331,7 +331,7 @@ fn stores_loads_and_updates_a_migration() {
         AnchorBucketInterval::ZIP_318,
         ReplanThreshold::DEFAULT,
     );
-    backend.replace_migration(&state).unwrap();
+    backend.replace_migration(&mut state).unwrap();
 
     // The stored transactions round-trip, and a state update persists.
     let loaded = backend

@@ -183,7 +183,7 @@ where
     pub fn take_transaction_for_broadcast<R>(
         &mut self,
         rng: R,
-        state: &MigrationState<OrchardToIronwood>,
+        state: &mut MigrationState<OrchardToIronwood>,
         proved: MigrationTransferId,
     ) -> Result<Transaction, Error>
     where
@@ -290,7 +290,7 @@ mod retention_follows_the_committed_migration {
             account_id,
         )
         .expect("the account exists")
-        .replace_migration(&migration_committed_under(committed))
+        .replace_migration(&mut migration_committed_under(committed))
         .expect("persists the migration");
 
         // Scan enough blocks to cross several boundaries of both grids. The account's birthday is
@@ -986,7 +986,7 @@ mod check_step_satisfiability {
         let mined = mined_transfer_with_empty_cache(as_of_height);
         // Hand-built for `mined_transfer_with_empty_cache`'s reason: nothing outside the mined row
         // is read, so the envelope around it is the minimum a store will accept.
-        let state = MigrationState::from_parts(
+        let mut state = MigrationState::from_parts(
             MigrationStatus::InProgress,
             DenominationPlan::from_stored_parts(
                 Vec::new(),
@@ -1010,7 +1010,7 @@ mod check_step_satisfiability {
         )
         .expect("the account exists");
         store
-            .replace_migration(&state)
+            .replace_migration(&mut state)
             .expect("persists the mined row");
 
         // The mined exemption: the empty cache answers rather than erroring.
@@ -1036,7 +1036,7 @@ mod check_step_satisfiability {
             MigrationTxState::Broadcast { txid } if txid == TxId::from_bytes([9; 32])
         ));
         store
-            .replace_migration(&truncated)
+            .replace_migration(&mut truncated)
             .expect("persists the demoted row");
 
         // The SAME row, demoted, hits the empty-cache corruption guard.
@@ -1829,7 +1829,7 @@ mod truncation_follows_the_wallet {
             )
             .expect("the account exists");
             store
-                .replace_migration(&migration(
+                .replace_migration(&mut migration(
                     MigrationStatus::Complete,
                     vec![tx(0, mined(0xA0, low), None), tx(1, mined(0xA1, tip), None)],
                 ))
@@ -1885,7 +1885,7 @@ mod truncation_follows_the_wallet {
             )
             .expect("the account exists");
             store
-                .replace_migration(&migration(
+                .replace_migration(&mut migration(
                     MigrationStatus::InProgress,
                     vec![
                         tx(
@@ -2083,7 +2083,7 @@ mod tests {
         let mut live = migration_under(MigrationStatus::Committed, interval);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&live)
+            .replace_migration(&mut live)
             .expect("first persist");
         let first = rows(&conn);
         assert_eq!(first.len(), 1, "one pending row");
@@ -2093,7 +2093,7 @@ mod tests {
         // Re-persisting the live migration updates the row in place: same id, same uuid.
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&live)
+            .replace_migration(&mut live)
             .expect("re-persist");
         assert_eq!(rows(&conn), vec![(row_id, original, "committed".into())]);
 
@@ -2102,7 +2102,7 @@ mod tests {
         live.mark_superseded();
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&live)
+            .replace_migration(&mut live)
             .expect("terminal persist");
         assert_eq!(rows(&conn), vec![(row_id, original, "superseded".into())]);
         assert_eq!(
@@ -2115,10 +2115,10 @@ mod tests {
         );
 
         // A successor migration commits beside the history under its own identity.
-        let successor = migration_under(MigrationStatus::Committed, interval);
+        let mut successor = migration_under(MigrationStatus::Committed, interval);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&successor)
+            .replace_migration(&mut successor)
             .expect("successor persist");
         let after = rows(&conn);
         assert_eq!(
@@ -2206,18 +2206,18 @@ mod tests {
             txid: TxId::from_bytes([0xA0; 32]),
             height: BlockHeight::from_u32(90),
         };
-        let finished = migration_with_transfer(MigrationStatus::Complete, 40_000, mined);
+        let mut finished = migration_with_transfer(MigrationStatus::Complete, 40_000, mined);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&finished)
+            .replace_migration(&mut finished)
             .expect("persist finished");
 
         // Its successor: pending, one 25k crossing, proved but not yet broadcast.
-        let successor =
+        let mut successor =
             migration_with_transfer(MigrationStatus::Committed, 25_000, MigrationTxState::Proved);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&successor)
+            .replace_migration(&mut successor)
             .expect("persist successor");
 
         // The listing never touches the stored PCZTs: corrupt them all, and it must not notice.
@@ -2285,10 +2285,10 @@ mod tests {
         let account = insert_account(&conn);
 
         // No chain view: nothing to stamp.
-        let first = migration_under(MigrationStatus::Committed, AnchorBucketInterval::ZIP_318);
+        let mut first = migration_under(MigrationStatus::Committed, AnchorBucketInterval::ZIP_318);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&first)
+            .replace_migration(&mut first)
             .expect("persist without a chain view");
         let committed = |conn: &Connection| -> Vec<Option<u32>> {
             conn.prepare("SELECT committed_height FROM orchard_ironwood_migrations ORDER BY id")
@@ -2312,12 +2312,12 @@ mod tests {
         ended.mark_superseded();
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&ended)
+            .replace_migration(&mut ended)
             .expect("re-persist");
-        let second = migration_under(MigrationStatus::Committed, AnchorBucketInterval::ZIP_318);
+        let mut second = migration_under(MigrationStatus::Committed, AnchorBucketInterval::ZIP_318);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&second)
+            .replace_migration(&mut second)
             .expect("persist successor");
         assert_eq!(committed(&conn), vec![None, Some(1_000)]);
     }
@@ -2430,7 +2430,7 @@ mod tests {
         lock_note(&conn, 2, OTHER_LOCK);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&funded_transfer_migration())
+            .replace_migration(&mut funded_transfer_migration())
             .expect("persists the migration");
         (conn, account)
     }
@@ -2633,7 +2633,7 @@ mod tests {
         );
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&proved)
+            .replace_migration(&mut proved)
             .expect("persist");
 
         let outcome = PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
@@ -2662,10 +2662,11 @@ mod tests {
             "the cancelled record is retained history"
         );
         // A replacement commits over it.
-        let successor = migration_under(MigrationStatus::Committed, AnchorBucketInterval::ZIP_318);
+        let mut successor =
+            migration_under(MigrationStatus::Committed, AnchorBucketInterval::ZIP_318);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&successor)
+            .replace_migration(&mut successor)
             .expect("the commit guard's terminality requirement is satisfied");
     }
 
@@ -2676,11 +2677,11 @@ mod tests {
     fn cancel_survives_a_corrupt_migration() {
         let mut conn = fresh_conn();
         let account = insert_account(&conn);
-        let live =
+        let mut live =
             migration_with_transfer(MigrationStatus::Committed, 40_000, MigrationTxState::Proved);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&live)
+            .replace_migration(&mut live)
             .expect("persist");
 
         // Corrupt the transaction row's KIND, which the state reader must parse and cancel must
@@ -2742,7 +2743,7 @@ mod tests {
         .expect("the artifact matches the state");
         let failed =
             migration_with_transfer(MigrationStatus::Failed, 40_000, MigrationTxState::Proved);
-        let failed = MigrationState::from_parts(
+        let mut failed = MigrationState::from_parts(
             MigrationStatus::Failed,
             failed.denominations().clone(),
             failed.preparation().clone(),
@@ -2755,7 +2756,7 @@ mod tests {
         // on the way in, which is itself the behavior `supersede_releases_reservations` pins).
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&failed)
+            .replace_migration(&mut failed)
             .expect("persist");
         // Re-take the lock, modeling the stranded field state.
         conn.execute(
@@ -2820,14 +2821,14 @@ mod tests {
         );
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&live)
+            .replace_migration(&mut live)
             .expect("persist live");
         assert_eq!(locked_owners(&conn), vec![owner]);
 
         live.mark_superseded();
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&live)
+            .replace_migration(&mut live)
             .expect("persist superseded");
         assert!(
             locked_owners(&conn).is_empty(),
@@ -2884,7 +2885,7 @@ mod tests {
             let mut store = PoolMigrations::for_account(NET, SystemClock, conn, account)
                 .expect("the account exists");
             store
-                .replace_migration(&migration_under(status, interval))
+                .replace_migration(&mut migration_under(status, interval))
                 .expect("persists the migration");
             conn = store.into_inner();
 
@@ -2991,7 +2992,7 @@ mod tests {
             None,
         )
         .expect("the artifact matches the state");
-        let state = MigrationState::from_parts(
+        let mut state = MigrationState::from_parts(
             MigrationStatus::Committed,
             denominations,
             PreparationPlan::from_parts(Vec::new(), Vec::new()),
@@ -3001,7 +3002,7 @@ mod tests {
         );
 
         let mut store = fresh_store();
-        store.replace_migration(&state).expect("write succeeds");
+        store.replace_migration(&mut state).expect("write succeeds");
         let loaded = store
             .get_migration()
             .expect("read succeeds")
@@ -3071,7 +3072,7 @@ mod tests {
             .expect("the artifact matches the state")
         };
 
-        let state = MigrationState::from_parts(
+        let mut state = MigrationState::from_parts(
             MigrationStatus::Committed,
             denominations,
             PreparationPlan::from_parts(Vec::new(), Vec::new()),
@@ -3086,7 +3087,7 @@ mod tests {
             ReplanThreshold::DEFAULT,
         );
 
-        store.replace_migration(&state).expect("write succeeds");
+        store.replace_migration(&mut state).expect("write succeeds");
 
         let owners = store.migration_lock_owners().expect("read succeeds");
         assert_eq!(
@@ -3113,7 +3114,7 @@ mod tests {
             Zatoshis::ZERO,
         )
         .expect("an empty stored plan reconstructs");
-        let state = MigrationState::from_parts(
+        let mut state = MigrationState::from_parts(
             MigrationStatus::Committed,
             denominations,
             PreparationPlan::from_parts(vec![Vec::new()], Vec::new()),
@@ -3122,7 +3123,7 @@ mod tests {
             ReplanThreshold::DEFAULT,
         );
         let err = fresh_store()
-            .replace_migration(&state)
+            .replace_migration(&mut state)
             .expect_err("an empty layer cannot be persisted");
         assert!(matches!(err, Error::Unrepresentable(_)));
     }
@@ -3185,7 +3186,7 @@ mod tests {
         let account = insert_account(&conn);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&single_transfer_state())
+            .replace_migration(&mut single_transfer_state())
             .expect("write succeeds");
         assert!(
             conn.execute(
@@ -3205,7 +3206,7 @@ mod tests {
         let account = insert_account(&conn);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&single_transfer_state())
+            .replace_migration(&mut single_transfer_state())
             .expect("write succeeds");
         conn.execute(
             "UPDATE orchard_ironwood_migration_spend_nullifiers SET nullifier = ?",
@@ -3233,7 +3234,7 @@ mod tests {
         let account = insert_account(&conn);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&single_transfer_state())
+            .replace_migration(&mut single_transfer_state())
             .expect("write succeeds");
         conn.execute(
             "DELETE FROM orchard_ironwood_migration_spend_nullifiers",
@@ -3325,7 +3326,7 @@ mod tests {
         );
 
         let mut store = fresh_store();
-        store.replace_migration(&state).expect("write succeeds");
+        store.replace_migration(&mut state).expect("write succeeds");
         let loaded = store
             .get_migration()
             .expect("read succeeds")
@@ -3356,7 +3357,7 @@ mod tests {
     fn a_broadcast_failure_report_round_trips() {
         let mut store = fresh_store();
         store
-            .replace_migration(&single_transfer_state())
+            .replace_migration(&mut single_transfer_state())
             .expect("write succeeds");
         // The report applies only to a `Proved` transaction, which is the state a broadcast the
         // node refused is left in.
@@ -3369,7 +3370,7 @@ mod tests {
             .expect("a migration is stored");
         let observed_tip = BlockHeight::from_u32(1700);
         state.report_broadcast_failure(MigrationTransferId::new(0), observed_tip);
-        store.replace_migration(&state).expect("write succeeds");
+        store.replace_migration(&mut state).expect("write succeeds");
         let loaded = store
             .get_migration()
             .expect("read succeeds")
@@ -3392,7 +3393,7 @@ mod tests {
             vec![]
         );
         store
-            .replace_migration(&discharged)
+            .replace_migration(&mut discharged)
             .expect("write succeeds");
         assert_eq!(
             store
@@ -3427,7 +3428,7 @@ mod tests {
             let account = insert_account(&conn);
             PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
                 .expect("account exists")
-                .replace_migration(&single_transfer_state())
+                .replace_migration(&mut single_transfer_state())
                 .expect("write succeeds");
             conn.execute(sql, []).expect("corrupts the stored row");
             let err = PoolMigrations::for_account(NET, SystemClock, &conn, account)
@@ -3447,7 +3448,7 @@ mod tests {
         let account = insert_account(&conn);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&single_transfer_state())
+            .replace_migration(&mut single_transfer_state())
             .expect("write succeeds");
         conn.execute(
             "UPDATE orchard_ironwood_migration_transactions
@@ -3470,7 +3471,7 @@ mod tests {
         let account = insert_account(&conn);
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
             .expect("account exists")
-            .replace_migration(&single_transfer_state())
+            .replace_migration(&mut single_transfer_state())
             .expect("write succeeds");
         conn.execute(
             "UPDATE orchard_ironwood_migrations SET replan_threshold = 101",
@@ -3510,7 +3511,7 @@ mod tests {
             Zatoshis::const_from_u64(1),
         )
         .expect("a one-crossing stored plan reconstructs");
-        let state = MigrationState::from_parts(
+        let mut state = MigrationState::from_parts(
             MigrationStatus::Committed,
             denominations,
             PreparationPlan::from_parts(Vec::new(), Vec::new()),
@@ -3521,11 +3522,11 @@ mod tests {
 
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account_a)
             .expect("account A exists")
-            .replace_migration(&state)
+            .replace_migration(&mut state)
             .expect("write A's migration");
         PoolMigrations::for_account(NET, SystemClock, &mut conn, account_b)
             .expect("account B exists")
-            .replace_migration(&state)
+            .replace_migration(&mut state)
             .expect("write B's migration");
 
         let count = |conn: &Connection, table: &str| -> i64 {
@@ -3573,17 +3574,17 @@ mod tests {
         /// Any generated migration round-trips through the SQLite store unchanged: the shared
         /// put/get conformance property, proving the SQLite backend satisfies the suite.
         #[test]
-        fn put_then_get_round_trips(state in arb_migration_state()) {
-            assert_put_get_roundtrip(&mut fresh_store(), &state);
+        fn put_then_get_round_trips(mut state in arb_migration_state()) {
+            assert_put_get_roundtrip(&mut fresh_store(), &mut state);
         }
 
         /// A second put replaces the first migration (the shared replace property).
         #[test]
         fn put_replaces_previous_migration(
-            first in arb_migration_state(),
-            second in arb_migration_state(),
+            mut first in arb_migration_state(),
+            mut second in arb_migration_state(),
         ) {
-            assert_put_replaces(&mut fresh_store(), &first, &second);
+            assert_put_replaces(&mut fresh_store(), &mut first, &mut second);
         }
 
         /// An error returned from the closure `replace_migration_with` runs inside its transaction
@@ -3591,17 +3592,17 @@ mod tests {
         /// `source_change` included, and no row of the replacement survives.
         #[test]
         fn replace_migration_with_rolls_back_on_error(
-            first in arb_migration_state(),
-            second in arb_migration_state(),
+            mut first in arb_migration_state(),
+            mut second in arb_migration_state(),
         ) {
             // A terminal state is retained as history rather than read back as the account's
             // migration, so only a pending `first` can be compared against.
             prop_assume!(!first.is_terminal());
             let mut s = fresh_store();
-            s.replace_migration(&first).expect("write first");
+            s.replace_migration(&mut first).expect("write first");
             let result = s
                 .0.store
-                .replace_migration_with(&second, |_| Err(Error::Corrupt("injected")));
+                .replace_migration_with(&mut second, |_| Err(Error::Corrupt("injected")));
             prop_assert!(matches!(result, Err(Error::Corrupt("injected"))));
             prop_assert_eq!(s.get_migration().expect("read"), Some(first.clone()));
             let rows: i64 = s
@@ -3620,21 +3621,21 @@ mod tests {
         /// exercised across every state variant, including the `Mined` and `Broadcast` payloads.
         #[test]
         fn update_transaction_advances_state(
-            state in arb_migration_state(),
+            mut state in arb_migration_state(),
             new in arb_migration_tx_state(),
         ) {
             // The shared assertion needs an id the migration contains; skip the (valid) empty case.
             prop_assume!(!state.transactions().is_empty());
             let id = first_transaction_id(&state).expect("non-empty by the assumption above");
-            assert_update_transaction(&mut fresh_store(), &state, id, new);
+            assert_update_transaction(&mut fresh_store(), &mut state, id, new);
         }
 
         /// Updating a transaction the stored migration does not contain is a store error. This is
         /// SQLite-specific (the shared conformance suite covers only the success path).
         #[test]
-        fn update_unknown_transaction_errors(state in arb_migration_state()) {
+        fn update_unknown_transaction_errors(mut state in arb_migration_state()) {
             let mut s = fresh_store();
-            s.replace_migration(&state).expect("write");
+            s.replace_migration(&mut state).expect("write");
             // Generated ids are `0..transactions.len()` (< 6), so `u32::MAX` is always absent.
             let err = s
                 .update_transaction(MigrationTransferId::new(u32::MAX), MigrationTxState::Proved)
@@ -3646,14 +3647,14 @@ mod tests {
         /// creates no row visible to account B (which reads back `None`, exactly as an untouched
         /// store would), while account A itself round-trips normally.
         #[test]
-        fn accounts_are_isolated(state in arb_migration_state()) {
+        fn accounts_are_isolated(mut state in arb_migration_state()) {
             let mut conn = fresh_conn();
             let account_a = insert_account(&conn);
             let account_b = insert_account(&conn);
 
             PoolMigrations::for_account(NET, SystemClock, &mut conn, account_a)
                 .expect("account A exists")
-                .replace_migration(&state)
+                .replace_migration(&mut state)
                 .expect("write for A");
 
             prop_assert_eq!(
@@ -3679,9 +3680,9 @@ mod tests {
         /// previously written migration, on the same connection, is unaffected.
         #[test]
         fn replace_migration_is_scoped_to_its_account(
-            state_a_1 in arb_migration_state(),
-            state_a_2 in arb_migration_state(),
-            state_b in arb_migration_state(),
+            mut state_a_1 in arb_migration_state(),
+            mut state_a_2 in arb_migration_state(),
+            mut state_b in arb_migration_state(),
         ) {
             let mut conn = fresh_conn();
             let account_a = insert_account(&conn);
@@ -3689,15 +3690,15 @@ mod tests {
 
             PoolMigrations::for_account(NET, SystemClock, &mut conn, account_a)
                 .expect("account A exists")
-                .replace_migration(&state_a_1)
+                .replace_migration(&mut state_a_1)
                 .expect("write A first");
             PoolMigrations::for_account(NET, SystemClock, &mut conn, account_b)
                 .expect("account B exists")
-                .replace_migration(&state_b)
+                .replace_migration(&mut state_b)
                 .expect("write B");
             PoolMigrations::for_account(NET, SystemClock, &mut conn, account_a)
                 .expect("account A exists")
-                .replace_migration(&state_a_2)
+                .replace_migration(&mut state_a_2)
                 .expect("write A second");
 
             // Pending-only reads on both sides: a terminal write lands in retained history.
@@ -3725,14 +3726,14 @@ mod tests {
         /// the new one is inserted, while terminal rows accumulate as retained history.
         #[test]
         fn replace_migration_replaces_same_account(
-            first in arb_migration_state(),
-            second in arb_migration_state(),
+            mut first in arb_migration_state(),
+            mut second in arb_migration_state(),
         ) {
             let conn = fresh_conn();
             let account = insert_account(&conn);
             let mut store = PoolMigrations::for_account(NET, SystemClock, conn, account).expect("account exists");
-            store.replace_migration(&first).expect("write first");
-            store.replace_migration(&second).expect("write second");
+            store.replace_migration(&mut first).expect("write first");
+            store.replace_migration(&mut second).expect("write second");
             let expected = (!second.is_terminal()).then_some(second);
             prop_assert_eq!(store.get_migration().expect("read"), expected);
         }
@@ -3742,7 +3743,7 @@ mod tests {
         /// accounts started from the same migration state (and so share the updated `transfer_id`).
         #[test]
         fn update_transaction_is_scoped_to_its_account(
-            state in arb_migration_state(),
+            mut state in arb_migration_state(),
             new in arb_migration_tx_state(),
         ) {
             prop_assume!(!state.transactions().is_empty());
@@ -3759,11 +3760,11 @@ mod tests {
 
             PoolMigrations::for_account(NET, SystemClock, &mut conn, account_a)
                 .expect("account A exists")
-                .replace_migration(&state)
+                .replace_migration(&mut state)
                 .expect("write A");
             PoolMigrations::for_account(NET, SystemClock, &mut conn, account_b)
                 .expect("account B exists")
-                .replace_migration(&state)
+                .replace_migration(&mut state)
                 .expect("write B");
 
             PoolMigrations::for_account(NET, SystemClock, &mut conn, account_a)

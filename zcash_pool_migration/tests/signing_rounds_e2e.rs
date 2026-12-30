@@ -156,7 +156,7 @@ fn keystone_external_signing_end_to_end() {
 
     // The whole migration is signed, without anything having been broadcast or mined.
     backend
-        .replace_migration(&state)
+        .replace_migration(&mut state)
         .expect("persists the signed migration");
     for tx in state.transactions() {
         assert_eq!(tx.state(), MigrationTxState::Signed);

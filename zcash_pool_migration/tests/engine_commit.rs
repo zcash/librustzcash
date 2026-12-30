@@ -669,7 +669,7 @@ fn external_signing_batches_by_action_budget() {
                 .expect("the signature applies");
         }
     }
-    backend.replace_migration(&state).unwrap();
+    backend.replace_migration(&mut state).unwrap();
     for tx in state.transactions() {
         assert_eq!(tx.state(), MigrationTxState::Signed);
     }
@@ -783,7 +783,7 @@ fn advance_promotes_a_proved_transaction_whose_broadcast_was_never_recorded() {
 
     let mined_at = BlockHeight::from_u32(TARGET_HEIGHT + 5);
     backend.mined.insert(victim_txid, mined_at);
-    backend.replace_migration(&state).unwrap();
+    backend.replace_migration(&mut state).unwrap();
 
     advance_migration(
         &mut backend,

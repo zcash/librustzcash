@@ -275,7 +275,7 @@ where
 {
     fn replace_migration(
         &mut self,
-        state: &MigrationState<Self::Crossing>,
+        state: &mut MigrationState<Self::Crossing>,
     ) -> Result<(), Self::Error> {
         self.store.replace_migration(state)
     }
@@ -528,7 +528,7 @@ macro_rules! define_pool_migrations {
         {
             fn replace_migration(
                 &mut self,
-                state: &::zcash_pool_migration::engine::MigrationState<Self::Crossing>,
+                state: &mut ::zcash_pool_migration::engine::MigrationState<Self::Crossing>,
             ) -> Result<(), Self::Error> {
                 self.0.replace_migration(state)
             }
@@ -594,7 +594,7 @@ where
     /// survive broadcast is not recorded.
     pub(super) fn take_for_broadcast<F>(
         &mut self,
-        state: &MigrationState<X>,
+        state: &mut MigrationState<X>,
         proved: MigrationTransferId,
         extract: F,
     ) -> Result<Transaction, Error>
@@ -626,7 +626,7 @@ where
     /// own transaction tables, and persists `state`, in one database transaction.
     fn record_for_broadcast(
         &mut self,
-        state: &MigrationState<X>,
+        state: &mut MigrationState<X>,
         target_height: TargetHeight,
         tx: &Transaction,
     ) -> Result<(), Error> {

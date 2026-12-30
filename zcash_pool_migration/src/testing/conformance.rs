@@ -74,7 +74,7 @@ where
 /// contract is "the migration currently in progress, if any": a terminal migration is retained
 /// history, addressed through a store's history accessors rather than through the drive-loop
 /// read, and persisting one is precisely how a migration ENTERS that history.
-pub fn assert_put_get_roundtrip<S>(store: &mut S, state: &MigrationState<S::Crossing>)
+pub fn assert_put_get_roundtrip<S>(store: &mut S, state: &mut MigrationState<S::Crossing>)
 where
     S: PoolMigrationWrite,
     S::Error: Debug,
@@ -104,8 +104,8 @@ where
 /// history is a property of the store's history accessors, outside this trait-level suite.
 pub fn assert_put_replaces<S: PoolMigrationWrite>(
     store: &mut S,
-    first: &MigrationState<S::Crossing>,
-    second: &MigrationState<S::Crossing>,
+    first: &mut MigrationState<S::Crossing>,
+    second: &mut MigrationState<S::Crossing>,
 ) where
     S::Error: Debug,
 {
@@ -137,7 +137,7 @@ pub fn assert_put_replaces<S: PoolMigrationWrite>(
 /// represent something no engine transition can produce.
 pub fn assert_update_transaction<S: PoolMigrationWrite>(
     store: &mut S,
-    state: &MigrationState<S::Crossing>,
+    state: &mut MigrationState<S::Crossing>,
     id: MigrationTransferId,
     new: MigrationTxState,
 ) where

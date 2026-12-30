@@ -65,7 +65,7 @@ where
 {
     fn replace_migration(
         &mut self,
-        state: &MigrationState<Self::Crossing>,
+        state: &mut MigrationState<Self::Crossing>,
     ) -> Result<(), Self::Error> {
         self.0 = Some(state.clone());
         Ok(())

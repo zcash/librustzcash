@@ -1369,7 +1369,7 @@ mod advance_tests {
     }
 
     impl PoolMigrationWrite for TestStore {
-        fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+        fn replace_migration(&mut self, state: &mut MigrationState) -> Result<(), Self::Error> {
             self.replaced.set(self.replaced.get() + 1);
             self.stored = Some(state.clone());
             Ok(())
@@ -1599,7 +1599,7 @@ mod advance_tests {
     }
 
     impl PoolMigrationWrite for FailingStore {
-        fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+        fn replace_migration(&mut self, state: &mut MigrationState) -> Result<(), Self::Error> {
             self.replaced.set(self.replaced.get() + 1);
             if self.fails == Failure::Write {
                 return Err(StoreFailed);

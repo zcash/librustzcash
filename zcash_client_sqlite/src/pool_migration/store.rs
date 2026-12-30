@@ -741,7 +741,7 @@ where
     C: BorrowMut<Connection>,
     X: Crossing,
 {
-    pub(crate) fn replace_migration(&mut self, state: &MigrationState<X>) -> Result<(), Error> {
+    pub(crate) fn replace_migration(&mut self, state: &mut MigrationState<X>) -> Result<(), Error> {
         self.replace_migration_with(state, |_| Ok(()))
     }
 
@@ -780,7 +780,7 @@ where
     /// transaction tables atomically with the migration state that says it is proved.
     pub(crate) fn replace_migration_with<F>(
         &mut self,
-        state: &MigrationState<X>,
+        state: &mut MigrationState<X>,
         and_then: F,
     ) -> Result<(), Error>
     where

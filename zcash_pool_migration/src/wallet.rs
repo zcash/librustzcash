@@ -489,7 +489,7 @@ where
 {
     fn replace_migration(
         &mut self,
-        state: &MigrationState<Self::Crossing>,
+        state: &mut MigrationState<Self::Crossing>,
     ) -> Result<(), Self::Error> {
         self.store.replace_migration(state).map_err(Error::Store)
     }

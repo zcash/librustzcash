@@ -386,7 +386,7 @@ impl PoolMigrationRead for MockBackend {
 impl PoolMigrationWrite for MockBackend {
     fn replace_migration(
         &mut self,
-        state: &MigrationState<Self::Crossing>,
+        state: &mut MigrationState<Self::Crossing>,
     ) -> Result<(), Self::Error> {
         self.stored = Some(state.clone());
         Ok(())
@@ -685,7 +685,7 @@ where
 {
     fn replace_migration(
         &mut self,
-        state: &MigrationState<Self::Crossing>,
+        state: &mut MigrationState<Self::Crossing>,
     ) -> Result<(), Self::Error> {
         self.stored = Some(state.clone());
         Ok(())

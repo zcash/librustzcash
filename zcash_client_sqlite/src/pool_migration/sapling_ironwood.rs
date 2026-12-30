@@ -159,7 +159,7 @@ where
         rng: R,
         spend_vk: &SpendVerifyingKey,
         output_vk: &OutputVerifyingKey,
-        state: &MigrationState<SaplingToIronwood>,
+        state: &mut MigrationState<SaplingToIronwood>,
         proved: MigrationTransferId,
     ) -> Result<Transaction, Error>
     where
@@ -488,7 +488,7 @@ mod tests {
     }
 
     /// Stores `state` for the test account of `st`.
-    fn persist<X>(st: &mut State, state: &MigrationState<X>)
+    fn persist<X>(st: &mut State, state: &mut MigrationState<X>)
     where
         X: StoredCrossing,
     {
@@ -522,11 +522,11 @@ mod tests {
         #[test]
         fn a_stored_migration_reads_back(
             prior_hash in arb_block_hash(),
-            state in arb_sapling_migration_state(),
+            mut state in arb_sapling_migration_state(),
         ) {
             let mut st = wallet(prior_hash);
             let mut store = store::<SaplingToIronwood>(&mut st);
-            assert_put_get_roundtrip(&mut store, &state);
+            assert_put_get_roundtrip(&mut store, &mut state);
         }
 
         /// An error inside the database transaction that replaces a migration leaves the previous
@@ -534,16 +534,16 @@ mod tests {
         #[test]
         fn a_failed_replacement_persists_nothing(
             prior_hash in arb_block_hash(),
-            exp_state in arb_sapling_migration_state(),
-            replacement in arb_sapling_migration_state(),
+            mut exp_state in arb_sapling_migration_state(),
+            mut replacement in arb_sapling_migration_state(),
         ) {
             const FAILURE: &str = "injected";
             let mut st = wallet(prior_hash);
-            persist(&mut st, &exp_state);
+            persist(&mut st, &mut exp_state);
 
             let result = store::<SaplingToIronwood>(&mut st)
                 .store
-                .replace_migration_with(&replacement, |_| Err(Error::Corrupt(FAILURE)));
+                .replace_migration_with(&mut replacement, |_| Err(Error::Corrupt(FAILURE)));
 
             prop_assert!(matches!(result, Err(Error::Corrupt(FAILURE))));
             prop_assert_eq!(latest(&mut st), Some(exp_state));
@@ -554,8 +554,8 @@ mod tests {
         #[test]
         fn the_crossings_do_not_share_migrations(
             prior_hash in arb_block_hash(),
-            exp_orchard in arb_migration_state(),
-            exp_sapling in arb_sapling_migration_state(),
+            mut exp_orchard in arb_migration_state(),
+            mut exp_sapling in arb_sapling_migration_state(),
         ) {
             let mut st = wallet(prior_hash);
             let exp_intervals: BTreeSet<AnchorRetentionInterval> = [
@@ -570,8 +570,8 @@ mod tests {
             })
             .collect();
 
-            persist(&mut st, &exp_orchard);
-            persist(&mut st, &exp_sapling);
+            persist(&mut st, &mut exp_orchard);
+            persist(&mut st, &mut exp_sapling);
 
             let intervals = pool_migration::active_anchor_bucket_intervals(&st.wallet().db().conn)
                 .expect("the intervals read");
@@ -601,10 +601,10 @@ mod tests {
             let sapling = |state| {
                 one_transfer::<SaplingToIronwood>(state, boundary, &pczt, txid, sapling_nullifier)
             };
-            let (mined_orchard, mined_sapling) = (orchard(mined), sapling(mined));
+            let (mut mined_orchard, mut mined_sapling) = (orchard(mined), sapling(mined));
             let mut st = wallet(prior_hash);
-            persist(&mut st, &mined_orchard);
-            persist(&mut st, &mined_sapling);
+            persist(&mut st, &mut mined_orchard);
+            persist(&mut st, &mut mined_sapling);
 
             let conn = st.wallet_mut().conn_mut();
             let undone = conn.transaction().expect("the transaction starts");
@@ -642,14 +642,14 @@ mod tests {
                 Zip318Classification::Nonconforming,
             ]
             .map(|classification| (i64::from(crossing_value), classification.to_code()));
-            let orchard =
+            let mut orchard =
                 one_transfer::<OrchardToIronwood>(signed, boundary, &pczt, txid, orchard_nullifier);
-            let sapling =
+            let mut sapling =
                 one_transfer::<SaplingToIronwood>(signed, boundary, &pczt, txid, sapling_nullifier);
             let mut st = wallet(prior_hash);
 
-            persist(&mut st, &orchard);
-            persist(&mut st, &sapling);
+            persist(&mut st, &mut orchard);
+            persist(&mut st, &mut sapling);
 
             let conn = &st.wallet().db().conn;
             let rows: Vec<(i64, i64)> = conn
@@ -696,20 +696,20 @@ mod tests {
             let sapling_nullifier = nullifier::<SaplingToIronwood>();
             let planned = MigrationTxState::Planned;
             let signed = MigrationTxState::Signed;
-            let orchard =
+            let mut orchard =
                 one_transfer::<OrchardToIronwood>(planned, boundary, &pczt, txid, orchard_nullifier);
             let sapling = |state| {
                 one_transfer::<SaplingToIronwood>(state, boundary, &pczt, txid, sapling_nullifier)
             };
-            let (planned_sapling, signed_sapling) = (sapling(planned), sapling(signed));
+            let (mut planned_sapling, mut signed_sapling) = (sapling(planned), sapling(signed));
             let exp_before = HISTORY_VIEWS.map(|_| Vec::<Vec<u8>>::new());
             let exp_after = HISTORY_VIEWS.map(|_| vec![txid.as_ref().to_vec()]);
             let mut st = wallet(prior_hash);
 
-            persist(&mut st, &orchard);
-            persist(&mut st, &planned_sapling);
+            persist(&mut st, &mut orchard);
+            persist(&mut st, &mut planned_sapling);
             let before = HISTORY_VIEWS.map(|view| listed_txids(&st, view));
-            persist(&mut st, &signed_sapling);
+            persist(&mut st, &mut signed_sapling);
             let after = HISTORY_VIEWS.map(|view| listed_txids(&st, view));
 
             prop_assert_eq!(before, exp_before);
@@ -726,7 +726,7 @@ mod tests {
 
             let network = ironwood_active_network();
             let mut st = wallet_on(network, prior_hash);
-            let state = MigrationState::<SaplingToIronwood>::from_parts(
+            let mut state = MigrationState::<SaplingToIronwood>::from_parts(
                 MigrationStatus::Committed,
                 one_transfer_plan(),
                 PreparationPlan::from_parts(Vec::new(), Vec::new()),
@@ -734,7 +734,7 @@ mod tests {
                 AnchorBucketInterval::custom(GRID),
                 ReplanThreshold::DEFAULT,
             );
-            persist(&mut st, &state);
+            persist(&mut st, &mut state);
 
             let fvk = SaplingPoolTester::test_account_fvk(&st);
             let (first, _, _) =

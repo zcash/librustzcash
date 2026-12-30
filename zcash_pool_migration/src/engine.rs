@@ -272,7 +272,7 @@ pub trait PoolMigrationWrite: PoolMigrationRead {
     /// just the plan, is what lets a wallet resume a migration after being closed or restarted.
     fn replace_migration(
         &mut self,
-        state: &MigrationState<Self::Crossing>,
+        state: &mut MigrationState<Self::Crossing>,
     ) -> Result<(), Self::Error>;
 
     /// Advance one stored transaction's lifecycle state (for example after the application broadcasts
@@ -4781,9 +4781,9 @@ where
     committer.build_transfers(plan, &planned)?;
     // `into_state` consumes the committer, releasing its `&mut backend` reborrow, so the store
     // write below can borrow `backend` again.
-    let output = committer.into_state(plan, replan_threshold);
+    let mut output = committer.into_state(plan, replan_threshold);
     backend
-        .replace_migration(&output.state)
+        .replace_migration(&mut output.state)
         .map_err(CommitError::Backend)?;
     Ok(output)
 }
@@ -6547,7 +6547,7 @@ pub(crate) mod tests {
     }
 
     impl PoolMigrationWrite for MockBackend {
-        fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+        fn replace_migration(&mut self, state: &mut MigrationState) -> Result<(), Self::Error> {
             self.stored = Some(state.clone());
             Ok(())
         }
@@ -6990,14 +6990,14 @@ pub(crate) mod tests {
     #[test]
     fn stores_loads_and_updates_a_migration() {
         proptest!(|(
-            state in arb_migration_state(),
+            mut state in arb_migration_state(),
             new_state in arb_migration_tx_state(),
         )| {
             let mut backend = MockBackend::new(Vec::new(), 0);
             assert_empty_is_none(&backend);
-            assert_put_get_roundtrip(&mut backend, &state);
+            assert_put_get_roundtrip(&mut backend, &mut state);
             if let Some(id) = first_transaction_id(&state) {
-                assert_update_transaction(&mut backend, &state, id, new_state);
+                assert_update_transaction(&mut backend, &mut state, id, new_state);
             }
         });
     }
@@ -7298,7 +7298,7 @@ mod commit_tests {
     {
         fn replace_migration(
             &mut self,
-            state: &engine::MigrationState<C>,
+            state: &mut engine::MigrationState<C>,
         ) -> Result<(), Self::Error> {
             self.stored = Some(state.clone());
             Ok(())
@@ -10662,7 +10662,7 @@ mod commit_tests {
                     .expect("the signature applies");
             }
         }
-        backend.replace_migration(&state).unwrap();
+        backend.replace_migration(&mut state).unwrap();
         for tx in &state.transactions {
             assert_eq!(tx.state, MigrationTxState::Signed);
         }
@@ -10903,7 +10903,7 @@ mod commit_tests {
         // A terminal (cancelled) migration may be replaced.
         let mut stored = backend.get_migration().unwrap().expect("stored");
         stored.status = MigrationStatus::Failed;
-        backend.replace_migration(&stored).unwrap();
+        backend.replace_migration(&mut stored).unwrap();
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 3);
         commit_preparation(
             &params,

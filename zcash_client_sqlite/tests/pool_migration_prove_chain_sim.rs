@@ -153,7 +153,7 @@ trait SimulatedCrossing: Preparable<Source: WalletSource> {
     /// Records the proved transaction `id` in the wallet, and returns it for submission.
     fn take_for_broadcast(
         store: &mut Self::Store<'_>,
-        state: &MigrationState<Self>,
+        state: &mut MigrationState<Self>,
         id: MigrationTransferId,
     ) -> Result<Transaction, Error>;
 
@@ -210,7 +210,7 @@ impl SimulatedCrossing for OrchardToIronwood {
 
     fn take_for_broadcast(
         store: &mut Self::Store<'_>,
-        state: &MigrationState<Self>,
+        state: &mut MigrationState<Self>,
         id: MigrationTransferId,
     ) -> Result<Transaction, Error> {
         store.take_transaction_for_broadcast(UnwrapErr(SysRng), state, id)
@@ -292,7 +292,7 @@ impl SimulatedCrossing for SaplingToIronwood {
 
     fn take_for_broadcast(
         store: &mut Self::Store<'_>,
-        state: &MigrationState<Self>,
+        state: &mut MigrationState<Self>,
         id: MigrationTransferId,
     ) -> Result<Transaction, Error> {
         let (spend_vk, output_vk) = SAPLING_PARAMETERS.verifying_keys();
@@ -656,7 +656,7 @@ where
     }
 
     /// Write `state` through to the SQLite store, as a consumer does after performing a step.
-    fn persist(&mut self, state: &MigrationState<X>) {
+    fn persist(&mut self, state: &mut MigrationState<X>) {
         self.store()
             .replace_migration(state)
             .expect("persists the migration state");
@@ -1084,7 +1084,7 @@ where
             .expect("the wallet has a chain tip");
         let stored = self.stored_migration();
         let mut rng = ChaCha8Rng::seed_from_u64(0);
-        let (state, funding_notes, migrated, change, preparation_layers) = {
+        let (mut state, funding_notes, migrated, change, preparation_layers) = {
             let adapter = self.adapter(stored);
             let plan = engine::plan_migration(&self.network, &adapter, &mut rng)
                 .expect("plans the migration");
@@ -1148,7 +1148,7 @@ where
         // The committed migration becomes the store's: everything after this point is driven from
         // persisted state, exactly as a wallet resuming after a restart would.
         self.signing_sessions += 1;
-        self.persist(&state);
+        self.persist(&mut state);
 
         Committed {
             state,
@@ -1513,7 +1513,7 @@ where
         .execute_batch("ALTER TABLE sent_notes RENAME TO sent_notes_hidden")
         .expect("hides the sent-notes table");
     assert!(
-        X::take_for_broadcast(&mut run.store(), &committed.state, transfer_id).is_err(),
+        X::take_for_broadcast(&mut run.store(), &mut committed.state, transfer_id).is_err(),
         "the wallet-side write cannot succeed without its table",
     );
     assert!(
@@ -1531,7 +1531,7 @@ where
         .expect("restores the sent-notes table");
 
     // SUCCESS SIDE: one atomic step records the wallet-side half and returns the transaction.
-    let extracted = X::take_for_broadcast(&mut run.store(), &committed.state, transfer_id)
+    let extracted = X::take_for_broadcast(&mut run.store(), &mut committed.state, transfer_id)
         .expect("finalizes, records, and returns the broadcastable transaction");
     assert_eq!(extracted.txid(), txid);
 
@@ -1635,7 +1635,7 @@ where
             .expect("counts the recorded sent outputs")
     };
     let recorded_outputs = sent_note_count(&mut run);
-    let re_extracted = X::take_for_broadcast(&mut run.store(), &committed.state, transfer_id)
+    let re_extracted = X::take_for_broadcast(&mut run.store(), &mut committed.state, transfer_id)
         .expect("re-entering after a crashed submission returns the transaction again");
     assert_eq!(re_extracted.txid(), txid);
     assert_eq!(
@@ -1772,7 +1772,7 @@ where
     // Taking the transaction for broadcast is the write under test, and it is called here rather
     // than through `perform_broadcast` so that the record can be observed in the window the seam
     // opens: recorded, but not yet submitted and so still UNMINED.
-    let tx = X::take_for_broadcast(&mut run.store(), &committed.state, prep_id)
+    let tx = X::take_for_broadcast(&mut run.store(), &mut committed.state, prep_id)
         .expect("finalizes and records the broadcastable preparation");
 
     let (zip318_kind, mined_height) = stored_classification(&mut run);
@@ -1792,7 +1792,7 @@ where
     run.st.scan_cached_blocks(height, 1);
     committed.state.mark_broadcast(prep_id);
     committed.state.mark_mined(prep_id, height);
-    run.persist(&committed.state);
+    run.persist(&mut committed.state);
 
     let (zip318_kind, mined_height) = stored_classification(&mut run);
     assert!(
@@ -1893,7 +1893,7 @@ where
     while run.tip() <= deepest + PRUNING_DEPTH + 10 {
         run.mine_empty_block();
     }
-    run.persist(&committed.state);
+    run.persist(&mut committed.state);
 
     for (transfer_id, _) in &transfer_boundaries {
         let kind = committed
@@ -2335,7 +2335,7 @@ where
 
     // The consumer's contracted response to `Replan`: supersede, and persist.
     committed.state.mark_superseded();
-    run.persist(&committed.state);
+    run.persist(&mut committed.state);
     assert!(
         run.latest_migration()
             .expect("the store retains the migration")
@@ -2431,7 +2431,7 @@ where
     committed
         .state
         .report_broadcast_failure(transfer_id, node_tip);
-    run.persist(&committed.state);
+    run.persist(&mut committed.state);
 
     assert_eq!(
         run.advance(&mut committed.state),
@@ -2492,7 +2492,7 @@ where
     committed
         .state
         .report_broadcast_failure(transfer_id, sweep_tip);
-    run.persist(&committed.state);
+    run.persist(&mut committed.state);
 
     assert_eq!(
         run.advance(&mut committed.state),
@@ -2660,7 +2660,7 @@ where
         "the stored id must be the extracted transaction's own",
     );
     committed.state.mark_broadcast(transfer_id);
-    run.persist(&committed.state);
+    run.persist(&mut committed.state);
 
     // The reorg. The wallet truncates to below the interposed note and re-scans a chain whose
     // replacement blocks carry no notes at all, and the consumer's reorg hook rolls the migration
@@ -2671,7 +2671,7 @@ where
         .state
         .truncate_to_height(fork, X::Source::NULLIFIER_BINDING);
     assert_eq!(released, vec![]);
-    run.persist(&committed.state);
+    run.persist(&mut committed.state);
 
     // Rebuild the chain past the boundary, and then past it by the settle depth: only then is the
     // displacement definitive.
