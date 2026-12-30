@@ -38,6 +38,10 @@ marginal fee for the ZIP 317 rule, and 0 for the fixed rule. The difference is a
 floor for every `n` (`FeeRule.fee_succ_le`), and equals the floor for some `n`
 (`FeeRule.exists_fee_succ_eq`, `FeeRule.floor_le_of_fee_succ_le`).
 
+The fee rule states its floor: `FeeRule.floor` depends on the rule alone. The rule also states the
+floor of a transparent input of a given class and size (`FeeRule.transparentInputFloor`). The
+default policy dust thresholds are these floors (`DustOutputPolicy.withDefaults`).
+
 ## The released fee rules
 
 In the model, the fee is a function of a number of logical actions. A fee rule also has a count of
@@ -198,7 +202,9 @@ def fee (rule : FeeRule) (n : Nat) : Nat :=
 /-- The floor of a fee rule: the greatest difference in zatoshis between the fee for
 `n + 1` logical actions and the fee for `n` logical actions, over all `n`. The argument
 `rule` is the fee rule. The result is `marginalFee` for the rule
-`zip317 marginalFee graceActions rates`, and 0 for a fixed rule. -/
+`zip317 marginalFee graceActions rates`, and 0 for a fixed rule. For every `n`, the
+difference is at most the floor (`FeeRule.fee_succ_le`), and for some `n` it is the floor
+(`FeeRule.exists_fee_succ_eq`). -/
 def floor (rule : FeeRule) : Nat :=
   match rule with
   | zip317 marginalFee _ _ => marginalFee

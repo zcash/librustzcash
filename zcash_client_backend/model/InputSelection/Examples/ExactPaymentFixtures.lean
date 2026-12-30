@@ -8,7 +8,7 @@ a fixed fee (`fixedFeePayment`), and the fixed context of two payments for which
 higher with a change output than without one (`twoPayments`), also with the change modes of a change
 strategy (`listedPayments`). No fixed context of this module has a change memo. The modules
 `CoveringCountCases`, `ExactPaymentCases`, `PaymentReportCases`, `RecordLimitCases`,
-`SearchStepCases`, `StrategyReportCases` and `SweepChangeCases` use these values.
+`SearchStepCases`, `StrategyReportCases`, `SweepChangeCases` and `ThresholdCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

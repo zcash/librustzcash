@@ -23,54 +23,55 @@ amount of type `Zatoshis`, the function `balanceInModeUnder` with that amount as
 `balanceInMode`, and the laws of the mode fee: the mode fee does not fall when the counts grow, and
 one more spend in a source value pool costs at most the floor. For a caller that sets no policy dust
 threshold, the wallet uses as the threshold of a change output the floor of the input class of an
-input that spends the output, or the fixed fee under a fixed rule. The files then cover lower-bound
-modes, and three theorems about a sufficient candidate in a lower-bound mode. First, a sufficient
-candidate stays sufficient with more value and the same spend counts, when the input totals of the
-input classes without a value pool stay the same. Second, candidates with the same spend counts are
-within the limits together. Third, under a fee rule, a sufficient candidate stays sufficient with
-one more note in a source value pool. The files then cover notes, the eligible notes of an attempt,
-selections of eligible notes and the candidate of a selection, and the most valuable notes for given
-spend counts. The candidate of the most valuable notes has the spend counts of the candidate of a
-selection and input totals at least as great. Last, the files cover the dominance of the most
-valuable notes: when the eligible notes are worth at most `MAX_MONEY` in all, the candidate of the
-most valuable notes is sufficient in a lower-bound mode whenever the candidate of a selection with
-the same spend counts is sufficient there. Last, the files cover a binary search for the least count
-of a range that satisfies a predicate, and the families of candidates of an attempt with several
-source value pools. A member of a family holds fixed notes of the earlier value pools and the first
-notes of a list of distinct eligible notes of the last value pool. In a lower-bound mode, under a
-fee rule, a sufficient member stays sufficient with a greater count, and a member within the limits
-stays within the limits with a smaller count. So the binary search returns the least sufficient
-count of a family. For the family of the most valuable notes, the member with that count is within
-the limits whenever a witness exists: a selection of the same eligible notes, sufficient in the same
-change mode and within the limits there, with the earlier counts of the family, a count of the last
-value pool in the range of the search, and the count 0 elsewhere. The files then cover the note
-lists that storage returns for one value pool: the lock classes, the spendable notes of a value pool
-in one view of the wallet, queries with their qualifying sets, the three orders of a note list, and
-the result of a query with its remainder. A query names one lock class, or both with the preferred
-one named. The result for both lock classes is defined as a function of the results for each lock
-class: the first notes, up to the bound, of their merge in the order of the query, with the
-preferred lock class first among notes of equal value. The qualifying set and the order determine
-the sorted qualifying set, and with the bound `maxNotes` they determine the result. The total value
-of a remainder is an amount, and is absent when it exceeds `MAX_MONEY`. A query and the same query
-in another order have the same qualifying set, and queries for disjoint lock classes have qualifying
-sets with no common position. Storage answers each query of a call from the spendable notes without
-the excluded positions of the call. Last, the files cover the two queries of a search for the lock
-classes of an attempt. The qualifying set of the oldest-first query is the list of the eligible
-notes. In the result of the most-valuable query, every eligible note comes before every dust note,
-and the result holds a dust note only when the lock classes have fewer eligible notes than the cap.
-Last, the files cover several value pools and the attempts of a search. The view of the wallet holds
-the spendable notes of each value pool and the spendable transparent outputs. An attempt has the
-preferred lock class alone, or both lock classes with the preferred lock class first, and its
-eligible notes are built from the view. After the call of a search, the wallet holds, for each value
-pool with queries and the lock classes of each attempt of its policy, the oldest-first list and the
-most-valuable list. It also holds, for each transparent source class, the list of the most valuable
-outputs for the lock classes of each attempt, and the total value of the eligible outputs. From the
-lists of notes and the parameters of the search alone, the wallet reads the lists of the queries for
-the lock classes of an attempt, counts the eligible notes and adds their values, and tests the range
-of the notes. With the transparent outputs that every candidate of the attempt spends, it builds the
-numbers of the all-notes candidate and computes the members of its families. For the probes and the
-least sufficient counts of the families, it also reads the rule context, the layout context and the
-fee rule. Each note list of the attempt is the first notes, up to the cap, of the eligible notes of
+input that spends the output, under every fee rule. The fee rule states the floor, which is 0 under
+a fixed rule. The files then cover lower-bound modes, and three theorems about a sufficient
+candidate in a lower-bound mode. First, a sufficient candidate stays sufficient with more value and
+the same spend counts, when the input totals of the input classes without a value pool stay the
+same. Second, candidates with the same spend counts are within the limits together. Third, under a
+fee rule, a sufficient candidate stays sufficient with one more note in a source value pool. The
+files then cover notes, the eligible notes of an attempt, selections of eligible notes and the
+candidate of a selection, and the most valuable notes for given spend counts. The candidate of the
+most valuable notes has the spend counts of the candidate of a selection and input totals at least
+as great. Last, the files cover the dominance of the most valuable notes: when the eligible notes
+are worth at most `MAX_MONEY` in all, the candidate of the most valuable notes is sufficient in a
+lower-bound mode whenever the candidate of a selection with the same spend counts is sufficient
+there. Last, the files cover a binary search for the least count of a range that satisfies a
+predicate, and the families of candidates of an attempt with several source value pools. A member of
+a family holds fixed notes of the earlier value pools and the first notes of a list of distinct
+eligible notes of the last value pool. In a lower-bound mode, under a fee rule, a sufficient member
+stays sufficient with a greater count, and a member within the limits stays within the limits with a
+smaller count. So the binary search returns the least sufficient count of a family. For the family
+of the most valuable notes, the member with that count is within the limits whenever a witness
+exists: a selection of the same eligible notes, sufficient in the same change mode and within the
+limits there, with the earlier counts of the family, a count of the last value pool in the range of
+the search, and the count 0 elsewhere. The files then cover the note lists that storage returns for
+one value pool: the lock classes, the spendable notes of a value pool in one view of the wallet,
+queries with their qualifying sets, the three orders of a note list, and the result of a query with
+its remainder. A query names one lock class, or both with the preferred one named. The result for
+both lock classes is defined as a function of the results for each lock class: the first notes, up
+to the bound, of their merge in the order of the query, with the preferred lock class first among
+notes of equal value. The qualifying set and the order determine the sorted qualifying set, and with
+the bound `maxNotes` they determine the result. The total value of a remainder is an amount, and is
+absent when it exceeds `MAX_MONEY`. A query and the same query in another order have the same
+qualifying set, and queries for disjoint lock classes have qualifying sets with no common position.
+Storage answers each query of a call from the spendable notes without the excluded positions of the
+call. Last, the files cover the two queries of a search for the lock classes of an attempt. The
+qualifying set of the oldest-first query is the list of the eligible notes. In the result of the
+most-valuable query, every eligible note comes before every dust note, and the result holds a dust
+note only when the lock classes have fewer eligible notes than the cap. Last, the files cover
+several value pools and the attempts of a search. The view of the wallet holds the spendable notes
+of each value pool and the spendable transparent outputs. An attempt has the preferred lock class
+alone, or both lock classes with the preferred lock class first, and its eligible notes are built
+from the view. After the call of a search, the wallet holds, for each value pool with queries and
+the lock classes of each attempt of its policy, the oldest-first list and the most-valuable list. It
+also holds, for each transparent source class, the list of the most valuable outputs for the lock
+classes of each attempt, and the total value of the eligible outputs. From the lists of notes and
+the parameters of the search alone, the wallet reads the lists of the queries for the lock classes
+of an attempt, counts the eligible notes and adds their values, and tests the range of the notes.
+With the transparent outputs that every candidate of the attempt spends, it builds the numbers of
+the all-notes candidate and computes the members of its families. For the probes and the least
+sufficient counts of the families, it also reads the rule context, the layout context and the fee
+rule. Each note list of the attempt is the first notes, up to the cap, of the eligible notes of
 the attempt in the order of the list. The test for the notes passes exactly when the eligible notes
 of the value pools with queries, in the lock classes of the policy, are worth at most `MAX_MONEY` in
 all. The families that the wallet builds from the note lists of the attempt have the members, the
@@ -627,10 +628,10 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Cap.lean` | The cap (`Limits.bundleCap`, `Limits.sizeCap`, `Limits.cap`) with the theorem that the cap bounds the spend count (`Limits.counts_le_cap`) and the theorem that the cap does not depend on the paddings (`Limits.cap_withPadding`), and the cap of a transparent input class (`Limits.transparentCap`) with the theorem that it bounds the spend count of the class (`Limits.counts_le_transparentCap`) and its case 0 (`Limits.counts_eq_zero_of_transparentCap_eq_zero`). |
 | `InputSelection/CeilDiv.lean` | Division rounded up (`ceilDiv`), with which the ZIP 317 rule counts the logical actions of the transparent part, its characterization (`ceilDiv_le_iff`), its value at 0 (`ceilDiv_zero_left`), its monotonicity in the dividend (`ceilDiv_le_ceilDiv`), the bound for a sum (`ceilDiv_add_le`), and its values for `n * d + a` and for a common factor (`ceilDiv_mul_add`, `ceilDiv_mul_mul`). |
 | `InputSelection/TransparentLayout.lean` | The transparent part of the layout of a transaction (`TransparentLayout`): the inputs of each transparent input class, the size of one input of each class and the sizes of the transparent outputs, with the input bytes of a class (`TransparentLayout.inputBytes`), the weighted input bytes (`TransparentLayout.weightedInputBytes`), the input bytes without a weight (`TransparentLayout.totalInputBytes`, with `TransparentLayout.totalInputBytes_le_of_inputs_le`, `TransparentLayout.totalInputBytes_addOne`, `TransparentLayout.inputBytes_le_totalInputBytes` and `TransparentLayout.totalInputBytes_eq_zero`), the output bytes (`TransparentLayout.outputBytes`), the comparison of the numbers of two transparent parts (`TransparentLayout.NumbersLe`, with `TransparentLayout.numbersLe_of_inputs_le` and `TransparentLayout.weightedInputBytes_le_of_numbersLe`), and the transparent part with one more input of a class (`TransparentLayout.addOne`, `TransparentLayout.weightedInputBytes_addOne`) and with the inputs of one class alone (`TransparentLayout.weightedInputBytes_of_inputs_eq_zero`). |
-| `InputSelection/FeeRule.lean` | The rates of the transparent part of a ZIP 317 rule (`TransparentRates`, with the standard rates before NU8 and from NU8, `TransparentRates.standardBeforeNU8`, `TransparentRates.standardFromNU8`) and the logical actions of the transparent part (`TransparentRates.actions`, `FeeRule.transparentActions`, `FeeRule.transparentActions_zip317`, `FeeRule.transparentActions_le_of_numbersLe`) with one more input of a transparent input class (`TransparentRates.actions_addOne_le`, `TransparentRates.actions_addOne_eq`), the floor of a transparent input class under a rule (`FeeRule.transparentInputFloor`), the fee rules (`FeeRule`: the ZIP 317 rule and the fixed rule), the standard ZIP 317 rule (`FeeRule.standard`), the fee for a number of logical actions (`FeeRule.fee`), the floor (`FeeRule.floor`), the minimum fee (`FeeRule.minimumFee`), the cap on a surplus that the wallet adds to the fee (`FeeRule.maxSurplusToFee`), and their theorems: the fee does not fall when the logical actions grow (`FeeRule.fee_le_fee`), the fee for one more logical action is at most the fee before plus the floor (`FeeRule.fee_succ_le`), and no smaller number bounds that difference (`FeeRule.floor_le_of_fee_succ_le`). Under the ZIP 317 rule with a positive marginal fee, the fee stays the same exactly when the logical actions stay the same or stay within the grace actions (`FeeRule.fee_zip317_eq_iff`). |
+| `InputSelection/FeeRule.lean` | The rates of the transparent part of a ZIP 317 rule (`TransparentRates`, with the standard rates before NU8 and from NU8, `TransparentRates.standardBeforeNU8`, `TransparentRates.standardFromNU8`) and the logical actions of the transparent part (`TransparentRates.actions`, `FeeRule.transparentActions`, `FeeRule.transparentActions_zip317`, `FeeRule.transparentActions_le_of_numbersLe`) with one more input of a transparent input class (`TransparentRates.actions_addOne_le`, `TransparentRates.actions_addOne_eq`), the floor of a transparent input class under a rule (`FeeRule.transparentInputFloor`), the fee rules (`FeeRule`: the ZIP 317 rule and the fixed rule), the standard ZIP 317 rule (`FeeRule.standard`), the fee for a number of logical actions (`FeeRule.fee`), the floor (`FeeRule.floor`), the minimum fee (`FeeRule.minimumFee`), the cap on a surplus that the wallet adds to the fee (`FeeRule.maxSurplusToFee`), and their theorems: the fee does not fall when the logical actions grow (`FeeRule.fee_le_fee`), the fee for one more logical action is at most the fee before plus the floor (`FeeRule.fee_succ_le`), it is exactly that sum for some number of logical actions (`FeeRule.exists_fee_succ_eq`), and no smaller number bounds that difference (`FeeRule.floor_le_of_fee_succ_le`). Under the ZIP 317 rule with a positive marginal fee, the fee stays the same exactly when the logical actions stay the same or stay within the grace actions (`FeeRule.fee_zip317_eq_iff`). |
 | `InputSelection/ModeFee.lean` | The mode fee under a fee rule (`LayoutContext.modeFeeUnder`) and its checked form (`LayoutContext.modeFeeUnder?`), and the laws of the mode fee: it does not depend on the input totals (`LayoutContext.modeFeeUnder_eq_of_counts_eq`), it does not fall when a spend count or the number of change outputs grows (`LayoutContext.modeFeeUnder_le_of_counts_le`, `LayoutContext.modeFeeUnder_le_of_count_le`), and one more spend in a source value pool costs at most the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). It also holds the mode fee with the first spend of an empty bundle for every padding (`LayoutContext.modeFeeUnder_addOne_le_firstSpend`), and the grace actions and the padding (`LayoutContext.modeFeeUnder_zip317_of_graceActions_le`). The mode fee of the change mode without a split is at most the mode fee of the change mode (`LayoutContext.modeFeeUnder_withoutSplit_le`). The mode fee without a change output is at most the mode fee of every change mode, in particular that of its successor (`LayoutContext.modeFeeUnder_le_of_not_hasChangeOutput`). Under the ZIP 317 rule with a positive marginal fee, the mode fee stays the same when the counts grow exactly when the total logical actions stay the same or stay within the grace actions (`LayoutContext.modeFeeUnder_zip317_eq_iff`). |
-| `InputSelection/ClassFloor.lean` | The layout with one more input of a transparent input class (`LayoutContext.layout_shielded_addOne_transparent`, `LayoutContext.layout_transparent_addOne`) and its transparent input bytes (`LayoutContext.layout_totalInputBytes_addOne`), the mode fee with it under the ZIP 317 rule (`LayoutContext.modeFeeUnder_addOne_transparent_zip317`), the floor of an input class (`LayoutContext.classFloor`, `LayoutContext.classFloor_notes`, `LayoutContext.classFloor_transparent`), one more input of a transparent input class and of any input class costs at most the floor of the class (`LayoutContext.modeFeeUnder_addOne_transparent_le`, `LayoutContext.modeFeeUnder_addOne_le_classFloor`), and the floor of a transparent input class is attained and is the least bound (`LayoutContext.exists_modeFeeUnder_addOne_eq_classFloor`, `LayoutContext.classFloor_le_of_forall`). |
-| `InputSelection/DefaultThresholds.lean` | The dust output policy with the default thresholds of the wallet (`DustOutputPolicy.withDefaults`), which are floors of input classes under a ZIP 317 rule (`DustOutputPolicy.withDefaults_dustThreshold`, `DustOutputPolicy.withDefaults_transparentDustThreshold`). |
+| `InputSelection/ClassFloor.lean` | The layout with one more input of a transparent input class (`LayoutContext.layout_shielded_addOne_transparent`, `LayoutContext.layout_transparent_addOne`) and its transparent input bytes (`LayoutContext.layout_totalInputBytes_addOne`), the mode fee with it under the ZIP 317 rule (`LayoutContext.modeFeeUnder_addOne_transparent_zip317`), the floor of an input class (`LayoutContext.classFloor`, `LayoutContext.classFloor_notes`, `LayoutContext.classFloor_transparent`), which is 0 under a fixed rule (`LayoutContext.classFloor_fixed`), one more input of a transparent input class and of any input class costs at most the floor of the class (`LayoutContext.modeFeeUnder_addOne_transparent_le`, `LayoutContext.modeFeeUnder_addOne_le_classFloor`), and the floor of a transparent input class is attained and is the least bound (`LayoutContext.exists_modeFeeUnder_addOne_eq_classFloor`, `LayoutContext.classFloor_le_of_forall`). |
+| `InputSelection/DefaultThresholds.lean` | The dust output policy with the default thresholds of the wallet (`DustOutputPolicy.withDefaults`), which are floors of input classes under every fee rule (`DustOutputPolicy.withDefaults_dustThreshold`, `DustOutputPolicy.withDefaults_transparentDustThreshold`). |
 | `InputSelection/ModeFeeContext.lean` | The condition that a context of the rules has the mode fee under a fee rule (`RuleContext.HasModeFee`) with the mode fee of one more spend (`RuleContext.HasModeFee.modeFee_le_addOne`), the context with that mode fee (`RuleContext.withModeFee`) and its lemmas, the condition that the cap of rule V1 comes from the standard rule (`RuleContext.MaxSurplusToFeeStandard`), the checked mode fee of an admissible candidate (`admissible_modeFeeUnder?_isSome`), and the surplus and the checked mode fee after one more input, a note of a source value pool or any transparent input (`sumClasses_add_modeFeeUnder_add_le_of_addInput`, `surplus_lt_of_addInput`, `modeFeeUnder?_isSome_of_addInput`), and rule V0 in the change mode without a split when rule V0 holds in the change mode (`ruleV0_withoutSplit`). The surplus in a change mode is at most the surplus in the change mode without a split (`RuleContext.surplus_le_surplus_withoutSplit`). |
 | `InputSelection/ModeFeeBalance.lean` | The agreement of the checked mode fee with a context that has the mode fee under the rule (`RuleContext.feeAgrees_of_hasModeFee`), the balance of a candidate under a fee rule (`balanceInModeUnder`: `balanceInMode` with the checked mode fee as its fee argument and the auxiliary fee under the rule), and its two equivalences (`balanceInModeUnder_isOk_iff`, `balanceInModeUnder_eq_feeUnavailable_iff`); the surplus for the mode fee under a fee rule (`RuleContext.surplusWith_modeFeeUnder`); and the evaluation of a candidate in a binary search: its inputs (`Candidate.inputs?`), its evaluation with `balanceInModeUnder` (`Candidate.evaluate`), the test of the change threshold (`Candidate.meetsThreshold`), and the probe as their composition (`Candidate.probe`), with its equivalence with "sufficient" (`Candidate.probe_eq_true_iff`); the test of rule V0 alone, for a change mode without a change output (`Candidate.covers`, `Candidate.covers_eq_true_iff`); and the values of the inputs and of the evaluation (`Candidate.inputs?_eq_none_iff`, `Candidate.evaluate_eq_none_iff`, `Candidate.evaluate_eq_some_iff`). |
 | `InputSelection/LowerBound.lean` | Lower-bound modes on a set of source value pools (`LowerBoundModeOn`), lower-bound modes for a candidate as lower-bound modes on its source value pools (`LowerBoundMode`) with their form in terms of the spend counts (`lowerBoundMode_iff`), their dependence on a candidate only through its source value pools (`lowerBoundMode_iff_of_sources_eq`, `lowerBoundMode_iff_of_counts_eq`, `lowerBoundMode_iff_of_counts_eq_addOne`), and the theorems about a candidate with more value, each with those hypotheses of the glossary entry "Candidate with more value" that it needs: rule V3 (`ruleV3_iff_of_sourceSummary_eq`, `ruleV3_iff_of_counts_eq`), rule V1 above the change threshold (`ruleV1Holds_of_totals_le`), form 1 of rule V2 (`ruleV2At_form1_of_totals_le`), the input totals 0 outside the notes of the value pool of the change, in a lower-bound mode, for change in a value pool in the first stage of closure and a candidate of notes whose spend counts and input totals agree (`LowerBoundMode.sumClassesExcept_totals_eq_zero`), rule V2 for a value pool that is not in the first stage of closure (`ruleV2At_of_ne_firstStage`), rule V2 in a lower-bound mode, when rules V0 and V2 hold for the candidate with less value (`ruleV2Holds_of_totals_le`), a sufficient candidate that stays sufficient with more value in a lower-bound mode (`sufficient_of_totals_le`), candidates with the same spend counts are within the limits together (`Limits.withinLimits_layout_iff_of_counts_eq`, `sufficient_and_withinLimits_iff_of_totals_le`), and a lower-bound mode for a candidate with spend counts that are no greater (`LowerBoundMode.of_counts_le`). The facts about notes that these theorems need for the most valuable notes are proved in the module `MostValuable`. |
@@ -798,7 +799,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/TransparentFixtures.lean` | Transparent input classes (`p2pkh`, `p2pkhCoinbase`, `otherLegacy`, `otherCoinbase`, `pqSingle`), transparent change outputs (`p2pkhChange`, `p2shChange`, `pqChange`) and a change mode with one (`p2pkhMode`), the input sizes of transaction versions 6 and 7 (`v6InputSize`, `v7InputSize`) with layout contexts (`v6Layout`, `v7Layout`), transparent parts written out (`legacyAndPq`) and the layout with no shielded bundle (`transparentOnly`), the standard rules with the marginal fee 1,000 from NU8 and before (`fromNU8Rule`, `beforeNU8Rule`), a rule with 17 output bytes for one logical action (`outputRule17`), spend counts with transparent inputs (`transparentCounts`, `countsAt`), the candidate with one transparent input (`oneInput`), a spendable transparent output (`output`), at one address for each kind and size slot unless an example gives another number, payouts with two transparent payments of 25,000 (`twoTransparentPayments`), the P2PKH classes as the classes with a known input size (`p2pkhSizeKnown`), and the transparent sources with given permitted classes and one receiver that is not ephemeral (`classSources`). |
 | `InputSelection/Examples/SpendableOutputCases.lean` | A function on the input classes from one function on the value pools and one on the transparent input classes (`twoAndThree`), with its comparison and its sum; and the numbers and the total values of the outputs of a list with two P2PKH outputs and one post-quantum output (`threeOutputs`). |
 | `InputSelection/Examples/TransparentFeeCases.lean` | The input actions of six transparent parts from NU8 and before NU8, the output actions as the greater number, one, two and three P2PKH inputs with the grace actions hiding a rise and the floor attained at a count that is not a multiple of the divisor, the projection of the layout onto the transparent input classes, the first input of a transparent input class, one more input of a class of notes and of a transparent class, the surplus after the first input of a transparent class, the floors of the classes with the floor of a legacy class for every weight (`legacy_transparentInputFloor`), a bound of the floor from a bound of the mode fee, and the attainment of the floor. |
-| `InputSelection/Examples/ThresholdCases.lean` | The relay dust thresholds of a P2PKH, a P2SH and a post-quantum change output, the input class of an input that spends a change output, one threshold of the caller for every change output, the default thresholds under the ZIP 317 rules from NU8 and before and under a fixed rule, and one default threshold for an input size and rates that no one transaction has. |
+| `InputSelection/Examples/ThresholdCases.lean` | The relay dust thresholds of a P2PKH, a P2SH and a post-quantum change output, the input class of an input that spends a change output, one threshold of the caller for every change output, the default thresholds under the ZIP 317 rules from NU8 and before and under a fixed rule, one default threshold for an input size and rates that no one transaction has, and payments with a fixed fee under each dust action (`payUnder`): a surplus of 500 with the default thresholds and with the threshold 1,000 of the caller (`defaultPolicy`, `payFromNote`), and a surplus below and at the relay dust threshold of P2PKH change with the default thresholds (`payFromOutput`). |
 | `InputSelection/Examples/TransparentChangeCases.lean` | One P2PKH change output: rule V1 for the surplus 0, below, at and above the relay dust threshold, and at the policy dust threshold, for each dust action; a surplus above the cap; a change threshold above `MAX_MONEY`; the layout and the mode fee with the change output counted (`twoPaymentsContext`); rule V3 for another change output; transparent change as a lower-bound mode; and calls of `balanceInMode`. |
 | `InputSelection/Examples/TransparentRequestCases.lean` | A fixed context with one P2PKH change output alone as its list of change modes, written by hand, with its guarantees (`transparentChangeSearch`): a result with a transparent change output, reports "change would be dust" below the relay dust threshold and between it and the policy dust threshold with the outcome under `allowDustChange`, a report without a change threshold, the theorems on reports and proposals instantiated, the same change mode alone in the list of the attempt in the value pool of the payments, when the account can receive change in no value pool; and the condition of a sweep on the transparent part, for two lists that a change strategy does not give (`twoSizeSearch`, `mixedSearch`). |
 | `InputSelection/Examples/NoChangeFixtures.lean` | Change modes without a change output (`noChangeThenP2pkh`, `noChangeThenIronwood`, `noChangeLast`); fixed contexts with two transparent payments of 25,000 (`noChangeSearchWith`, `noChangeSearch` with its guarantees); lists of two Ironwood notes (`twoIronwood`); the default limits with a limit of 1 on the Sapling bundle (`saplingLimitOne`); and whether a search has no result, with the surpluses of its two records (`recordsOf`). |
@@ -1063,8 +1064,11 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   the input class of an input that spends the output (`DustOutputPolicy.transparentDustThreshold`).
   The structure `DustOutputPolicy` holds the dust action and these thresholds. When the caller sets
   one threshold, it is the threshold of every change output. When the caller sets none, the wallet
-  uses default thresholds (`DustOutputPolicy.withDefaults`): under a ZIP 317 rule, the floor of the
-  input class of an input that spends the output; under a fixed rule, the fixed fee.
+  uses default thresholds (`DustOutputPolicy.withDefaults`): under every fee rule, the floor of the
+  input class of an input that spends the output, from the floors that the fee rule states
+  (`FeeRule.floor`, and `FeeRule.transparentInputFloor` for a transparent input). Under a fixed rule
+  every default threshold is 0, so no positive surplus is below a default threshold. The relay dust
+  threshold of a transparent change output also applies with the policy dust threshold 0.
 - **Transparent change output.** A transparent output of the wallet for the change: its serialized
   size, and the kind and the size slot of an input that spends it (`TransparentChange`). It is not a
   coinbase output, so the input class of that input has the coinbase status `false`
@@ -1696,21 +1700,24 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   fee for `n` logical actions under a fee rule, over all `n` (`FeeRule.floor`): the
   marginal fee for the ZIP 317 rule, and 0 for the fixed rule. The fees are natural
   numbers, and the difference is taken before any test of the range of `Zatoshis`. The
-  difference is at most the floor for every `n`, also below the grace actions, and equals
-  the floor for some `n`.
+  difference is at most the floor for every `n`, also below the grace actions
+  (`FeeRule.fee_succ_le`), and equals the floor for some `n` (`FeeRule.exists_fee_succ_eq`). The fee
+  rule states its floor: the floor of the parameters of a search (`SearchContext.params_floor`) and
+  the default policy dust threshold of a shielded change output
+  (`DustOutputPolicy.withDefaults_dustThreshold`) are the value `FeeRule.floor` of the rule.
 - **Floor of an input class.** The floor of the fee rule for the notes of a value pool, and for a
   transparent input class `t` the marginal fee times `ceilDiv a (w * D)`, where `a` is the weighted
   size of an input of `t`: `w` times its size for a legacy class, and its size for a post-quantum
   class (`LayoutContext.classFloor`, `FeeRule.transparentInputFloor`). Under the fixed rule the
-  floor of every class is 0. With one more input of a transparent input class, also the first input
-  of the class, the mode fee is at most the mode fee before plus the floor of the class; with one
-  more note of a value pool that is already a source, it is at most the mode fee before plus the
-  floor of the rule (`LayoutContext.modeFeeUnder_addOne_le_classFloor`). For a transparent input
-  class, for some spend counts, the mode fee with one more input of the class is the mode fee before
-  plus exactly the floor (`LayoutContext.exists_modeFeeUnder_addOne_eq_classFloor`). So no smaller
-  number is such a bound for all spend counts (`LayoutContext.classFloor_le_of_forall`). The floor
-  of the notes of a value pool is the floor of the eligible notes and of the dust notes of the
-  search.
+  floor of every class is 0 (`LayoutContext.classFloor_fixed`). With one more input of a transparent
+  input class, also the first input of the class, the mode fee is at most the mode fee before plus
+  the floor of the class; with one more note of a value pool that is already a source, it is at most
+  the mode fee before plus the floor of the rule
+  (`LayoutContext.modeFeeUnder_addOne_le_classFloor`). For a transparent input class, for some spend
+  counts, the mode fee with one more input of the class is the mode fee before plus exactly the
+  floor (`LayoutContext.exists_modeFeeUnder_addOne_eq_classFloor`). So no smaller number is such a
+  bound for all spend counts (`LayoutContext.classFloor_le_of_forall`). The floor of the notes of a
+  value pool is the floor of the eligible notes and of the dust notes of the search.
 - **Minimum fee.** The least fee under a fee rule for any number of logical actions
   (`FeeRule.minimumFee`): the marginal fee times the grace actions for the ZIP 317 rule
   (`zip317::minimum_fee` for the standard rule), and the fixed fee for the fixed rule. The

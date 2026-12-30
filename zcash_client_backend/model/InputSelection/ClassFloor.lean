@@ -7,6 +7,7 @@ This module defines the floor of an input class (`LayoutContext.classFloor`): th
 rule for the notes of a value pool, and for a transparent input class the floor of the rule for an
 input of the size of that class (`FeeRule.transparentInputFloor`). It holds these theorems:
 
+* under a fixed rule, the floor of every input class is 0 (`LayoutContext.classFloor_fixed`);
 * one more input of a transparent input class leaves every shielded bundle unchanged and adds one
   input of the class to the transparent part (`LayoutContext.layout_shielded_addOne_transparent`,
   `LayoutContext.layout_transparent_addOne`), so the transparent input bytes grow by the size of the
@@ -88,6 +89,12 @@ size `lctx.classSize t`. -/
 theorem classFloor_transparent (lctx : LayoutContext) (rule : FeeRule) (t : TransparentClass) :
     lctx.classFloor rule (.transparent t) = rule.transparentInputFloor t (lctx.classSize t) :=
   rfl
+
+/-- Under the fixed rule with the fee `fee`, the floor of every input class `k` is 0. -/
+theorem classFloor_fixed (lctx : LayoutContext) (fee : Nat) (k : InputClass) :
+    lctx.classFloor (.fixed fee) k = 0 := by
+  unfold classFloor
+  split <;> rfl
 
 /-- The mode fee with one more input of the transparent input class `t`, from the layout with
 `counts`. Under the ZIP 317 rule with the marginal fee `marginalFee`, the grace actions
