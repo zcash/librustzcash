@@ -1383,13 +1383,17 @@ mod tests {
         bundle::{
             Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, TxIn,
             TxOut,
-            pq::{self, bonsai::PublicKey},
+            pq::{
+                self,
+                bonsai::{PUBLIC_KEY_BYTES, PublicKey},
+            },
             testing::arb_outpoint,
         },
     };
     use zcash_address::unified::{
-        Address as AddressContainer, Container as _, Encoding as _, Ivk, MetadataItem, Receiver,
-        Revision, Typecode, Uitem, Uivk, Zip273Receiver, Zip273Receivers, Zip273Scheme,
+        Address as AddressContainer, Container as _, Encoding as _, Fvk, Ivk, MetadataItem,
+        Receiver, Revision, Typecode, Ufvk, Uitem, Uivk, Zip273Fvk, Zip273IndexMapping,
+        Zip273IndexRecord, Zip273Receiver, Zip273Receivers, Zip273Scheme, Zip273ScriptPattern,
         testing::{arb_zip273_receiver, arb_zip273_receivers},
     };
     use zcash_client_backend::{
@@ -1414,9 +1418,10 @@ mod tests {
         address::{Address, TransparentReceiver, UnifiedAddress},
         keys::{
             AddressGenerationError, ReceiverRequirement, ReceiverRequirements,
-            UnifiedAddressRequest, UnifiedIncomingViewingKey, UnifiedSpendingKey,
+            UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedIncomingViewingKey,
+            UnifiedSpendingKey,
             transparent::window::SETTLEMENT_DEPTH,
-            zip273::{PqKeyIndex, receiver_output},
+            zip273::{self, PqKeyIndex, receiver_output},
         },
     };
     use zcash_primitives::{
@@ -1450,7 +1455,7 @@ mod tests {
     use {
         secrecy::{ExposeSecret, SecretVec},
         transparent::bundle::pq::{Scheme, bonsai::KeyMode},
-        zcash_keys::keys::zip273::{self, public_key_receiver},
+        zcash_keys::keys::zip273::public_key_receiver,
         zip32::Scope,
     };
 
@@ -1634,7 +1639,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    ViewingKey::Incoming(Box::new(uivk)),
+                    ViewingKey::incoming(uivk)?,
                     &birthday,
                     &GapLimits::default(),
                 )
@@ -1668,6 +1673,52 @@ mod tests {
             &container.encode(&st.network().network_type()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_ufvk_identifies_the_account_that_stores_the_receiver_authorized_at_index_0() {
+        const KEY_A: [u8; PUBLIC_KEY_BYTES] = [1; PUBLIC_KEY_BYTES];
+        const KEY_B: [u8; PUBLIC_KEY_BYTES] = [2; PUBLIC_KEY_BYTES];
+
+        let mut st = setup();
+        let receiver_a = zip273::public_key_receiver(&PublicKey::from_array(KEY_A));
+        let uivk = pq_only_uivk(&st, &[receiver_a]);
+        let account = import_uivk_account(&mut st, uivk);
+        let find = |keys: [[u8; PUBLIC_KEY_BYTES]; 2], position_at_0: Option<u32>| {
+            let item = Zip273Fvk::from_parts(
+                Zip273Scheme::BONSAI,
+                Zip273ScriptPattern::SINGLE_KEY,
+                2,
+                &keys.concat(),
+            )
+            .unwrap();
+            let records = position_at_0
+                .map(|position| Zip273IndexRecord::from_parts(0, position).unwrap())
+                .into_iter()
+                .collect::<Vec<_>>();
+            let container = Ufvk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Fvk::Zip273(item)),
+                    Uitem::Metadata(MetadataItem::Zip273IndexMapping(
+                        Zip273IndexMapping::from_records(&records).unwrap(),
+                    )),
+                ],
+            )
+            .unwrap();
+            let ufvk = UnifiedFullViewingKey::parse(&container).unwrap();
+            st.wallet()
+                .get_account_for_ufvk(&ufvk)
+                .unwrap()
+                .map(|found| found.id())
+        };
+
+        assert_eq!(find([KEY_A, KEY_B], Some(0)), Some(account));
+        assert_eq!(find([KEY_B, KEY_A], Some(1)), Some(account));
+        // The key authorizes the other receiver at index 0.
+        assert_eq!(find([KEY_A, KEY_B], Some(1)), None);
+        // The key authorizes no address.
+        assert_eq!(find([KEY_A, KEY_B], None), None);
     }
 
     /// Imports a view-only account that stores no post-quantum receiver.
@@ -2235,7 +2286,7 @@ mod tests {
         );
         match receivers {
             Some(receivers) => uivk
-                .with_zip273_receivers(Zip273Receivers::from_receivers(receivers).unwrap())
+                .with_zip273_receivers(Zip273Receivers::from_receivers(receivers).unwrap(), None)
                 .unwrap(),
             None => uivk,
         }
@@ -4071,7 +4122,7 @@ mod tests {
                     &wdb.params,
                     "view-only",
                     &AccountSource::Imported { purpose: AccountPurpose::ViewOnly, key_source: None },
-                    ViewingKey::Incoming(Box::new(uivk)),
+                    ViewingKey::incoming(uivk)?,
                     &birthday,
                     &GapLimits::default(),
                 )
@@ -4285,7 +4336,7 @@ mod tests {
                     &wdb.params,
                     "view-only",
                     &AccountSource::Imported { purpose: AccountPurpose::ViewOnly, key_source: None },
-                    ViewingKey::Incoming(Box::new(uivk)),
+                    ViewingKey::incoming(uivk)?,
                     &birthday,
                     &GapLimits::default(),
                 )

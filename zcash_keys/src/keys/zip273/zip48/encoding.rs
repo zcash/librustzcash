@@ -177,17 +177,35 @@ impl Reader<'_> {
         })
     }
 
-    fn header(&mut self, magic: &[u8; 8], network: NetworkType) -> Result<(), ExportError> {
+    /// Reads the header of an export, and returns the network that the header names, with
+    /// Regtest represented by Testnet.
+    fn header(&mut self, magic: &[u8; 8]) -> Result<NetworkType, ExportError> {
         if &self.take()? != magic {
             return Err(ExportError::Header);
         }
-        if self.byte()? != network_id(network) {
-            return Err(ExportError::Network);
-        }
+        let id = self.byte()?;
+        let network = [NetworkType::Main, NetworkType::Test]
+            .into_iter()
+            .find(|network| network_id(*network) == id)
+            .ok_or(ExportError::Network)?;
         if self.take()? != [Format::V0.to_byte(), Scheme::BONSAI.to_byte()] {
             return Err(ExportError::Unsupported);
         }
-        Ok(())
+        Ok(network)
+    }
+
+    /// Reads the header of an export for `network`.
+    fn header_for(
+        &mut self,
+        magic: &[u8; 8],
+        network: NetworkType,
+    ) -> Result<NetworkType, ExportError> {
+        let actual = self.header(magic)?;
+        if actual == canonical_network(network) {
+            Ok(actual)
+        } else {
+            Err(ExportError::Network)
+        }
     }
 
     fn start(&mut self) -> Result<PqKeyIndex, ExportError> {
@@ -306,9 +324,9 @@ impl BatchExport {
     /// Decodes one canonical Z48B batch, rejecting malformed data or a network mismatch.
     pub fn decode(network: NetworkType, bytes: &[u8]) -> Result<Self, ExportError> {
         let mut reader = Reader(bytes);
-        reader.header(BATCH_HEADER, network)?;
+        let network = reader.header_for(BATCH_HEADER, network)?;
         let start = reader.start()?;
-        let batch = reader.list(canonical_network(network), start)?;
+        let batch = reader.list(network, start)?;
         reader.finish()?;
         unique_keys(batch.keys.iter())?;
         Ok(batch)
@@ -436,14 +454,36 @@ impl PolicyExport {
     /// or any violation of the invariants of [`Self::new`].
     pub fn decode(network: NetworkType, bytes: &[u8]) -> Result<Self, ExportError> {
         let mut reader = Reader(bytes);
-        reader.header(POLICY_HEADER, network)?;
+        let network = reader.header_for(POLICY_HEADER, network)?;
+        Self::read_body(reader, network)
+    }
+
+    /// Decodes one canonical Z48P export for the network that its header names.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: `bytes`: the encoded export.
+    ///
+    /// Outputs: the export. The caller compares its [`Self::network`] with the network that the
+    /// caller expects. Returns an error if the data is malformed or violates an invariant of
+    /// [`Self::new`].
+    ///
+    /// Side effects: None.
+    pub(in crate::keys::zip273) fn decode_any_network(bytes: &[u8]) -> Result<Self, ExportError> {
+        let mut reader = Reader(bytes);
+        let network = reader.header(POLICY_HEADER)?;
+        Self::read_body(reader, network)
+    }
+
+    /// Reads the part of a Z48P export that follows the header.
+    fn read_body(mut reader: Reader<'_>, network: NetworkType) -> Result<Self, ExportError> {
         let required = reader.byte()?;
         let start = reader.start()?;
         let n = usize::try_from(reader.varint()?).map_err(|_| ExportError::Threshold)?;
         check_threshold(required, n)?;
         let mut batches = Vec::with_capacity(n);
         for _ in 0..n {
-            batches.push(reader.list(canonical_network(network), start)?);
+            batches.push(reader.list(network, start)?);
         }
         reader.finish()?;
         Self::new(required, batches)
@@ -592,7 +632,7 @@ impl WalletPolicy {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::testing::arb_wallet_policy;
     use super::{
         BatchExport, CosignerId, ExportError, PolicyExport, PolicyMismatch, PqKeyIndex,
@@ -621,7 +661,7 @@ mod tests {
         "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
         "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
     );
-    const POLICY: &str = concat!(
+    pub(crate) const POLICY: &str = concat!(
         "5a34385001000000",
         "010001010002",
         "01",
@@ -636,7 +676,7 @@ mod tests {
         "01",
         "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
     );
-    const REDACTED: &str = concat!(
+    pub(crate) const REDACTED: &str = concat!(
         "5a34385001000000",
         "010001010002",
         "01",
@@ -649,7 +689,7 @@ mod tests {
         "01",
         "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
     );
-    const PARTIAL: &str = concat!(
+    pub(crate) const PARTIAL: &str = concat!(
         "5a34385001000000",
         "010001010902",
         "01",

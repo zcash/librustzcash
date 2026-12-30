@@ -6165,7 +6165,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    crate::wallet::ViewingKey::Incoming(Box::new(sapling_only_uivk.clone())),
+                    crate::wallet::ViewingKey::incoming(sapling_only_uivk.clone())?,
                     &birthday,
                     #[cfg(feature = "transparent-inputs")]
                     &crate::GapLimits::default(),
@@ -6184,7 +6184,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    crate::wallet::ViewingKey::Incoming(Box::new(sapling_only_uivk.clone())),
+                    crate::wallet::ViewingKey::incoming(sapling_only_uivk.clone())?,
                     &birthday,
                     #[cfg(feature = "transparent-inputs")]
                     &crate::GapLimits::default(),
@@ -6246,7 +6246,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    crate::wallet::ViewingKey::Incoming(Box::new(full_uivk)),
+                    crate::wallet::ViewingKey::incoming(full_uivk)?,
                     &birthday,
                     #[cfg(feature = "transparent-inputs")]
                     &crate::GapLimits::default(),
@@ -6254,6 +6254,73 @@ mod tests {
             }),
             Err(SqliteClientError::AccountCollision(id)) if id == ivk_account.id()
         );
+    }
+
+    #[test]
+    fn a_wallet_refuses_to_import_a_viewing_key_with_pq_keys_or_an_index_mapping() {
+        use ::transparent::bundle::pq::bonsai::PUBLIC_KEY_BYTES;
+        use zcash_address::unified::{
+            Encoding as _, Fvk, Ivk, MetadataItem, MetadataTypecode, Revision, Typecode, Ufvk,
+            Uitem, Uivk, Zip273Fvk, Zip273IndexMapping, Zip273Receiver, Zip273Receivers,
+            Zip273Scheme, Zip273ScriptPattern,
+        };
+        use zcash_keys::keys::UnifiedIncomingViewingKey;
+        use zcash_protocol::consensus::Parameters as _;
+
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .build();
+        let network_type = st.network().network_type();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
+            None,
+        );
+
+        let pq_item = Zip273Fvk::from_parts(
+            Zip273Scheme::BONSAI,
+            Zip273ScriptPattern::SINGLE_KEY,
+            1,
+            &[7; PUBLIC_KEY_BYTES],
+        )
+        .unwrap();
+        let container =
+            Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(Fvk::Zip273(pq_item))]).unwrap();
+        let ufvk = UnifiedFullViewingKey::parse(&container).unwrap();
+        assert!(ufvk.to_unified_incoming_viewing_key().is_ok());
+        assert_matches!(
+            st.wallet_mut().import_account_ufvk(
+                "",
+                &ufvk,
+                &birthday,
+                AccountPurpose::ViewOnly,
+                None,
+            ),
+            Err(SqliteClientError::UnsupportedViewingKeyItem(
+                Typecode::ZIP273
+            ))
+        );
+
+        let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [7; 32]);
+        let container = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::Zip273(
+                    Zip273Receivers::from_receivers(&[receiver]).unwrap(),
+                )),
+                Uitem::Metadata(MetadataItem::Zip273IndexMapping(Zip273IndexMapping::empty())),
+            ],
+        )
+        .unwrap();
+        let uivk =
+            UnifiedIncomingViewingKey::decode(st.network(), &container.encode(&network_type))
+                .unwrap();
+        assert_matches!(
+            crate::wallet::ViewingKey::incoming(uivk),
+            Err(SqliteClientError::UnsupportedViewingKeyItem(
+                Typecode::Metadata(MetadataTypecode::Zip273IndexMapping)
+            ))
+        );
+        assert!(st.wallet().get_account_ids().unwrap().is_empty());
     }
 
     #[cfg(feature = "orchard")]
@@ -6350,7 +6417,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    crate::wallet::ViewingKey::Incoming(Box::new(full_uivk)),
+                    crate::wallet::ViewingKey::incoming(full_uivk)?,
                     &birthday,
                     #[cfg(feature = "transparent-inputs")]
                     &crate::GapLimits::default(),
@@ -6494,7 +6561,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    crate::wallet::ViewingKey::Incoming(Box::new(sapling_only_uivk)),
+                    crate::wallet::ViewingKey::incoming(sapling_only_uivk)?,
                     &birthday,
                     #[cfg(feature = "transparent-inputs")]
                     &crate::GapLimits::default(),
@@ -6515,7 +6582,7 @@ mod tests {
                         purpose: AccountPurpose::ViewOnly,
                         key_source: None,
                     },
-                    crate::wallet::ViewingKey::Incoming(Box::new(full_uivk)),
+                    crate::wallet::ViewingKey::incoming(full_uivk)?,
                     &birthday,
                     #[cfg(feature = "transparent-inputs")]
                     &crate::GapLimits::default(),

@@ -11,13 +11,16 @@ use {
     core::convert::TryInto,
 };
 
-use zcash_address::unified::{self, Container, Encoding, MetadataItem, Revision, Typecode, Uitem};
+use zcash_address::unified::{
+    self, Container, Encoding, MetadataItem, MetadataTypecode, Revision, Typecode, Uitem,
+};
 use zcash_protocol::{PoolType, consensus, zip315::Epoch};
 use zip32::{AccountId, DiversifierIndex};
 
 use crate::{
     address::UnifiedAddress,
     encoding::{UnifiedDecodingError, UnifiedEncodingError},
+    keys::zip273::{Mapped, PqKeyIndex},
 };
 
 // The requirement combinators and the `ReceiverRequirements` constants below name these
@@ -252,8 +255,8 @@ pub enum DecodingError {
     /// The key data could not be decoded from its string representation to a valid key.
     ///
     /// This error also reports an index mapping of a post-quantum P2SH item, with
-    /// [`unified::MetadataTypecode::Zip273IndexMapping`], because this crate cannot apply the
-    /// mapping.
+    /// [`unified::MetadataTypecode::Zip273IndexMapping`], if the mapping contradicts the item or
+    /// authorizes an address at an index where no address is permitted.
     KeyDataInvalid(Typecode),
 }
 
@@ -462,6 +465,7 @@ impl UnifiedSpendingKey {
                 .map(|s| s.to_diversifiable_full_viewing_key()),
             #[cfg(feature = "orchard")]
             orchard: self.orchard.as_ref().map(|o| o.into()),
+            zip273: None,
             unknown: vec![],
             birthday_height: None,
             expiry_height: None,
@@ -730,11 +734,11 @@ pub enum AddressGenerationError {
     /// Omitting both shielded receiver types is permitted only for a key that has no shielded
     /// item; see [`ReceiverRequirements::TRANSPARENT_ONLY`].
     NoSatisfiableReceiver,
-    /// The address request requires a post-quantum P2SH receiver, and the requested
-    /// diversifier index is at or beyond the end of the key's list of post-quantum P2SH
-    /// receivers. A watch-only wallet can obtain receivers at further indices only from an
-    /// updated export of the key.
-    Zip273IndexOutOfRange(DiversifierIndex),
+    /// The address request requires a post-quantum P2SH receiver, and the key does not authorize
+    /// its holder to issue an address with such a receiver at the requested diversifier index.
+    /// A watch-only wallet can obtain authority for further indices only from an updated export
+    /// of the key.
+    Zip273IndexNotAuthorized(DiversifierIndex),
 }
 
 impl fmt::Display for AddressGenerationError {
@@ -786,10 +790,10 @@ impl fmt::Display for AddressGenerationError {
                     "The address request permits no receiver that this Unified Viewing Key can provide."
                 )
             }
-            AddressGenerationError::Zip273IndexOutOfRange(i) => {
+            AddressGenerationError::Zip273IndexNotAuthorized(i) => {
                 write!(
                     f,
-                    "Index {i:?} is beyond the end of the list of post-quantum P2SH receivers"
+                    "The Unified Viewing Key authorizes no post-quantum P2SH receiver at index {i:?}"
                 )
             }
         }
@@ -1216,6 +1220,7 @@ pub struct UnifiedFullViewingKey {
     sapling: Option<sapling::DiversifiableFullViewingKey>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::keys::FullViewingKey>,
+    zip273: Option<Mapped<zip273::FullViewingKey>>,
     unknown: Vec<(u32, Vec<u8>)>,
     birthday_height: Option<consensus::BlockHeight>,
     expiry_height: Option<consensus::BlockHeight>,
@@ -1256,6 +1261,8 @@ impl core::fmt::Debug for UnifiedFullViewingKey {
         d.field("sapling", &self.sapling.as_ref().map(|_| "..."));
         #[cfg(feature = "orchard")]
         d.field("orchard", &self.orchard.as_ref().map(|_| "..."));
+        d.field("zip273", &self.zip273());
+        d.field("zip273_index_mapping", &self.zip273_index_mapping());
         d.field(
             "unknown_typecodes",
             &self
@@ -1404,12 +1411,129 @@ impl UnifiedFullViewingKey {
             sapling,
             #[cfg(feature = "orchard")]
             orchard,
+            zip273: None,
             unknown,
             birthday_height: None,
             expiry_height,
             expiry_time,
             unknown_metadata,
         })
+    }
+
+    /// Constructs a unified full viewing key whose only item is a post-quantum P2SH item.
+    ///
+    /// Preconditions: those of [`Self::with_zip273`].
+    ///
+    /// Inputs: `item` and `index_mapping`, as [`Self::with_zip273`] defines them.
+    ///
+    /// Outputs: the key, or an error of [`Self::with_zip273`].
+    ///
+    /// Side effects: None.
+    pub fn from_zip273(
+        item: zip273::FullViewingKey,
+        index_mapping: Option<unified::Zip273IndexMapping>,
+    ) -> Result<Self, UnifiedEncodingError> {
+        UnifiedFullViewingKey {
+            #[cfg(feature = "transparent-inputs")]
+            transparent: None,
+            #[cfg(feature = "sapling")]
+            sapling: None,
+            #[cfg(feature = "orchard")]
+            orchard: None,
+            zip273: None,
+            unknown: vec![],
+            birthday_height: None,
+            expiry_height: None,
+            expiry_time: None,
+            unknown_metadata: vec![],
+        }
+        .with_zip273(item, index_mapping)
+    }
+
+    /// Returns this key with the given post-quantum P2SH item, as specified in [ZIP 316].
+    ///
+    /// Preconditions: if the index mapping, or its absence, authorizes an address, the caller has
+    /// met the requirements of ZIP 316 for delegating the authority to issue that address. For a
+    /// threshold policy, these include the authentication of every key and the coverage of the
+    /// address by a backup.
+    ///
+    /// Inputs:
+    /// - `item`: the item. It replaces any post-quantum P2SH item that this key holds.
+    /// - `index_mapping`: the array index of the receiver for each diversifier index at which the
+    ///   holder of the key may issue an address. An empty mapping authorizes no address. `None`
+    ///   authorizes an address for every entry of the item, at the index equal to its position.
+    ///
+    /// Outputs: the key, or one of these errors:
+    /// - [`UnifiedEncodingError::InvalidZip273Item`], if the mapping, or its absence, is not
+    ///   valid for the item. ZIP 333 and ZIP 48 permit an address only at diversifier index 0.
+    /// - [`UnifiedEncodingError::NotRepresentable`], if the result has no [ZIP 316] Revision 2
+    ///   encoding. For example, a threshold policy cannot accompany an Orchard item, and a
+    ///   legacy transparent item requires an index mapping.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn with_zip273(
+        self,
+        item: zip273::FullViewingKey,
+        index_mapping: Option<unified::Zip273IndexMapping>,
+    ) -> Result<Self, UnifiedEncodingError> {
+        let zip273 = Mapped {
+            item,
+            index_mapping,
+        };
+        zip273
+            .check()
+            .map_err(UnifiedEncodingError::InvalidZip273Item)?;
+
+        let key = Self {
+            zip273: Some(zip273),
+            ..self
+        };
+        key.to_ufvk(Revision::R2)?;
+        Ok(key)
+    }
+
+    /// Returns whether this key has a post-quantum P2SH item.
+    pub fn has_zip273(&self) -> bool {
+        self.zip273.is_some()
+    }
+
+    /// Returns the post-quantum P2SH item of this key, if present.
+    pub fn zip273(&self) -> Option<&zip273::FullViewingKey> {
+        self.zip273.as_ref().map(|mapped| &mapped.item)
+    }
+
+    /// Returns the index mapping of the post-quantum P2SH item of this key, if present.
+    ///
+    /// If [`Self::has_zip273`] returns `true` and this method returns `None`, the holder of the
+    /// key may issue an address for every entry of the item.
+    pub fn zip273_index_mapping(&self) -> Option<&unified::Zip273IndexMapping> {
+        self.zip273.as_ref()?.index_mapping.as_ref()
+    }
+
+    /// Returns the post-quantum P2SH receivers that this key describes, with the authorized
+    /// addresses and the known child numbers.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the set, or `None` if this key has no post-quantum P2SH item. Returns
+    /// [`IncomingViewingKeyError::UnsupportedItem`] if this crate cannot derive the receivers.
+    ///
+    /// Side effects: None.
+    pub fn zip273_receiver_set(
+        &self,
+    ) -> Result<Option<zip273::ReceiverSet>, IncomingViewingKeyError> {
+        self.zip273
+            .as_ref()
+            .map(|mapped| {
+                mapped
+                    .receiver_set()
+                    .ok_or(IncomingViewingKeyError::UnsupportedItem(Typecode::ZIP273))
+            })
+            .transpose()
     }
 
     /// Parses a `UnifiedFullViewingKey` from its [ZIP 316] string encoding at any
@@ -1421,8 +1545,8 @@ impl UnifiedFullViewingKey {
     /// - [`UnifiedDecodingError::NetworkMismatch`] if the key is for a network other than
     ///   that of `params`.
     /// - [`UnifiedDecodingError::InvalidItem`] if an item's data is not a valid key of its
-    ///   type, or if the key holds an index mapping for post-quantum P2SH receivers, which
-    ///   this crate cannot apply.
+    ///   type, or if the index mapping for post-quantum P2SH receivers is not valid for
+    ///   the key.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn decode<P: consensus::Parameters>(
@@ -1436,14 +1560,23 @@ impl UnifiedFullViewingKey {
             return Err(UnifiedDecodingError::NetworkMismatch { expected, actual });
         }
 
-        Self::from_container(&ufvk).map_err(UnifiedDecodingError::InvalidItem)
+        let ufvk = Self::from_container(&ufvk).map_err(UnifiedDecodingError::InvalidItem)?;
+        if let Some(item) = ufvk.zip273() {
+            item.check_network(actual)
+                .map_err(|_| UnifiedDecodingError::InvalidItem(Typecode::ZIP273))?;
+        }
+        Ok(ufvk)
     }
 
     /// Constructs a `UnifiedFullViewingKey` from a parsed [ZIP 316] unified container.
     ///
+    /// The container does not name its network, but a ZIP 48 threshold policy in it does. This
+    /// function does not check that the policy is for the network of the container. A caller that
+    /// has the string encoding of the key can use [`Self::decode`], which makes this check.
+    ///
     /// Returns [`DecodingError::KeyDataInvalid`] if an item's data is not a valid key of
-    /// its type, or if `ufvk` holds an index mapping for post-quantum P2SH receivers, which this
-    /// crate cannot apply.
+    /// its type, or if the index mapping for post-quantum P2SH receivers is not
+    /// valid for the key.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn parse(ufvk: &unified::Ufvk) -> Result<Self, DecodingError> {
@@ -1461,6 +1594,8 @@ impl UnifiedFullViewingKey {
         let mut sapling = None;
         #[cfg(feature = "transparent-inputs")]
         let mut transparent = None;
+        let mut zip273 = None;
+        let mut index_mapping = None;
         let mut unknown = vec![];
         let mut birthday_height = None;
         let mut expiry_height = None;
@@ -1512,10 +1647,10 @@ impl UnifiedFullViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
-                // This crate cannot derive the receivers of this item, so it keeps the item as
-                // opaque data, and refuses to derive an incoming viewing key.
                 Uitem::Data(unified::Fvk::Zip273(item)) => {
-                    unknown.push((u32::from(Typecode::ZIP273), item.as_bytes().to_vec()));
+                    zip273 = Some(
+                        zip273::FullViewingKey::from_item(item).map_err(|_| Typecode::ZIP273)?,
+                    );
                 }
                 Uitem::Data(unified::Fvk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
@@ -1529,16 +1664,25 @@ impl UnifiedFullViewingKey {
                 Uitem::Metadata(MetadataItem::BirthdayHeight(h)) => {
                     birthday_height = Some(consensus::BlockHeight::from_u32(*h));
                 }
-                // This crate cannot apply the mapping. Without the mapping, the key would
-                // authorize addresses that its exporter did not authorize.
-                Uitem::Metadata(item @ MetadataItem::Zip273IndexMapping(_)) => {
-                    return Err(item.combined_typecode());
+                Uitem::Metadata(MetadataItem::Zip273IndexMapping(mapping)) => {
+                    index_mapping = Some(mapping.clone());
                 }
                 Uitem::Metadata(MetadataItem::Unknown { typecode, data }) => {
                     unknown_metadata.push((*typecode, data.clone()));
                 }
             }
         }
+
+        let zip273 = zip273
+            .map(|item| {
+                let mapped = Mapped {
+                    item,
+                    index_mapping,
+                };
+                mapped.check().map(|()| mapped)
+            })
+            .transpose()
+            .map_err(|_| Typecode::Metadata(MetadataTypecode::Zip273IndexMapping))?;
 
         // Only the derivation of the transparent item's incoming viewing key can fail.
         #[cfg(feature = "transparent-inputs")]
@@ -1562,6 +1706,7 @@ impl UnifiedFullViewingKey {
             unknown_metadata,
         )
         .map(|ufvk| UnifiedFullViewingKey {
+            zip273,
             birthday_height,
             ..ufvk
         })
@@ -1581,6 +1726,10 @@ impl UnifiedFullViewingKey {
         params: &P,
         revision: Revision,
     ) -> Result<String, UnifiedEncodingError> {
+        if let Some(item) = self.zip273() {
+            item.check_network(params.network_type())
+                .map_err(UnifiedEncodingError::InvalidZip273Item)?;
+        }
         self.to_ufvk(revision)
             .map(|ufvk| ufvk.encode(&params.network_type()))
     }
@@ -1631,6 +1780,12 @@ impl UnifiedFullViewingKey {
             }
             TransparentFvk::P2sh(p) => unified::Fvk::P2sh(p.to_bytes()),
         }));
+        let zip273_item = self
+            .zip273()
+            .map(zip273::FullViewingKey::to_item)
+            .transpose()
+            .map_err(UnifiedEncodingError::InvalidZip273Item)?;
+        let data_items = data_items.chain(zip273_item.map(unified::Fvk::Zip273));
 
         let meta_items = core::iter::empty()
             .chain(self.unknown_metadata.iter().map(|(typecode, data)| {
@@ -1647,6 +1802,11 @@ impl UnifiedFullViewingKey {
             .chain(
                 self.birthday_height
                     .map(|h| unified::MetadataItem::BirthdayHeight(u32::from(h))),
+            )
+            .chain(
+                self.zip273_index_mapping()
+                    .cloned()
+                    .map(unified::MetadataItem::Zip273IndexMapping),
             );
 
         unified::Ufvk::try_from_items(
@@ -1665,10 +1825,18 @@ impl UnifiedFullViewingKey {
     ///
     /// Inputs: None.
     ///
-    /// Outputs: the incoming viewing key, without the items that this crate cannot interpret.
-    /// Returns [`IncomingViewingKeyError::UnsupportedItem`] if this key holds a post-quantum
-    /// P2SH item. This crate cannot compute the receivers of that item, and [ZIP 316] requires
-    /// the derivation to fail in that case.
+    /// Outputs: the incoming viewing key, without the items that this crate cannot interpret. For
+    /// a post-quantum P2SH item, the result holds the receivers of the item and an unchanged copy
+    /// of the index mapping. Returns [`IncomingViewingKeyError::UnsupportedItem`] if this key
+    /// holds a post-quantum P2SH item with a scheme or a script pattern that this crate does not
+    /// support. [ZIP 316] requires the derivation to fail in that case.
+    ///
+    /// The result records which items it lacks, but its encoding does not, so a copy that the same
+    /// build decodes does not record them. For example, consider a build without the `orchard`
+    /// feature, and a key that holds an Orchard item and authorizes a post-quantum P2SH receiver at
+    /// diversifier index 0. The result has no default address, but a decoded copy of the result has
+    /// a default address with only the post-quantum P2SH receiver. To export a complete incoming
+    /// viewing key, use a build that has the feature of each item enabled.
     ///
     /// Side effects: None.
     ///
@@ -1676,8 +1844,7 @@ impl UnifiedFullViewingKey {
     pub fn to_unified_incoming_viewing_key(
         &self,
     ) -> Result<UnifiedIncomingViewingKey, IncomingViewingKeyError> {
-        let zip273_typecode = u32::from(Typecode::ZIP273);
-        if self.unknown.iter().any(|(t, _)| *t == zip273_typecode) {
+        if self.zip273().is_some_and(|item| !item.is_supported()) {
             Err(IncomingViewingKeyError::UnsupportedItem(Typecode::ZIP273))
         } else {
             Ok(self.derive_supported_ivk_items())
@@ -1686,8 +1853,9 @@ impl UnifiedFullViewingKey {
 
     /// Derives the incoming viewing key of each item that this crate can interpret.
     ///
-    /// Preconditions: the caller does not expose the result outside this crate, because the
-    /// result has no receivers for a post-quantum P2SH item of this key.
+    /// Preconditions: this crate supports the post-quantum P2SH item of this key, or the caller
+    /// does not expose the result outside this crate. The result has no receivers for an
+    /// unsupported item.
     ///
     /// Inputs: None.
     ///
@@ -1711,8 +1879,7 @@ impl UnifiedFullViewingKey {
             sapling: self.sapling.as_ref().map(|s| s.to_external_ivk()),
             #[cfg(feature = "orchard")]
             orchard: self.orchard.as_ref().map(|o| o.to_ivk(Scope::External)),
-            // This crate cannot derive the post-quantum P2SH receivers of a full viewing key.
-            zip273: None,
+            zip273: self.zip273.as_ref().and_then(Mapped::to_incoming),
             birthday_height: self.birthday_height,
             expiry_height: self.expiry_height,
             expiry_time: self.expiry_time,
@@ -1845,7 +2012,9 @@ impl UnifiedFullViewingKey {
     /// Returns `true` if this UFVK subsumes `other`: every FVK item in `other` has a
     /// matching item in `self`, including both incoming and outgoing viewing capability.
     ///
-    /// For unknown items, exact equality of (typecode, data) is required.
+    /// For unknown items, exact equality of (typecode, data) is required. For a post-quantum
+    /// P2SH item, `self` must hold every public key, every disclosed key origin, and every
+    /// authorized address of the item in `other`. The order of single keys does not matter.
     pub fn subsumes_ufvk(&self, other: &UnifiedFullViewingKey) -> bool {
         #[cfg(feature = "orchard")]
         match (&other.orchard, &self.orchard) {
@@ -1874,6 +2043,14 @@ impl UnifiedFullViewingKey {
             _ => {}
         }
 
+        match (&other.zip273, &self.zip273) {
+            (Some(e), Some(n)) if !n.subsumes(e) => {
+                return false;
+            }
+            (Some(_), None) => return false,
+            _ => {}
+        }
+
         // Every unknown item in `other` must have an identical entry in `self`.
         for item in &other.unknown {
             if !self.unknown.contains(item) {
@@ -1885,7 +2062,9 @@ impl UnifiedFullViewingKey {
     }
 
     /// Returns `true` if this UFVK and `other` carry the same viewing capability: each
-    /// [subsumes](Self::subsumes_ufvk) the other. Metadata items are not compared.
+    /// [subsumes](Self::subsumes_ufvk) the other. The comparison includes the index mapping of
+    /// the post-quantum P2SH item, because the mapping determines the addresses that the holder of
+    /// the key may issue. It ignores every other metadata item.
     pub fn is_equivalent_to(&self, other: &UnifiedFullViewingKey) -> bool {
         self.subsumes_ufvk(other) && other.subsumes_ufvk(self)
     }
@@ -1923,6 +2102,10 @@ impl UnifiedFullViewingKey {
     ///
     /// Returns an `Err(AddressGenerationError)` if no valid diversifier exists or if the features
     /// required to satisfy the unified address request are not properly enabled.
+    ///
+    /// The search starts at index 0. If the request requires a post-quantum P2SH receiver, and this
+    /// key has a list of such receivers but authorizes none at index 0, this method returns
+    /// [`AddressGenerationError::Zip273IndexNotAuthorized`].
     pub fn default_address(
         &self,
         request: UnifiedAddressRequest,
@@ -2017,7 +2200,7 @@ pub struct UnifiedIncomingViewingKey {
     sapling: Option<::sapling::zip32::IncomingViewingKey>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::keys::IncomingViewingKey>,
-    zip273: Option<unified::Zip273Receivers>,
+    zip273: Option<Mapped<unified::Zip273Receivers>>,
     unknown: Vec<(u32, Vec<u8>)>,
     /// The typecodes of the data items of the full viewing key that this key was derived from
     /// that could not be carried over, because this build cannot interpret them.
@@ -2043,7 +2226,8 @@ impl core::fmt::Debug for UnifiedIncomingViewingKey {
         d.field("sapling", &self.sapling.as_ref().map(|_| "..."));
         #[cfg(feature = "orchard")]
         d.field("orchard", &self.orchard.as_ref().map(|_| "..."));
-        d.field("zip273", &self.zip273);
+        d.field("zip273", &self.zip273());
+        d.field("zip273_index_mapping", &self.zip273_index_mapping());
         d.field(
             "unknown_typecodes",
             &self
@@ -2112,66 +2296,54 @@ impl UnifiedIncomingViewingKey {
     }
 
     /// Returns this key with the given list of post-quantum P2SH receivers, as specified in
-    /// [ZIP 273].
+    /// [ZIP 316].
     ///
-    /// A watch-only wallet cannot derive a post-quantum P2SH receiver from a key, so the
-    /// holder of the spending keys adds the receivers themselves. Under ZIP 273, a
-    /// Unified Address derived from the result at diversifier index `j` holds entry `j` of
-    /// `receivers`.
+    /// A watch-only wallet cannot derive a post-quantum P2SH receiver from an incoming viewing
+    /// key, so the holder of the public keys adds the receivers themselves.
     ///
-    /// Preconditions: None.
+    /// Preconditions: the caller has checked the rules that apply to the script pattern of the
+    /// receivers, because a receiver does not show its script pattern:
+    /// - ZIP 333 and ZIP 48 permit an address only at diversifier index 0.
+    /// - A key with an Orchard item holds no receiver of a threshold policy.
+    ///
+    /// If the receivers come from a viewing key that another party exported, `index_mapping`
+    /// authorizes only addresses that the exported key authorizes. This method cannot check that
+    /// condition. The caller keeps the index mapping of the exported key: `None` in place of an
+    /// empty mapping would authorize an address for every receiver.
     ///
     /// Inputs:
-    /// - `receivers`: the receivers, in the order of the diversifier indices that they
-    ///   serve. They replace any list that this key holds.
+    /// - `receivers`: the receivers. They replace any list that this key holds.
+    /// - `index_mapping`: the position in `receivers` for each diversifier index at which the
+    ///   holder of the key may issue an address. An empty mapping authorizes no address. `None`
+    ///   authorizes an address for every receiver, at the index equal to its position.
     ///
-    /// Outputs: the key. Returns [`UnifiedEncodingError::NotRepresentable`] if the result
-    /// has no [ZIP 316] Revision 2 encoding, or if this key holds a data item with a
-    /// typecode that this crate does not recognize:
-    /// - A key with a Sapling item, an Orchard item or both can gain the list. This is
-    ///   also true in a build without the `sapling` or `orchard` feature.
-    /// - A key with a P2PKH or P2SH item cannot gain the list. ZIP 316 requires an index
-    ///   mapping in such a key, and this type cannot hold an index mapping.
-    /// - A key with an item of an unrecognized typecode cannot gain the list. A decoded key
-    ///   can hold such an item beside the list, because a consumer must ignore the item.
+    /// Outputs: the key, or one of these errors:
+    /// - [`UnifiedEncodingError::InvalidZip273Item`], if the result would authorize one receiver at
+    ///   two diversifier indices.
+    /// - [`UnifiedEncodingError::NotRepresentable`], if the result has no [ZIP 316] Revision 2
+    ///   encoding. For example, a P2PKH or P2SH item requires an index mapping.
     ///
     /// An address with a post-quantum P2SH receiver never contains a Sapling receiver, even
     /// if this key holds a Sapling item.
     ///
     /// Side effects: None.
     ///
-    /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn with_zip273_receivers(
         self,
         receivers: unified::Zip273Receivers,
+        index_mapping: Option<unified::Zip273IndexMapping>,
     ) -> Result<Self, UnifiedEncodingError> {
-        // `render` accepts a data item with an unrecognized typecode beside the list, as a
-        // decoder must. A producer must not create that combination. `render` rejects
-        // every other data item that cannot accompany the list. Without the `orchard` or
-        // `sapling` feature, `self.unknown` also holds the Orchard or Sapling item, which may
-        // accompany the list.
-        let unrecognized_typecode =
-            self.unknown
-                .iter()
-                .map(|(typecode, _)| *typecode)
-                .find(|typecode| {
-                    matches!(
-                        unified::Typecode::try_from(*typecode),
-                        Ok(unified::Typecode::Data(unified::DataTypecode::Unknown(_)))
-                    )
-                });
-        if let Some(typecode) = unrecognized_typecode {
-            return Err(UnifiedEncodingError::NotRepresentable {
-                revision: Revision::R2,
-                cause: unified::ParseError::NotPermittedBesideZip273(
-                    unified::DataTypecode::Unknown(typecode),
-                ),
-            });
-        }
+        let zip273 = Mapped {
+            item: receivers,
+            index_mapping,
+        };
+        zip273.check().map_err(|e| {
+            UnifiedEncodingError::InvalidZip273Item(zip273::ViewingKeyError::Conflict(e))
+        })?;
 
         let key = Self {
-            zip273: Some(receivers),
+            zip273: Some(zip273),
             ..self
         };
         key.render(Revision::R2)?;
@@ -2187,8 +2359,8 @@ impl UnifiedIncomingViewingKey {
     /// - [`UnifiedDecodingError::NetworkMismatch`] if the key is for a network other than
     ///   that of `params`.
     /// - [`UnifiedDecodingError::InvalidItem`] if an item's data is not a valid key of its
-    ///   type, or if the key holds an index mapping for post-quantum P2SH receivers, which
-    ///   this crate cannot apply.
+    ///   type, or if the index mapping for post-quantum P2SH receivers is not valid for
+    ///   the key.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn decode<P: consensus::Parameters>(
@@ -2217,6 +2389,7 @@ impl UnifiedIncomingViewingKey {
         #[cfg(feature = "transparent-inputs")]
         let mut transparent = None;
         let mut zip273 = None;
+        let mut index_mapping = None;
         let mut unknown = vec![];
         let mut birthday_height = None;
         let mut expiry_height = None;
@@ -2283,16 +2456,25 @@ impl UnifiedIncomingViewingKey {
                 Uitem::Metadata(MetadataItem::BirthdayHeight(h)) => {
                     birthday_height = Some(consensus::BlockHeight::from_u32(*h));
                 }
-                // This crate cannot apply the mapping. Without the mapping, the key would
-                // authorize addresses that its exporter did not authorize.
-                Uitem::Metadata(item @ MetadataItem::Zip273IndexMapping(_)) => {
-                    return Err(item.combined_typecode());
+                Uitem::Metadata(MetadataItem::Zip273IndexMapping(mapping)) => {
+                    index_mapping = Some(mapping.clone());
                 }
                 Uitem::Metadata(MetadataItem::Unknown { typecode, data }) => {
                     unknown_metadata.push((*typecode, data.clone()));
                 }
             }
         }
+
+        let zip273 = zip273
+            .map(|item| {
+                let mapped = Mapped {
+                    item,
+                    index_mapping,
+                };
+                mapped.check().map(|()| mapped)
+            })
+            .transpose()
+            .map_err(|_| Typecode::Metadata(MetadataTypecode::Zip273IndexMapping))?;
 
         Ok(Self {
             #[cfg(feature = "transparent-inputs")]
@@ -2377,7 +2559,7 @@ impl UnifiedIncomingViewingKey {
             }
             TransparentIvk::P2sh(p) => unified::Ivk::P2sh(p.to_bytes()),
         }));
-        let data_items = data_items.chain(self.zip273.clone().map(unified::Ivk::Zip273));
+        let data_items = data_items.chain(self.zip273().cloned().map(unified::Ivk::Zip273));
 
         let meta_items = core::iter::empty()
             .chain(self.unknown_metadata.iter().map(|(typecode, data)| {
@@ -2394,6 +2576,11 @@ impl UnifiedIncomingViewingKey {
             .chain(
                 self.birthday_height
                     .map(|h| unified::MetadataItem::BirthdayHeight(u32::from(h))),
+            )
+            .chain(
+                self.zip273_index_mapping()
+                    .cloned()
+                    .map(unified::MetadataItem::Zip273IndexMapping),
             );
 
         unified::Uivk::try_from_items(
@@ -2486,7 +2673,30 @@ impl UnifiedIncomingViewingKey {
 
     /// Returns the list of post-quantum P2SH receivers of this key, if present.
     pub fn zip273(&self) -> Option<&unified::Zip273Receivers> {
-        self.zip273.as_ref()
+        self.zip273.as_ref().map(|mapped| &mapped.item)
+    }
+
+    /// Returns the index mapping of the post-quantum P2SH receivers of this key, if present.
+    ///
+    /// If [`Self::has_zip273`] returns `true` and this method returns `None`, the holder of the
+    /// key may issue an address for every receiver of the list, at the diversifier index equal to
+    /// the position of the receiver.
+    pub fn zip273_index_mapping(&self) -> Option<&unified::Zip273IndexMapping> {
+        self.zip273.as_ref()?.index_mapping.as_ref()
+    }
+
+    /// Returns the post-quantum P2SH receiver that the holder of this key may put in an address at
+    /// the diversifier index `j`, or `None` if this key authorizes no such address.
+    pub fn zip273_receiver_at(&self, j: DiversifierIndex) -> Option<unified::Zip273Receiver> {
+        let index = u32::try_from(j).ok().and_then(PqKeyIndex::from_u32)?;
+        self.zip273.as_ref()?.receiver_at(index)
+    }
+
+    /// Returns the post-quantum P2SH receivers of this key with the authorized addresses, or
+    /// `None` if this key has no list of such receivers. An incoming viewing key does not show the
+    /// child numbers of its receivers, so the set holds no known child number.
+    pub fn zip273_receiver_set(&self) -> Option<zip273::ReceiverSet> {
+        self.zip273.as_ref().map(|mapped| mapped.receiver_set())
     }
 
     /// Returns whether this key derives every address at a transparent child index.
@@ -2569,12 +2779,10 @@ impl UnifiedIncomingViewingKey {
     /// For unknown items, exact equality of (typecode, data) is required. Future
     /// revisions may apply more specific semantics for known metadata typecodes.
     ///
-    /// A list of post-quantum P2SH receivers in `self` matches the list in `other` if it
-    /// holds every receiver of the list in `other` at the same index, and possibly further
-    /// receivers after them. This is the append-only rule of [ZIP 273] for an updated
-    /// export of the list.
-    ///
-    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    /// A list of post-quantum P2SH receivers in `self` matches the list in `other` if it holds
+    /// every receiver of the list in `other`, and if `self` authorizes every address that `other`
+    /// authorizes. The order of the receivers does not matter. If neither key has an index
+    /// mapping, the list in `other` is then a prefix of the list in `self`.
     pub fn subsumes(&self, other: &UnifiedIncomingViewingKey) -> bool {
         #[cfg(feature = "orchard")]
         match (other.orchard(), &self.orchard) {
@@ -2604,7 +2812,7 @@ impl UnifiedIncomingViewingKey {
         }
 
         match (&other.zip273, &self.zip273) {
-            (Some(e), Some(n)) if !e.is_prefix_of(n) => {
+            (Some(e), Some(n)) if !n.receiver_set().subsumes(&e.receiver_set()) => {
                 return false;
             }
             (Some(_), None) => return false,
@@ -2626,11 +2834,16 @@ impl UnifiedIncomingViewingKey {
     /// Returns an error if the this key does not produce a valid receiver for a required receiver
     /// type at the given diversifier index.
     ///
-    /// The post-quantum P2SH receiver of the address at
-    /// index `j` is entry `j` of this key's list of such receivers. If `j` is at or beyond
-    /// the end of the list, a request that requires the receiver fails with
-    /// `AddressGenerationError::Zip273IndexOutOfRange`, and a request that allows it omits
-    /// it.
+    /// For a request that requires or allows a post-quantum P2SH receiver, the address at index
+    /// `j` holds the receiver that [`Self::zip273_receiver_at`] returns. If this key has a list of
+    /// such receivers, but authorizes none at `j`, a request that requires the receiver fails with
+    /// [`AddressGenerationError::Zip273IndexNotAuthorized`], and a request that allows it omits
+    /// it. If this key has no list, a request that requires the receiver fails with
+    /// [`AddressGenerationError::NoSatisfiableReceiver`].
+    ///
+    /// If this key has a list of post-quantum P2SH receivers, an address holds a legacy
+    /// transparent receiver only if the request requires one. A request that only allows the
+    /// legacy receiver omits it.
     pub fn address(
         &self,
         _j: DiversifierIndex,
@@ -2732,16 +2945,11 @@ impl UnifiedIncomingViewingKey {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent = None;
 
-        // Under ZIP 273, the address at index `j` holds entry `j` of the key's list of
-        // post-quantum P2SH receivers.
         if request.zip273 != Omit {
-            let entry = match &self.zip273 {
-                Some(list) => usize::try_from(_j).ok().and_then(|index| list.get(index)),
-                None if request.zip273 == Require => {
-                    return Err(AddressGenerationError::KeyNotAvailable(Typecode::ZIP273));
-                }
-                None => None,
-            };
+            if request.zip273 == Require && !self.has_zip273() {
+                return Err(AddressGenerationError::KeyNotAvailable(Typecode::ZIP273));
+            }
+            let entry = self.zip273_receiver_at(_j);
             match (request.zip273, entry) {
                 // Every `ReceiverRequirements` value that permits a post-quantum P2SH
                 // receiver omits the Sapling and the P2PKH receiver, so `sapling` and
@@ -2756,7 +2964,7 @@ impl UnifiedIncomingViewingKey {
                     ));
                 }
                 (Require, None) => {
-                    return Err(AddressGenerationError::Zip273IndexOutOfRange(_j));
+                    return Err(AddressGenerationError::Zip273IndexNotAuthorized(_j));
                 }
                 _ => {}
             }
@@ -2778,19 +2986,13 @@ impl UnifiedIncomingViewingKey {
     /// a valid address that conforms to the provided request, and returns that Unified Address
     /// along with the index at which the valid diversifier was found.
     ///
-    /// If [`None`] is specified for the `request` parameter, a default request that [`Require`]s a
-    /// receiver be present for each key item enabled by the feature flags in use will be used to
-    /// search the diversifier space.
-    ///
     /// Returns an `Err(AddressGenerationError)` if no valid diversifier exists or if the features
     /// required to satisfy the unified address request are not enabled.
     ///
-    /// The search does not continue past the end of
-    /// this key's list of post-quantum P2SH receivers: a request that requires such a
-    /// receiver at an index beyond the list fails with
-    /// `AddressGenerationError::Zip273IndexOutOfRange`.
-    ///
-    /// [`Require`]: ReceiverRequirement::Require
+    /// If this key has a list of post-quantum P2SH receivers, the search does not continue past an
+    /// index at which the key authorizes none: a request that requires such a receiver at that
+    /// index fails with [`AddressGenerationError::Zip273IndexNotAuthorized`]. If this key has no
+    /// list, such a request fails with [`AddressGenerationError::NoSatisfiableReceiver`].
     #[allow(unused_mut)]
     pub fn find_address(
         &self,
@@ -2819,8 +3021,13 @@ impl UnifiedIncomingViewingKey {
     /// Find the Unified Address corresponding to the smallest valid diversifier index, along with
     /// that index.
     ///
-    /// Returns an error if the this key does not produce a valid receiver for a required receiver
+    /// Returns an error if this key does not produce a valid receiver for a required receiver
     /// type at any diversifier index.
+    ///
+    /// The search starts at index 0. If the request requires a post-quantum P2SH receiver, and this
+    /// key has a list of such receivers but authorizes none at index 0, this method returns
+    /// [`AddressGenerationError::Zip273IndexNotAuthorized`], even if the key authorizes one at a
+    /// greater index. Use [`Self::address`] to get the address at that index.
     pub fn default_address(
         &self,
         request: UnifiedAddressRequest,
@@ -2897,7 +3104,12 @@ impl UnifiedIncomingViewingKey {
                     ));
                 }
 
-                Ok(req)
+                // ZIP 316 permits a legacy receiver from a key with a post-quantum P2SH item only
+                // if the caller explicitly requests the legacy receiver.
+                Ok(match req.p2pkh() {
+                    Allow if self.has_zip273() => ReceiverRequirements { p2pkh: Omit, ..req },
+                    _ => req,
+                })
             }
         }
     }
@@ -2927,6 +3139,12 @@ impl UnifiedIncomingViewingKey {
     /// key, use a request that omits the post-quantum P2SH receiver, such as
     /// [`UnifiedAddressRequest::SHIELDED`].
     ///
+    /// If the index mapping of such a key is empty, the key authorizes no address with a
+    /// post-quantum P2SH receiver. The result then omits the post-quantum P2SH receiver, and
+    /// applies the rules above to the Orchard and Sapling items. The result never requires a legacy
+    /// transparent receiver for a key with a list of post-quantum P2SH receivers, because
+    /// [ZIP 316] permits that receiver only if the caller explicitly requests it.
+    ///
     /// A key that has nothing but a transparent item describes a transparent-only account, and
     /// yields [`ReceiverRequirements::TRANSPARENT_ONLY`]; addresses generated from it are
     /// representable as [ZIP 316] Revision 2 transparent-including (`tu`) unified addresses.
@@ -2935,8 +3153,9 @@ impl UnifiedIncomingViewingKey {
     /// if the only receiver it can derive is legacy transparent but the key has a data item
     /// that this build cannot interpret. For a key with a post-quantum P2SH list, this method
     /// ignores data items of unrecognized typecodes, as [ZIP 273] requires. It returns an error
-    /// if such a key has an Orchard item and the `orchard` feature is disabled. A metadata item
-    /// never prevents address generation.
+    /// if such a key has an Orchard item and the `orchard` feature is disabled. It also returns an
+    /// error if the index mapping of the list authorizes no address and this key has no other item
+    /// for which a receiver can be derived. No other metadata item prevents address generation.
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
@@ -2951,7 +3170,7 @@ impl UnifiedIncomingViewingKey {
         } else {
             Omit
         };
-        let p2pkh = if self.has_transparent() {
+        let p2pkh = if self.has_transparent() && !self.has_zip273() {
             Require
         } else {
             Omit
@@ -2961,7 +3180,11 @@ impl UnifiedIncomingViewingKey {
         // only an Orchard receiver beside a post-quantum P2SH receiver. If the `orchard`
         // feature is disabled, an Orchard item must not silently become a request for a
         // post-quantum P2SH receiver alone.
-        if self.has_zip273() {
+        if self
+            .zip273
+            .as_ref()
+            .is_some_and(Mapped::authorizes_an_address)
+        {
             let has_uninterpretable_orchard_item = self
                 .unknown
                 .iter()
@@ -4423,14 +4646,16 @@ mod tests {
 
     /// Tests of the post-quantum P2SH receiver support of ZIP 273.
     mod zip273 {
-        use alloc::vec::Vec;
+        use alloc::{string::String, vec::Vec};
 
+        use nonempty::NonEmpty;
+        use transparent::bundle::pq::bonsai::{PUBLIC_KEY_BYTES, PublicKey};
         use zcash_address::unified::{
             self, Container, Encoding, Ivk, MetadataItem, ParseError, Revision, Typecode, Uitem,
-            Zip273Receiver, Zip273Receivers, Zip273Scheme,
+            Zip273IndexMapping, Zip273IndexRecord, Zip273Receiver, Zip273Receivers, Zip273Scheme,
         };
         use zcash_protocol::{
-            consensus::{MAIN_NETWORK, NetworkType},
+            consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK},
             zip315::Epoch,
         };
         use zip32::{AccountId, DiversifierIndex, Scope};
@@ -4438,10 +4663,14 @@ mod tests {
         use crate::{
             encoding::{UnifiedDecodingError, UnifiedEncodingError},
             keys::{
-                AddressGenerationError, DecodingError, IncomingViewingKeyError,
+                AddressGenerationError, IncomingViewingKeyError,
                 ReceiverRequirement::{Allow, Omit, Require},
                 ReceiverRequirementError, ReceiverRequirements, UnifiedAddressRequest,
                 UnifiedFullViewingKey, UnifiedIncomingViewingKey,
+                zip273::{
+                    self,
+                    zip48::{ExportError, PolicyExport, encoding_examples},
+                },
             },
         };
 
@@ -4495,8 +4724,7 @@ mod tests {
         }
 
         #[test]
-        fn ufvk_with_a_zip273_item_keeps_the_item_and_derives_no_uivk() {
-            let typecode = u32::from(unified::DataTypecode::Zip273);
+        fn ufvk_with_an_unsupported_zip273_item_keeps_the_item_and_derives_no_uivk() {
             let item = pq_fvk_item();
             let container = unified::Ufvk::try_from_items(
                 Revision::R2,
@@ -4512,7 +4740,7 @@ mod tests {
                 .expect("the decoder keeps the item as opaque data");
             let address = ufvk.address(DiversifierIndex::new(), UnifiedAddressRequest::ALLOW_ALL);
 
-            assert!(ufvk.unknown.contains(&(typecode, item.as_bytes().to_vec())));
+            assert!(ufvk.zip273().is_some_and(|item| !item.is_supported()));
             assert_eq!(ufvk.encode(&MAIN_NETWORK), Ok(encoded));
             assert!(matches!(
                 ufvk.to_unified_incoming_viewing_key(),
@@ -4526,44 +4754,366 @@ mod tests {
             ));
         }
 
+        /// The index mapping with the given pairs of a diversifier index and an array index.
+        fn mapping(pairs: &[(u32, u32)]) -> Zip273IndexMapping {
+            let records: Vec<_> = pairs
+                .iter()
+                .map(|(j, i)| Zip273IndexRecord::from_parts(*j, *i).expect("j is in range"))
+                .collect();
+            Zip273IndexMapping::from_records(&records).expect("the records are in order")
+        }
+
+        /// The Testnet policy of ZIP 48 with the given hexadecimal encoding.
+        fn example_policy(hex: &str) -> zip273::FullViewingKey {
+            zip273::FullViewingKey::threshold(
+                PolicyExport::decode(NetworkType::Test, &hex::decode(hex).unwrap()).unwrap(),
+            )
+        }
+
+        /// The item for `count` single-key addresses.
+        fn single_key_item(count: u8) -> zip273::FullViewingKey {
+            let keys = (0..count).map(|byte| PublicKey::from_array([byte; PUBLIC_KEY_BYTES]));
+            zip273::FullViewingKey::single_key(NonEmpty::collect(keys).unwrap()).unwrap()
+        }
+
+        /// The string encoding of the Testnet UFVK with one post-quantum P2SH item.
+        fn encode_ufvk(
+            item: &zip273::FullViewingKey,
+            mapping: Option<Zip273IndexMapping>,
+        ) -> String {
+            let items =
+                core::iter::once(Uitem::Data(unified::Fvk::Zip273(item.to_item().unwrap())))
+                    .chain(mapping.map(|m| Uitem::Metadata(MetadataItem::Zip273IndexMapping(m))))
+                    .collect();
+            unified::Ufvk::try_from_items(Revision::R2, items)
+                .expect("the items form a valid Revision 2 UFVK")
+                .encode(&NetworkType::Test)
+        }
+
+        /// The UIVK whose only item is the list of the receivers with commitment bytes `bytes`.
+        fn list_uivk(
+            bytes: &[u8],
+            mapping: Option<Zip273IndexMapping>,
+        ) -> UnifiedIncomingViewingKey {
+            uivk_from_items(vec![Ivk::Zip273(receivers(&[0xFF]))])
+                .with_zip273_receivers(receivers(bytes), mapping)
+                .unwrap()
+        }
+
         #[test]
-        fn a_viewing_key_with_a_pq_index_mapping_is_rejected() {
-            let mapping = MetadataItem::Zip273IndexMapping(unified::Zip273IndexMapping::empty());
-            let exp_typecode = Typecode::Metadata(unified::MetadataTypecode::Zip273IndexMapping);
+        fn a_threshold_ufvk_derives_the_uivk_items_of_the_zip_316_examples() {
+            let cases = [
+                (
+                    encoding_examples::POLICY,
+                    None,
+                    0,
+                    "01c28458ae25ccf2396aa9561e4c9d90a14944ada2d964ce761f5497c51c144a60",
+                ),
+                (
+                    encoding_examples::REDACTED,
+                    None,
+                    0,
+                    "01c28458ae25ccf2396aa9561e4c9d90a14944ada2d964ce761f5497c51c144a60",
+                ),
+                (
+                    encoding_examples::PARTIAL,
+                    Some(Zip273IndexMapping::empty()),
+                    9,
+                    "0187a47f165b3028c1134f11ecf67c3746c32abfd2608f4e52f89f9ac7b164dd7a",
+                ),
+            ];
 
-            let ufvk = unified::Ufvk::try_from_items(
-                Revision::R2,
-                vec![
-                    Uitem::Data(unified::Fvk::Zip273(pq_fvk_item())),
-                    Uitem::Metadata(mapping.clone()),
-                ],
-            )
-            .expect("the items form a valid Revision 2 UFVK");
-            assert!(matches!(
-                UnifiedFullViewingKey::decode(&MAIN_NETWORK, &ufvk.encode(&NetworkType::Main)),
-                Err(UnifiedDecodingError::InvalidItem(typecode)) if typecode == exp_typecode
-            ));
-            assert!(matches!(
-                UnifiedFullViewingKey::parse(&ufvk),
-                Err(DecodingError::KeyDataInvalid(typecode))
-                    if typecode == exp_typecode
-            ));
+            for (policy, index_mapping, exp_child, exp_receivers) in cases {
+                let encoded = encode_ufvk(&example_policy(policy), index_mapping.clone());
+                let ufvk = UnifiedFullViewingKey::decode(&TEST_NETWORK, &encoded).unwrap();
+                let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
+                let uivk_encoding = uivk.encode(&TEST_NETWORK).unwrap();
+                let decoded = UnifiedIncomingViewingKey::decode(&TEST_NETWORK, &uivk_encoding);
 
-            let uivk = unified::Uivk::try_from_items(
+                assert_eq!(ufvk.encode(&TEST_NETWORK), Ok(encoded));
+                assert_eq!(
+                    uivk.zip273()
+                        .map(|list| hex::encode(list.as_bytes()))
+                        .as_deref(),
+                    Some(exp_receivers)
+                );
+                assert_eq!(uivk.zip273_index_mapping(), index_mapping.as_ref());
+                assert_eq!(decoded.as_ref(), Ok(&uivk));
+                assert!(ufvk.subsumes_uivk(&uivk));
+
+                let ufvk_set = ufvk.zip273_receiver_set().unwrap().unwrap();
+                let uivk_set = uivk.zip273_receiver_set().unwrap();
+                let children: Vec<_> = ufvk_set.children().keys().map(|i| i.to_u32()).collect();
+                assert_eq!(children, [exp_child]);
+                assert_eq!(ufvk_set.authorized().is_empty(), index_mapping.is_some());
+                assert_eq!(ufvk_set.authorized(), uivk_set.authorized());
+                assert_eq!(ufvk_set.monitored(), uivk_set.monitored());
+
+                let address =
+                    ufvk.address(DiversifierIndex::new(), UnifiedAddressRequest::ZIP273_ONLY);
+                if index_mapping.is_none() {
+                    let address = address.unwrap();
+                    let exp_receiver = uivk.zip273().unwrap().get(0);
+                    assert_eq!(address.zip273().copied(), exp_receiver);
+                } else {
+                    assert!(matches!(
+                        address,
+                        Err(AddressGenerationError::Zip273IndexNotAuthorized(_))
+                    ));
+                }
+            }
+        }
+
+        #[test]
+        fn a_ufvk_with_an_item_or_mapping_that_zip_316_forbids_is_rejected() {
+            let mapping_typecode =
+                Typecode::Metadata(unified::MetadataTypecode::Zip273IndexMapping);
+            let partial = example_policy(encoding_examples::PARTIAL);
+            let cases = [
+                // Without a mapping, two entries authorize an address at index 1.
+                encode_ufvk(&single_key_item(2), None),
+                encode_ufvk(&single_key_item(2), Some(mapping(&[(1, 1)]))),
+                // The policy starts at child 9.
+                encode_ufvk(&partial, None),
+                encode_ufvk(&partial, Some(mapping(&[(0, 0)]))),
+                encode_ufvk(&partial, Some(mapping(&[(9, 0)]))),
+            ];
+            for encoded in cases {
+                assert!(matches!(
+                    UnifiedFullViewingKey::decode(&TEST_NETWORK, &encoded),
+                    Err(UnifiedDecodingError::InvalidItem(typecode))
+                        if typecode == mapping_typecode
+                ));
+            }
+
+            // A Mainnet key that holds a Testnet policy.
+            let policy = example_policy(encoding_examples::POLICY);
+            let container = unified::Ufvk::try_from_items(
                 Revision::R2,
-                vec![
-                    Uitem::Data(Ivk::Zip273(receivers(&[1, 2]))),
-                    Uitem::Metadata(mapping),
-                ],
+                vec![Uitem::Data(unified::Fvk::Zip273(policy.to_item().unwrap()))],
             )
-            .expect("the items form a valid Revision 2 UIVK");
+            .unwrap();
             assert!(matches!(
+                UnifiedFullViewingKey::decode(&MAIN_NETWORK, &container.encode(&NetworkType::Main)),
+                Err(UnifiedDecodingError::InvalidItem(Typecode::ZIP273))
+            ));
+            let ufvk = UnifiedFullViewingKey::parse(&container).unwrap();
+            assert!(ufvk.zip273() == Some(&policy));
+            assert_eq!(
+                ufvk.encode(&MAIN_NETWORK),
+                Err(UnifiedEncodingError::InvalidZip273Item(
+                    zip273::ViewingKeyError::Policy(ExportError::Network)
+                ))
+            );
+        }
+
+        #[test]
+        fn a_ufvk_with_an_unrecognized_item_keeps_the_item_and_accepts_a_zip273_item() {
+            // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316.
+            const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+            let container = unified::Ufvk::try_from_items(
+                Revision::R2,
+                vec![Uitem::Data(unified::Fvk::Unknown {
+                    typecode: EXPERIMENTAL_TYPECODE,
+                    data: vec![0; 32],
+                })],
+            )
+            .unwrap();
+            let item = single_key_item(1);
+
+            let ufvk = UnifiedFullViewingKey::parse(&container)
+                .unwrap()
+                .with_zip273(item.clone(), None)
+                .unwrap();
+
+            assert!(ufvk.zip273() == Some(&item));
+            assert_eq!(ufvk.unknown, [(EXPERIMENTAL_TYPECODE, vec![0; 32])]);
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn a_threshold_item_cannot_accompany_an_orchard_item() {
+            let container =
+                unified::Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(orchard_fvk_item())])
+                    .unwrap();
+            let orchard_only = UnifiedFullViewingKey::parse(&container).unwrap();
+            let policy = example_policy(encoding_examples::POLICY);
+
+            assert!(matches!(
+                orchard_only.clone().with_zip273(policy, None),
+                Err(UnifiedEncodingError::NotRepresentable {
+                    cause: ParseError::NotPermittedBesideZip273(unified::DataTypecode::Orchard),
+                    ..
+                })
+            ));
+            assert!(orchard_only.with_zip273(single_key_item(1), None).is_ok());
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn a_key_without_a_post_quantum_list_has_no_address_with_a_post_quantum_receiver() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item()]);
+
+            assert!(matches!(
+                uivk.default_address(UnifiedAddressRequest::ZIP273_ONLY),
+                Err(AddressGenerationError::NoSatisfiableReceiver)
+            ));
+        }
+
+        #[test]
+        fn a_key_that_authorizes_only_a_later_index_has_no_default_address() {
+            const AUTHORIZED: u32 = 7;
+            let uivk = list_uivk(&[1], Some(mapping(&[(AUTHORIZED, 0)])));
+            let request = UnifiedAddressRequest::ZIP273_ONLY;
+
+            let address = uivk.address(DiversifierIndex::from(AUTHORIZED), request);
+
+            assert_eq!(
+                address.unwrap().zip273().copied(),
+                uivk.zip273().unwrap().get(0)
+            );
+            assert!(matches!(
+                uivk.default_address(request),
+                Err(AddressGenerationError::Zip273IndexNotAuthorized(_))
+            ));
+        }
+
+        #[test]
+        fn an_address_holds_the_receiver_that_the_mapping_selects() {
+            let uivk = list_uivk(&[1, 2, 3], Some(mapping(&[(0, 2), (7, 0)])));
+            let address = |j: u32| {
+                uivk.address(
+                    DiversifierIndex::from(j),
+                    UnifiedAddressRequest::ZIP273_ONLY,
+                )
+            };
+
+            assert_eq!(address(0).unwrap().zip273(), Some(&receiver(3)));
+            assert_eq!(address(7).unwrap().zip273(), Some(&receiver(1)));
+            for j in [1, 2, 1 << 31, u32::MAX] {
+                assert!(matches!(
+                    address(j),
+                    Err(AddressGenerationError::Zip273IndexNotAuthorized(index))
+                        if index == DiversifierIndex::from(j)
+                ));
+            }
+            // An index whose low 32 bits are 0 does not select the receiver at index 0.
+            let beyond_u32 = DiversifierIndex::from(1u64 << 32);
+            assert_eq!(uivk.zip273_receiver_at(beyond_u32), None);
+        }
+
+        #[test]
+        fn keys_that_list_the_same_receivers_in_another_order_are_equal() {
+            let implicit = list_uivk(&[1, 2], None);
+            let reordered = list_uivk(&[2, 1], Some(mapping(&[(0, 1), (1, 0)])));
+            let restricted = list_uivk(&[2, 1], Some(mapping(&[(0, 1)])));
+            let swapped = list_uivk(&[2, 1], None);
+
+            assert_eq!(implicit, reordered);
+            assert!(implicit.subsumes(&restricted));
+            assert!(!restricted.subsumes(&implicit));
+            assert_ne!(implicit, swapped);
+        }
+
+        #[test]
+        fn a_uivk_that_authorizes_one_receiver_at_two_indices_is_rejected() {
+            let decode = |mapping: Option<Zip273IndexMapping>| {
+                let items = core::iter::once(Uitem::Data(Ivk::Zip273(receivers(&[1, 1]))))
+                    .chain(mapping.map(|m| Uitem::Metadata(MetadataItem::Zip273IndexMapping(m))))
+                    .collect();
+                let container = unified::Uivk::try_from_items(Revision::R2, items).unwrap();
                 UnifiedIncomingViewingKey::decode(
                     &MAIN_NETWORK,
-                    &uivk.encode(&NetworkType::Main)
-                ),
-                Err(UnifiedDecodingError::InvalidItem(typecode)) if typecode == exp_typecode
+                    &container.encode(&NetworkType::Main),
+                )
+            };
+
+            assert!(matches!(
+                decode(None),
+                Err(UnifiedDecodingError::InvalidItem(_))
             ));
+            assert!(matches!(
+                decode(Some(mapping(&[(0, 0), (1, 1)]))),
+                Err(UnifiedDecodingError::InvalidItem(_))
+            ));
+            assert!(decode(Some(Zip273IndexMapping::empty())).is_ok());
+            assert!(matches!(
+                list_uivk(&[1], None).with_zip273_receivers(receivers(&[1, 1]), None),
+                Err(UnifiedEncodingError::InvalidZip273Item(
+                    zip273::ViewingKeyError::Conflict(_)
+                ))
+            ));
+        }
+
+        #[test]
+        fn a_monitoring_only_key_gives_no_post_quantum_address() {
+            let uivk = list_uivk(&[1], Some(Zip273IndexMapping::empty()));
+            let default =
+                uivk.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252));
+
+            assert!(uivk.zip273_receiver_set().unwrap().authorized().is_empty());
+            assert!(matches!(
+                default,
+                Err(AddressGenerationError::NoSatisfiableReceiver)
+            ));
+        }
+
+        #[cfg(all(feature = "orchard", feature = "sapling"))]
+        #[test]
+        fn a_key_that_authorizes_no_post_quantum_address_gives_its_shielded_receivers() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), sapling_ivk_item()])
+                .with_zip273_receivers(receivers(&[1]), Some(Zip273IndexMapping::empty()))
+                .unwrap();
+
+            for (epoch, exp_sapling) in [(Epoch::Zip252, true), (Epoch::Zip219, false)] {
+                let (address, _) = uivk
+                    .default_address(UnifiedAddressRequest::AllAvailableKeys(epoch))
+                    .unwrap();
+                assert!(address.has_orchard());
+                assert_eq!(address.has_sapling(), exp_sapling);
+                assert!(!address.has_transparent());
+            }
+        }
+
+        #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+        #[test]
+        fn a_key_with_a_pq_item_gives_a_legacy_receiver_only_if_the_request_requires_it() {
+            use crate::keys::UnifiedSpendingKey;
+
+            let usk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[0; 32], AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key();
+            assert!(matches!(
+                usk.clone().with_zip273(single_key_item(1), None),
+                Err(UnifiedEncodingError::NotRepresentable {
+                    cause: ParseError::MissingZip273IndexMapping,
+                    ..
+                })
+            ));
+
+            for index_mapping in [mapping(&[(0, 0)]), Zip273IndexMapping::empty()] {
+                let authorizes = !index_mapping.records().is_empty();
+                let ufvk = usk
+                    .clone()
+                    .with_zip273(single_key_item(1), Some(index_mapping))
+                    .unwrap();
+                let default = |request| ufvk.default_address(request).unwrap().0;
+
+                let all = default(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252));
+                assert_eq!(all.has_zip273(), authorizes);
+                assert_eq!(all.has_transparent(), authorizes);
+
+                assert!(!default(UnifiedAddressRequest::ALLOW_ALL).has_transparent());
+
+                for request in [
+                    UnifiedAddressRequest::TRANSPARENT_ONLY,
+                    UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
+                ] {
+                    let legacy = default(request);
+                    assert!(legacy.has_transparent());
+                    assert!(!legacy.has_zip273());
+                }
+            }
         }
 
         #[test]
@@ -4629,7 +5179,7 @@ mod tests {
         fn zip273_receivers_may_be_added_to_an_orchard_only_key() {
             let list = receivers(&[1, 2]);
             let with_list = uivk_from_items(vec![orchard_ivk_item()])
-                .with_zip273_receivers(list.clone())
+                .with_zip273_receivers(list.clone(), None)
                 .expect("an Orchard item may accompany a post-quantum P2SH item");
             assert_eq!(
                 with_list,
@@ -4655,7 +5205,7 @@ mod tests {
         fn zip273_receivers_may_be_added_to_a_key_with_a_sapling_item() {
             let list = receivers(&[1]);
             let with_list = uivk_from_items(vec![sapling_ivk_item()])
-                .with_zip273_receivers(list.clone())
+                .with_zip273_receivers(list.clone(), None)
                 .expect("a Sapling item may accompany a post-quantum P2SH item");
             assert!(with_list.has_sapling());
             assert_eq!(
@@ -4698,7 +5248,7 @@ mod tests {
         }
 
         #[test]
-        fn unknown_item_beside_zip273_list_is_kept_on_import_and_rejected_from_a_producer() {
+        fn a_uivk_with_an_unrecognized_item_keeps_the_item_and_accepts_a_zip273_list() {
             // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316, which
             // has no meaning in any revision.
             const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
@@ -4745,20 +5295,17 @@ mod tests {
             let exhausted_index = DiversifierIndex::from(2u32);
             assert!(matches!(
                 imported.address(exhausted_index, request),
-                Err(AddressGenerationError::Zip273IndexOutOfRange(index))
+                Err(AddressGenerationError::Zip273IndexNotAuthorized(index))
                     if index == exhausted_index
             ));
 
-            // A producer does not create a key that holds both items.
-            assert_eq!(
-                imported.with_zip273_receivers(list),
-                Err(UnifiedEncodingError::NotRepresentable {
-                    revision: Revision::R2,
-                    cause: unified::ParseError::NotPermittedBesideZip273(
-                        unified::DataTypecode::Unknown(EXPERIMENTAL_TYPECODE)
-                    ),
-                })
-            );
+            // The replacement of the list keeps the unknown item.
+            let new_list = receivers(&[3]);
+            let replaced = imported
+                .with_zip273_receivers(new_list.clone(), None)
+                .expect("an unknown item does not prevent the addition of a list");
+            assert_eq!(replaced.zip273(), Some(&new_list));
+            assert_eq!(replaced.unknown, [(EXPERIMENTAL_TYPECODE, vec![0; 32])]);
         }
 
         #[cfg(not(feature = "orchard"))]
@@ -4767,12 +5314,39 @@ mod tests {
             // Without the `orchard` feature, this crate keeps an Orchard item as opaque data.
             let list = receivers(&[1, 2]);
             let with_list = uivk_from_items(vec![orchard_ivk_item()])
-                .with_zip273_receivers(list.clone())
+                .with_zip273_receivers(list.clone(), None)
                 .expect("an Orchard item may accompany a post-quantum P2SH item");
             assert_eq!(
                 with_list,
                 uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(list)])
             );
+        }
+
+        #[cfg(not(feature = "orchard"))]
+        #[test]
+        fn a_decoded_uivk_does_not_record_the_orchard_item_that_its_encoding_lacks() {
+            for (index_mapping, exp_default) in
+                [(None, true), (Some(Zip273IndexMapping::empty()), false)]
+            {
+                let derived = UnifiedIncomingViewingKey {
+                    unconverted_typecodes: vec![Typecode::ORCHARD.into()],
+                    ..uivk_from_items(vec![Ivk::Zip273(receivers(&[0xFF]))])
+                        .with_zip273_receivers(receivers(&[1]), index_mapping)
+                        .unwrap()
+                };
+                let decoded = UnifiedIncomingViewingKey::decode(
+                    &MAIN_NETWORK,
+                    &derived.encode(&MAIN_NETWORK).unwrap(),
+                )
+                .unwrap();
+                let has_default = |key: &UnifiedIncomingViewingKey| {
+                    key.default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
+                        .is_ok()
+                };
+
+                assert!(!has_default(&derived));
+                assert_eq!(has_default(&decoded), exp_default);
+            }
         }
 
         #[cfg(not(feature = "orchard"))]
@@ -4845,11 +5419,11 @@ mod tests {
             let j = DiversifierIndex::from(2u32);
             assert!(matches!(
                 uivk.address(j, orchard_and_zip273_request(Require)),
-                Err(AddressGenerationError::Zip273IndexOutOfRange(index)) if index == j
+                Err(AddressGenerationError::Zip273IndexNotAuthorized(index)) if index == j
             ));
             assert!(matches!(
                 uivk.find_address(j, orchard_and_zip273_request(Require)),
-                Err(AddressGenerationError::Zip273IndexOutOfRange(index)) if index == j
+                Err(AddressGenerationError::Zip273IndexNotAuthorized(index)) if index == j
             ));
         }
 
@@ -4933,7 +5507,7 @@ mod tests {
             );
             assert!(matches!(
                 first.address(j, request),
-                Err(AddressGenerationError::Zip273IndexOutOfRange(_))
+                Err(AddressGenerationError::Zip273IndexNotAuthorized(_))
             ));
         }
 

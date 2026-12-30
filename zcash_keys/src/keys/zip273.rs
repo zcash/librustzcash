@@ -3,39 +3,50 @@
 //! Revision 1 of [ZIP 48] specifies the keys of threshold wallets. [`KeyTree`] names the
 //! two key trees.
 //!
-//! The key indices, key trees, key origins, and receivers of post-quantum transparent keys
-//! are available without the `pq-transparent` feature. That feature adds the derivation of
-//! keys from a wallet seed and a signer for post-quantum transparent inputs.
+//! [`FullViewingKey`] is the post-quantum P2SH item of a unified full viewing key, as
+//! [ZIP 316] Revision 2 specifies it. [`ReceiverSet`] describes what the holder of one or
+//! more viewing keys can watch, and which addresses the holder may issue.
+//!
+//! The key indices, key trees, key origins, receivers, and viewing keys of post-quantum
+//! transparent keys are available without the `pq-transparent` feature. That feature adds
+//! the derivation of keys from a wallet seed and a signer for post-quantum transparent
+//! inputs.
 //!
 //! A key can be derived for Mainnet, Testnet, or Regtest. The path of each key holds the
 //! coin type of its network. Testnet and Regtest share a coin type, so they share keys.
 //!
 //! [ZIP 273]: https://zips.z.cash/zip-0273
+//! [ZIP 316]: https://zips.z.cash/zip-0316
 //! [ZIP 333]: https://zips.z.cash/zip-0333
 //! [ZIP 48]: https://zips.z.cash/zip-0048
 
-use alloc::vec::Vec;
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::fmt;
 
+use nonempty::NonEmpty;
 use transparent::bundle::pq::{
     Commitment, Output, Scheme, SpendBody,
-    bonsai::{KeyMode, PublicKey},
+    bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey},
 };
-use zcash_address::unified::{Zip273Receiver, Zip273Scheme};
+use zcash_address::unified::{
+    Zip273Fvk, Zip273FvkError, Zip273IndexMapping, Zip273Receiver, Zip273Receivers, Zip273Scheme,
+    Zip273ScriptPattern,
+};
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zip32::{AccountId, Scope, fingerprint::SeedFingerprint};
 
+use self::zip48::{ExportError, PolicyExport, canonical_network};
 use super::transparent::window::BoundedIndex;
 
 #[cfg(feature = "pq-transparent")]
 use {
-    alloc::collections::{BTreeMap, BTreeSet},
     secrecy::{ExposeSecret, SecretVec, zeroize::Zeroizing},
     transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-        bundle::pq::bonsai::{
-            PUBLIC_KEY_BYTES, PUBLIC_SEED_BYTES, SECRET_BYTES, SigningKey, SigningSecret,
-        },
+        bundle::pq::bonsai::{PUBLIC_SEED_BYTES, SECRET_BYTES, SigningKey, SigningSecret},
     },
     zip32::{
         ChildIndex,
@@ -895,12 +906,691 @@ impl PqSigner for SeedSigner {
     }
 }
 
+/// An error in a post-quantum P2SH item of a unified viewing key, or in its index mapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ViewingKeyError {
+    /// The item has no valid encoding.
+    Item(Zip273FvkError),
+    /// The threshold policy in the item is not valid, or is for another network.
+    Policy(ExportError),
+    /// The entry count of the item differs from the number of addresses that its threshold
+    /// policy defines.
+    EntryCount {
+        /// The entry count of the item.
+        declared: u32,
+        /// The number of addresses that the policy defines.
+        actual: usize,
+    },
+    /// The first key of the threshold policy is not at child 0, and the viewing key has no index
+    /// mapping. ZIP 316 requires an index mapping in this case.
+    MissingIndexMapping,
+    /// The index mapping, or its absence, authorizes an address at a diversifier index that is
+    /// not the child number of the keys of that address.
+    ChildMismatch {
+        /// The diversifier index of the address.
+        diversifier_index: u32,
+        /// The child number of the keys.
+        child: PqKeyIndex,
+    },
+    /// The index mapping, or its absence, authorizes an address at this diversifier index. The
+    /// initial address windows of ZIP 333 and ZIP 48 permit an address only at index 0.
+    IndexNotPermitted(u32),
+    /// The authorized addresses contradict each other.
+    Conflict(ReceiverConflict),
+}
+
+impl fmt::Display for ViewingKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Item(e) => write!(f, "invalid post-quantum P2SH item: {e}"),
+            Self::Policy(e) => write!(f, "invalid post-quantum P2SH item: {e}"),
+            Self::EntryCount { declared, actual } => write!(
+                f,
+                "the post-quantum P2SH item declares {declared} entries, but its policy defines {actual}"
+            ),
+            Self::MissingIndexMapping => write!(
+                f,
+                "a threshold policy that does not start at child 0 requires an index mapping"
+            ),
+            Self::ChildMismatch {
+                diversifier_index,
+                child,
+            } => write!(
+                f,
+                "diversifier index {diversifier_index} selects keys of child {}",
+                child.to_u32()
+            ),
+            Self::IndexNotPermitted(index) => write!(
+                f,
+                "no post-quantum P2SH address may be issued at diversifier index {index}"
+            ),
+            Self::Conflict(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl core::error::Error for ViewingKeyError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Policy(e) => Some(e),
+            Self::Conflict(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// A contradiction between two associations of a diversifier index with a post-quantum P2SH
+/// receiver.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReceiverConflict {
+    /// Two different receivers are associated with this diversifier index.
+    Index(PqKeyIndex),
+    /// Two different diversifier indices are associated with this receiver.
+    Receiver(Zip273Receiver),
+}
+
+/// The output omits the receiver, which is a payment address of the wallet.
+impl fmt::Debug for ReceiverConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Index(index) => f.debug_tuple("Index").field(index).finish(),
+            Self::Receiver(_) => f.debug_tuple("Receiver").field(&"...").finish(),
+        }
+    }
+}
+
+impl fmt::Display for ReceiverConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Index(index) => write!(
+                f,
+                "two post-quantum P2SH receivers are associated with diversifier index {}",
+                index.to_u32()
+            ),
+            Self::Receiver(_) => write!(
+                f,
+                "one post-quantum P2SH receiver is associated with two diversifier indices"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for ReceiverConflict {}
+
+/// An item of a unified viewing key, with the index mapping of the viewing key.
+#[derive(Clone, Debug)]
+pub(crate) struct Mapped<T> {
+    pub(crate) item: T,
+    pub(crate) index_mapping: Option<Zip273IndexMapping>,
+}
+
+impl<T> Mapped<T> {
+    /// Returns the position that the mapping defines for `index`. Without a mapping, the
+    /// position equals the index, and the caller must check it against the length of the list.
+    fn position(&self, index: PqKeyIndex) -> Option<u32> {
+        match &self.index_mapping {
+            Some(mapping) => mapping.array_index(index.to_u32()),
+            None => Some(index.to_u32()),
+        }
+    }
+
+    /// Returns whether the viewing key authorizes its holder to issue at least one address.
+    pub(crate) fn authorizes_an_address(&self) -> bool {
+        self.index_mapping
+            .as_ref()
+            .is_none_or(|mapping| !mapping.records().is_empty())
+    }
+}
+
+impl Mapped<Zip273Receivers> {
+    /// Returns the receiver that the holder of the viewing key may put in an address at `index`.
+    pub(crate) fn receiver_at(&self, index: PqKeyIndex) -> Option<Zip273Receiver> {
+        let position = usize::try_from(self.position(index)?).ok()?;
+        self.item.get(position)
+    }
+
+    /// Returns each index at which the holder may issue an address, with its receiver.
+    fn authorized(&self) -> Vec<(PqKeyIndex, Zip273Receiver)> {
+        match &self.index_mapping {
+            Some(mapping) => mapping
+                .records()
+                .iter()
+                .filter_map(|record| {
+                    let index = PqKeyIndex::from_u32(record.diversifier_index())?;
+                    Some((index, self.receiver_at(index)?))
+                })
+                .collect(),
+            None => (0..)
+                .map_while(PqKeyIndex::from_u32)
+                .zip(self.item.receivers())
+                .collect(),
+        }
+    }
+
+    /// Checks that the authorized addresses do not contradict each other.
+    pub(crate) fn check(&self) -> Result<(), ReceiverConflict> {
+        check_associations(self.authorized())
+    }
+
+    /// Returns the receiver set of an incoming viewing key.
+    ///
+    /// Preconditions: [`Self::check`] succeeds.
+    pub(crate) fn receiver_set(&self) -> ReceiverSet {
+        self.receiver_set_with_children(BTreeMap::new())
+    }
+
+    fn receiver_set_with_children(
+        &self,
+        children: BTreeMap<PqKeyIndex, Zip273Receiver>,
+    ) -> ReceiverSet {
+        ReceiverSet {
+            monitored: self.item.receivers().collect(),
+            authorized: self.authorized().into_iter().collect(),
+            children,
+        }
+    }
+}
+
+impl Mapped<FullViewingKey> {
+    /// Checks the index mapping, or its absence, against the rules that ZIP 316, ZIP 333 and
+    /// ZIP 48 define for the script pattern of the item. Accepts every mapping if this crate
+    /// does not support the script pattern.
+    pub(crate) fn check(&self) -> Result<(), ViewingKeyError> {
+        let start = match &self.item.0 {
+            Repr::SingleKey(_) => None,
+            Repr::Threshold(policy) => Some(policy.start()),
+            Repr::Unsupported(_) => return Ok(()),
+        };
+
+        let check_record = |index: u32, position: u32| {
+            if let Some(start) = start {
+                let child = start
+                    .to_u32()
+                    .checked_add(position)
+                    .and_then(PqKeyIndex::from_u32)
+                    .ok_or(ViewingKeyError::IndexNotPermitted(index))?;
+                if child.to_u32() != index {
+                    return Err(ViewingKeyError::ChildMismatch {
+                        diversifier_index: index,
+                        child,
+                    });
+                }
+            }
+            if index == PqKeyIndex::ZERO.to_u32() {
+                Ok(())
+            } else {
+                Err(ViewingKeyError::IndexNotPermitted(index))
+            }
+        };
+
+        match &self.index_mapping {
+            Some(mapping) => mapping
+                .records()
+                .iter()
+                .try_for_each(|r| check_record(r.diversifier_index(), r.array_index())),
+            None if start.is_some_and(|start| start != PqKeyIndex::ZERO) => {
+                Err(ViewingKeyError::MissingIndexMapping)
+            }
+            None => (0..self.item.entry_count()).try_for_each(|i| check_record(i, i)),
+        }
+    }
+
+    /// Returns the item and the index mapping of the incoming viewing key, or `None` if this
+    /// crate does not support the script pattern of the item.
+    pub(crate) fn to_incoming(&self) -> Option<Mapped<Zip273Receivers>> {
+        Some(Mapped {
+            item: self.item.receivers()?,
+            index_mapping: self.index_mapping.clone(),
+        })
+    }
+
+    /// Returns the receiver set of the full viewing key, or `None` if this crate does not
+    /// support the script pattern of the item.
+    ///
+    /// Preconditions: [`Self::check`] succeeds. The associations then cannot conflict. At most
+    /// one address is authorized, and the keys of a policy are distinct, so its receivers are too.
+    pub(crate) fn receiver_set(&self) -> Option<ReceiverSet> {
+        let incoming = self.to_incoming()?;
+        let children = match &self.item.0 {
+            Repr::Threshold(policy) => (policy.start().to_u32()..)
+                .map_while(PqKeyIndex::from_u32)
+                .zip(incoming.item.receivers())
+                .collect(),
+            // The child number of a single key is known only where the mapping defines an index.
+            _ => incoming.authorized().into_iter().collect(),
+        };
+        Some(incoming.receiver_set_with_children(children))
+    }
+
+    /// Returns whether this item gives its holder every capability that `other` gives.
+    pub(crate) fn subsumes(&self, other: &Self) -> bool {
+        self.item.covers_keys_of(&other.item)
+            && match (self.receiver_set(), other.receiver_set()) {
+                (Some(ours), Some(theirs)) => ours.subsumes(&theirs),
+                // Both items have the same encoding, so positions have the same meaning in both.
+                _ => self.defines_every_index_of(other),
+            }
+    }
+
+    /// Returns whether this mapping defines the same position as the mapping of `other` at every
+    /// index that the mapping of `other` defines.
+    ///
+    /// Preconditions: both items have the same entry count.
+    fn defines_every_index_of(&self, other: &Self) -> bool {
+        match (&self.index_mapping, &other.index_mapping) {
+            (None, None) => true,
+            (Some(ours), None) => {
+                ours.records().len() == self.item.entry_count() as usize
+                    && ours
+                        .records()
+                        .iter()
+                        .all(|r| r.diversifier_index() == r.array_index())
+            }
+            (_, Some(theirs)) => theirs.records().iter().all(|r| {
+                PqKeyIndex::from_u32(r.diversifier_index()).and_then(|j| self.position(j))
+                    == Some(r.array_index())
+            }),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Repr {
+    /// The external public keys of single-key addresses, in array order.
+    SingleKey(NonEmpty<PublicKey>),
+    /// The viewing export of a threshold policy.
+    Threshold(PolicyExport),
+    /// An item with a scheme or a script pattern that this crate does not support.
+    Unsupported(Zip273Fvk),
+}
+
+/// The post-quantum P2SH item of a unified full viewing key.
+///
+/// The item holds the public keys of a list of post-quantum P2SH receivers. A wallet can derive
+/// the receivers from an item with a supported script pattern: the single-key pattern of
+/// [ZIP 333] or the threshold pattern of [ZIP 48] Revision 1. An item with another scheme or
+/// script pattern is opaque.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[derive(Clone, PartialEq, Eq)]
+pub struct FullViewingKey(Repr);
+
+impl FullViewingKey {
+    /// Constructs the item for a list of single-key addresses.
+    ///
+    /// Preconditions: the keys are external keys of one ZIP 333 account.
+    ///
+    /// Inputs:
+    /// - `keys`: the public keys, in array order.
+    ///
+    /// Outputs: the item, or [`ViewingKeyError::Item`] if there are more than
+    /// [`Zip273Fvk::MAX_ENTRIES`] keys.
+    ///
+    /// Side effects: None.
+    pub fn single_key(keys: NonEmpty<PublicKey>) -> Result<Self, ViewingKeyError> {
+        let count = keys.len() as u64;
+        if count > u64::from(Zip273Fvk::MAX_ENTRIES) {
+            Err(ViewingKeyError::Item(Zip273FvkError::EntryCount(count)))
+        } else {
+            Ok(Self(Repr::SingleKey(keys)))
+        }
+    }
+
+    /// Constructs the item for the addresses of a threshold policy.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `policy`: the viewing export of the policy. For viewing alone, the export should
+    ///   disclose no key origin.
+    ///
+    /// Outputs: the item.
+    ///
+    /// Side effects: None.
+    pub fn threshold(policy: PolicyExport) -> Self {
+        Self(Repr::Threshold(policy))
+    }
+
+    /// Interprets the item of a parsed unified full viewing key.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: `item`: the parsed item.
+    ///
+    /// Outputs: the item. An item with an unsupported scheme or script pattern is accepted as
+    /// opaque data. A threshold policy names its network, and this function does not compare that
+    /// network with the network of the viewing key. Returns an error in these cases:
+    /// - [`ViewingKeyError::Policy`], if the threshold policy is malformed;
+    /// - [`ViewingKeyError::EntryCount`], if the entry count differs from the number of
+    ///   addresses that the threshold policy defines.
+    ///
+    /// Side effects: None.
+    pub fn from_item(item: &Zip273Fvk) -> Result<Self, ViewingKeyError> {
+        if item.scheme() != Zip273Scheme::BONSAI {
+            return Ok(Self(Repr::Unsupported(item.clone())));
+        }
+
+        match item.script_pattern() {
+            Zip273ScriptPattern::SINGLE_KEY => {
+                let (keys, _) = item.key_data().as_chunks::<PUBLIC_KEY_BYTES>();
+                let keys = keys.iter().copied().map(PublicKey::from_array).collect();
+                NonEmpty::from_vec(keys)
+                    .ok_or(ViewingKeyError::Item(Zip273FvkError::NoKeyData))
+                    .and_then(Self::single_key)
+            }
+            Zip273ScriptPattern::ZIP48_THRESHOLD => {
+                let policy = PolicyExport::decode_any_network(item.key_data())
+                    .map_err(ViewingKeyError::Policy)?;
+                let declared = item.entry_count();
+                let actual = policy.address_count();
+                if usize::try_from(declared) == Ok(actual) {
+                    Ok(Self::threshold(policy))
+                } else {
+                    Err(ViewingKeyError::EntryCount { declared, actual })
+                }
+            }
+            _ => Ok(Self(Repr::Unsupported(item.clone()))),
+        }
+    }
+
+    /// Checks that `network` is the network of the threshold policy in this item, if the item
+    /// holds one. The other items do not name a network.
+    pub(crate) fn check_network(&self, network: NetworkType) -> Result<(), ViewingKeyError> {
+        match &self.0 {
+            Repr::Threshold(policy) if policy.network() != canonical_network(network) => {
+                Err(ViewingKeyError::Policy(ExportError::Network))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Returns the item in the form that a unified full viewing key encodes.
+    pub(crate) fn to_item(&self) -> Result<Zip273Fvk, ViewingKeyError> {
+        let (pattern, key_data) = match &self.0 {
+            Repr::SingleKey(keys) => (
+                Zip273ScriptPattern::SINGLE_KEY,
+                keys.iter().flat_map(|key| *key.as_bytes()).collect(),
+            ),
+            Repr::Threshold(policy) => (Zip273ScriptPattern::ZIP48_THRESHOLD, policy.encode()),
+            Repr::Unsupported(item) => return Ok(item.clone()),
+        };
+        Zip273Fvk::from_parts(Zip273Scheme::BONSAI, pattern, self.entry_count(), &key_data)
+            .map_err(ViewingKeyError::Item)
+    }
+
+    /// Returns the number of receivers that the item describes.
+    pub fn entry_count(&self) -> u32 {
+        match &self.0 {
+            Repr::SingleKey(keys) => entry_count(keys.len()),
+            Repr::Threshold(policy) => entry_count(policy.address_count()),
+            Repr::Unsupported(item) => item.entry_count(),
+        }
+    }
+
+    /// Returns the public keys of an item for single-key addresses, in array order, and `None`
+    /// for any other item.
+    pub fn single_keys(&self) -> Option<&NonEmpty<PublicKey>> {
+        match &self.0 {
+            Repr::SingleKey(keys) => Some(keys),
+            _ => None,
+        }
+    }
+
+    /// Returns the viewing export of an item for a threshold policy, and `None` for any other
+    /// item.
+    pub fn policy(&self) -> Option<&PolicyExport> {
+        match &self.0 {
+            Repr::Threshold(policy) => Some(policy),
+            _ => None,
+        }
+    }
+
+    /// Returns whether this crate can derive the receivers of the item.
+    pub fn is_supported(&self) -> bool {
+        !matches!(self.0, Repr::Unsupported(_))
+    }
+
+    /// Derives the receivers that the item describes, as [ZIP 316] specifies.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the receivers, in array order, or `None` if [`Self::is_supported`] returns
+    /// `false`.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn receivers(&self) -> Option<Zip273Receivers> {
+        let receivers: Vec<_> = match &self.0 {
+            Repr::SingleKey(keys) => keys.iter().map(public_key_receiver).collect(),
+            Repr::Threshold(policy) => (policy.start().to_u32()..)
+                .map_while(|child| policy.threshold_body(PqKeyIndex::from_u32(child)?))
+                .map(|body| spend_body_receiver(&SpendBody::Threshold(body)))
+                .collect(),
+            Repr::Unsupported(_) => return None,
+        };
+        Zip273Receivers::from_receivers(&receivers)
+    }
+
+    /// Returns whether this item holds every public key and every disclosed origin of `other`,
+    /// for the same script.
+    fn covers_keys_of(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Repr::SingleKey(ours), Repr::SingleKey(theirs)) => {
+                let ours: BTreeSet<_> = ours.iter().map(PublicKey::as_bytes).collect();
+                theirs.iter().all(|key| ours.contains(key.as_bytes()))
+            }
+            (Repr::Threshold(ours), Repr::Threshold(theirs)) => {
+                let offset = theirs.start().to_u32().checked_sub(ours.start().to_u32());
+                ours.network() == theirs.network()
+                    && ours.required() == theirs.required()
+                    && ours.batches().len() == theirs.batches().len()
+                    && offset
+                        .and_then(|offset| usize::try_from(offset).ok())
+                        .is_some_and(|offset| {
+                            ours.batches()
+                                .iter()
+                                .zip(theirs.batches())
+                                .all(|(ours, theirs)| {
+                                    (theirs.cosigner().is_none()
+                                        || ours.cosigner() == theirs.cosigner())
+                                        && theirs.keys().iter().enumerate().all(|(i, key)| {
+                                            ours.keys().get(offset + i) == Some(key)
+                                        })
+                                })
+                        })
+            }
+            (Repr::Unsupported(ours), Repr::Unsupported(theirs)) => ours == theirs,
+            _ => false,
+        }
+    }
+}
+
+/// Converts the length of a list that a constructor has checked. Every constructor limits the
+/// length to [`Zip273Fvk::MAX_ENTRIES`].
+fn entry_count(len: usize) -> u32 {
+    u32::try_from(len).expect("the constructors limit the length to 2^31")
+}
+
+impl fmt::Debug for FullViewingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pattern = match &self.0 {
+            Repr::SingleKey(_) => "single-key",
+            Repr::Threshold(_) => "threshold",
+            Repr::Unsupported(_) => "unsupported",
+        };
+        f.debug_struct("FullViewingKey")
+            .field("pattern", &pattern)
+            .field("entry_count", &self.entry_count())
+            .field("keys", &"...")
+            .finish()
+    }
+}
+
+/// Checks that `associations` define at most one receiver for each index, and at most one index
+/// for each receiver.
+fn check_associations(
+    associations: impl IntoIterator<Item = (PqKeyIndex, Zip273Receiver)>,
+) -> Result<(), ReceiverConflict> {
+    let mut receivers = BTreeMap::new();
+    let mut indices = BTreeMap::new();
+    for (index, receiver) in associations {
+        if *receivers.entry(index).or_insert(receiver) != receiver {
+            return Err(ReceiverConflict::Index(index));
+        }
+        if *indices.entry(receiver).or_insert(index) != index {
+            return Err(ReceiverConflict::Receiver(receiver));
+        }
+    }
+    Ok(())
+}
+
+/// The post-quantum P2SH receivers that a wallet watches for one account or policy, and the
+/// addresses that the wallet may issue.
+///
+/// The set does not depend on the positions of the receivers in a viewing key, so a wallet can
+/// compare and merge viewing keys that list the receivers in different orders. It has three
+/// parts:
+///
+/// - the receivers to monitor;
+/// - the authorized addresses: pairs of a diversifier index and the receiver that the wallet may
+///   put in an address at that index;
+/// - the known child numbers: pairs of a child number and the receiver of the keys at that
+///   child. A known child number does not authorize an address.
+///
+/// The authorized addresses and the known child numbers together never associate two receivers
+/// with one index, or two indices with one receiver.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ReceiverSet {
+    monitored: BTreeSet<Zip273Receiver>,
+    authorized: BTreeMap<PqKeyIndex, Zip273Receiver>,
+    children: BTreeMap<PqKeyIndex, Zip273Receiver>,
+}
+
+/// The output holds the size of each part, and omits the receivers and the indices. Together, the
+/// receivers identify the payment addresses of one wallet.
+impl fmt::Debug for ReceiverSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReceiverSet")
+            .field("monitored", &self.monitored.len())
+            .field("authorized", &self.authorized.len())
+            .field("children", &self.children.len())
+            .finish()
+    }
+}
+
+impl ReceiverSet {
+    /// Constructs a set from its parts.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `monitored`: the receivers to monitor. The set also monitors every receiver of
+    ///   `authorized` and `children`.
+    /// - `authorized`: the diversifier index and the receiver of each authorized address.
+    /// - `children`: the child numbers that are known, each with its receiver.
+    ///
+    /// Outputs: the set, or a [`ReceiverConflict`] if `authorized` and `children` together
+    /// associate two receivers with one index, or two indices with one receiver.
+    ///
+    /// Side effects: None.
+    pub fn from_parts(
+        monitored: &[Zip273Receiver],
+        authorized: &[(PqKeyIndex, Zip273Receiver)],
+        children: &[(PqKeyIndex, Zip273Receiver)],
+    ) -> Result<Self, ReceiverConflict> {
+        let associations = authorized.iter().chain(children).copied();
+        check_associations(associations.clone())?;
+        Ok(Self {
+            monitored: monitored
+                .iter()
+                .copied()
+                .chain(associations.map(|(_, receiver)| receiver))
+                .collect(),
+            authorized: authorized.iter().copied().collect(),
+            children: children.iter().copied().collect(),
+        })
+    }
+
+    /// Returns the receivers to monitor.
+    pub fn monitored(&self) -> &BTreeSet<Zip273Receiver> {
+        &self.monitored
+    }
+
+    /// Returns the receiver of each authorized address, by the diversifier index of the address.
+    pub fn authorized(&self) -> &BTreeMap<PqKeyIndex, Zip273Receiver> {
+        &self.authorized
+    }
+
+    /// Returns the receiver at each known child number.
+    pub fn children(&self) -> &BTreeMap<PqKeyIndex, Zip273Receiver> {
+        &self.children
+    }
+
+    /// Merges two sets, as [ZIP 316] specifies for the merge of viewing key exports.
+    ///
+    /// The operation is commutative, associative and idempotent, so the result does not depend
+    /// on the order in which a wallet imports viewing keys.
+    ///
+    /// Preconditions: the caller has authenticated the source of both sets, and both sets are
+    /// for the same account or policy on the same network. The caller also checks that the
+    /// public keys of two full viewing keys agree, because a set does not hold public keys.
+    ///
+    /// Inputs:
+    /// - `other`: the set to merge with this set.
+    ///
+    /// Outputs: the union of each part, or a [`ReceiverConflict`] if the two sets contradict
+    /// each other.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn merge(&self, other: &Self) -> Result<Self, ReceiverConflict> {
+        let associations = |set: &Self| {
+            let pairs = set.authorized.iter().chain(&set.children);
+            pairs.map(|(i, r)| (*i, *r)).collect::<Vec<_>>()
+        };
+        check_associations(associations(self).into_iter().chain(associations(other)))?;
+
+        let union = |ours: &BTreeMap<_, _>, theirs: &BTreeMap<_, _>| {
+            ours.iter()
+                .chain(theirs)
+                .map(|(i, r)| (*i, *r))
+                .collect::<BTreeMap<PqKeyIndex, Zip273Receiver>>()
+        };
+        Ok(Self {
+            monitored: self.monitored.union(&other.monitored).copied().collect(),
+            authorized: union(&self.authorized, &other.authorized),
+            children: union(&self.children, &other.children),
+        })
+    }
+
+    /// Returns whether this set holds every monitored receiver, every authorized address and
+    /// every known child number of `other`.
+    pub fn subsumes(&self, other: &Self) -> bool {
+        let includes = |ours: &BTreeMap<PqKeyIndex, _>, theirs: &BTreeMap<_, Zip273Receiver>| {
+            theirs.iter().all(|(i, r)| ours.get(i) == Some(r))
+        };
+        self.monitored.is_superset(&other.monitored)
+            && includes(&self.authorized, &other.authorized)
+            && includes(&self.children, &other.children)
+    }
+}
+
 /// Proptest strategies for the types of this module.
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
-    use proptest::prelude::*;
+    use alloc::vec::Vec;
 
-    use super::PqKeyIndex;
+    use proptest::{collection, prelude::*, sample::subsequence};
+    use zcash_address::unified::{Zip273Receiver, Zip273Scheme};
+
+    use super::{PqKeyIndex, ReceiverSet};
 
     /// Returns a strategy that generates a [`PqKeyIndex`] below `bound`.
     ///
@@ -916,6 +1606,41 @@ pub mod testing {
     pub fn arb_pq_key_index(bound: u32) -> impl Strategy<Value = PqKeyIndex> {
         let bound = bound.clamp(1, PqKeyIndex::MAX.to_u32().saturating_add(1));
         (0..bound).prop_map(|i| PqKeyIndex::from_u32(i).expect("index is in range"))
+    }
+
+    /// The number of diversifier indices, and of receivers, that [`arb_receiver_set`] uses.
+    /// The number is small, so two generated sets often overlap and often conflict.
+    const UNIVERSE_SIZE: u8 = 4;
+
+    /// Generates a receiver set over a small number of indices and receivers.
+    pub fn arb_receiver_set() -> impl Strategy<Value = ReceiverSet> {
+        let receivers: Vec<_> = (0..UNIVERSE_SIZE)
+            .map(|byte| Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [byte; 32]))
+            .collect();
+        let max = usize::from(UNIVERSE_SIZE);
+        // Most generated associations agree with one fixed order, so many pairs of sets merge.
+        let order = prop_oneof![
+            3 => Just(receivers.clone()),
+            1 => Just(receivers.clone()).prop_shuffle(),
+        ];
+        (
+            subsequence(receivers, 0..=max),
+            order,
+            collection::vec((any::<bool>(), any::<bool>()), max),
+        )
+            .prop_map(|(monitored, order, parts)| {
+                let pairs = (0..).map_while(PqKeyIndex::from_u32).zip(order);
+                let (authorized, children): (Vec<_>, Vec<_>) = pairs
+                    .zip(parts)
+                    .map(|(pair, (is_authorized, is_child))| {
+                        (is_authorized.then_some(pair), is_child.then_some(pair))
+                    })
+                    .unzip();
+                let authorized: Vec<_> = authorized.into_iter().flatten().collect();
+                let children: Vec<_> = children.into_iter().flatten().collect();
+                ReceiverSet::from_parts(&monitored, &authorized, &children)
+                    .expect("the pairs come from one order of distinct receivers")
+            })
     }
 }
 
@@ -1940,5 +2665,313 @@ mod derivation_tests {
             alloc::format!("{signer:?}"),
             "SeedSigner { registered_keys: 0, .. }"
         );
+    }
+}
+
+#[cfg(test)]
+mod viewing_key_tests {
+    use alloc::vec::Vec;
+
+    use nonempty::NonEmpty;
+    use proptest::{collection, prelude::*};
+    use transparent::bundle::pq::bonsai::{PublicKey, testing::arb_public_key};
+    use zcash_address::unified::{
+        Zip273Fvk, Zip273IndexMapping, Zip273IndexRecord, Zip273Receiver, Zip273Scheme,
+        Zip273ScriptPattern,
+    };
+    use zcash_protocol::consensus::NetworkType;
+
+    use super::{
+        FullViewingKey, Mapped, PqKeyIndex, ReceiverConflict, ReceiverSet, ViewingKeyError,
+        public_key_receiver,
+        testing::arb_receiver_set,
+        zip48::{ExportError, PolicyExport, encoding_examples, testing::arb_wallet_policy},
+    };
+
+    fn index(i: u32) -> PqKeyIndex {
+        PqKeyIndex::from_u32(i).expect("the index is below 2^31")
+    }
+
+    /// The mapping with the given pairs of a diversifier index and an array index.
+    fn mapping(pairs: &[(u32, u32)]) -> Zip273IndexMapping {
+        let records: Vec<_> = pairs
+            .iter()
+            .map(|(j, i)| Zip273IndexRecord::from_parts(*j, *i).expect("the index is in range"))
+            .collect();
+        Zip273IndexMapping::from_records(&records).expect("the records are in order")
+    }
+
+    /// The viewing export of ZIP 48 with the given hexadecimal encoding.
+    fn example(hex: &str) -> PolicyExport {
+        PolicyExport::decode(NetworkType::Test, &hex::decode(hex).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn debug_output_of_a_receiver_set_and_of_a_conflict_omits_the_receivers() {
+        let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [0xAB; 32]);
+        let pairs = [(index(0), receiver)];
+        let set = ReceiverSet::from_parts(&[receiver], &pairs, &pairs).unwrap();
+        let conflict = ReceiverSet::from_parts(&[], &pairs, &[(index(1), receiver)]).unwrap_err();
+
+        assert_eq!(
+            alloc::format!("{set:?}"),
+            "ReceiverSet { monitored: 1, authorized: 1, children: 1 }"
+        );
+        assert_eq!(conflict, ReceiverConflict::Receiver(receiver));
+        assert_eq!(alloc::format!("{conflict:?}"), "Receiver(\"...\")");
+    }
+
+    fn single_keys(count: u8) -> FullViewingKey {
+        let keys = (0..count).map(|byte| PublicKey::from_array([byte; 40]));
+        FullViewingKey::single_key(NonEmpty::collect(keys).unwrap()).unwrap()
+    }
+
+    fn check(
+        item: &FullViewingKey,
+        index_mapping: Option<Zip273IndexMapping>,
+    ) -> Result<(), ViewingKeyError> {
+        Mapped {
+            item: item.clone(),
+            index_mapping,
+        }
+        .check()
+    }
+
+    proptest! {
+        #[test]
+        fn a_single_key_item_survives_its_encoding_and_gives_the_receiver_of_each_key(
+            keys in collection::vec(arb_public_key(), 1..=5),
+        ) {
+            let exp_receivers: Vec<_> = keys.iter().map(public_key_receiver).collect();
+            let exp_item =
+                FullViewingKey::single_key(NonEmpty::from_vec(keys).unwrap()).unwrap();
+
+            let encoded = exp_item.to_item().unwrap();
+            let item = FullViewingKey::from_item(&encoded).unwrap();
+            let receivers: Vec<_> = item.receivers().unwrap().receivers().collect();
+
+            prop_assert_eq!(&item, &exp_item);
+            prop_assert_eq!(receivers, exp_receivers);
+        }
+
+        #[test]
+        fn a_threshold_item_gives_the_commitments_of_its_policy(policy in arb_wallet_policy()) {
+            let exp_commitments: Vec<_> = policy
+                .address_indices()
+                .map(|i| *policy.commitment(i).unwrap().as_bytes())
+                .collect();
+            let last = policy.address_indices().last().unwrap();
+            let exp_item = FullViewingKey::threshold(
+                policy.export_range(PqKeyIndex::ZERO..=last, |_| false).unwrap(),
+            );
+
+            let encoded = exp_item.to_item().unwrap();
+            let item = FullViewingKey::from_item(&encoded).unwrap();
+            let commitments: Vec<_> = item
+                .receivers()
+                .unwrap()
+                .receivers()
+                .map(|receiver| *receiver.commitment())
+                .collect();
+
+            prop_assert_eq!(&item, &exp_item);
+            prop_assert_eq!(commitments, exp_commitments);
+        }
+
+        #[test]
+        fn the_merge_of_two_sets_does_not_depend_on_their_order(
+            a in arb_receiver_set(),
+            b in arb_receiver_set(),
+        ) {
+            let ab = a.merge(&b);
+            let ba = b.merge(&a);
+
+            prop_assert_eq!(ab.is_ok(), ba.is_ok());
+            prop_assert_eq!(ab.ok(), ba.ok());
+        }
+
+        #[test]
+        fn the_merge_of_three_sets_does_not_depend_on_their_grouping(
+            a in arb_receiver_set(),
+            b in arb_receiver_set(),
+            c in arb_receiver_set(),
+        ) {
+            let left = a.merge(&b).and_then(|ab| ab.merge(&c)).ok();
+            let right = b.merge(&c).and_then(|bc| a.merge(&bc)).ok();
+
+            prop_assert_eq!(left, right);
+        }
+
+        #[test]
+        fn a_set_subsumes_another_exactly_when_the_merge_adds_nothing(
+            a in arb_receiver_set(),
+            b in arb_receiver_set(),
+        ) {
+            let merged = a.merge(&b);
+
+            prop_assert_eq!(a.subsumes(&b), merged.as_ref() == Ok(&a));
+            if let Ok(merged) = merged {
+                prop_assert!(merged.subsumes(&a) && merged.subsumes(&b));
+            }
+            prop_assert_eq!(a.merge(&a), Ok(a));
+        }
+    }
+
+    #[test]
+    fn a_threshold_item_belongs_only_to_the_network_that_its_policy_names() {
+        let item = FullViewingKey::threshold(example(encoding_examples::POLICY));
+        let encoded = item.to_item().unwrap();
+
+        let parsed = FullViewingKey::from_item(&encoded).unwrap();
+
+        assert_eq!(parsed, item);
+        assert_eq!(
+            parsed.check_network(NetworkType::Main),
+            Err(ViewingKeyError::Policy(ExportError::Network))
+        );
+        assert_eq!(parsed.check_network(NetworkType::Test), Ok(()));
+        assert_eq!(parsed.check_network(NetworkType::Regtest), Ok(()));
+    }
+
+    #[test]
+    fn an_entry_count_that_counts_the_longest_key_list_is_rejected() {
+        // The first cosigner of the example has two keys, and the second cosigner has one.
+        let policy = hex::decode(encoding_examples::POLICY).unwrap();
+        let encoded = Zip273Fvk::from_parts(
+            Zip273Scheme::BONSAI,
+            Zip273ScriptPattern::ZIP48_THRESHOLD,
+            2,
+            &policy,
+        )
+        .unwrap();
+
+        assert_eq!(
+            FullViewingKey::from_item(&encoded),
+            Err(ViewingKeyError::EntryCount {
+                declared: 2,
+                actual: 1
+            })
+        );
+    }
+
+    #[test]
+    fn a_mapping_is_accepted_only_if_it_authorizes_index_0_or_no_index() {
+        let one = single_keys(1);
+        let two = single_keys(2);
+
+        assert_eq!(check(&one, None), Ok(()));
+        assert_eq!(check(&two, Some(mapping(&[]))), Ok(()));
+        assert_eq!(check(&two, Some(mapping(&[(0, 1)]))), Ok(()));
+        assert_eq!(
+            check(&two, None),
+            Err(ViewingKeyError::IndexNotPermitted(1))
+        );
+        assert_eq!(
+            check(&two, Some(mapping(&[(1, 1)]))),
+            Err(ViewingKeyError::IndexNotPermitted(1))
+        );
+    }
+
+    #[test]
+    fn a_policy_that_starts_at_child_9_is_accepted_only_with_an_empty_mapping() {
+        let item = FullViewingKey::threshold(example(encoding_examples::PARTIAL));
+
+        assert_eq!(check(&item, Some(mapping(&[]))), Ok(()));
+        assert_eq!(
+            check(&item, None),
+            Err(ViewingKeyError::MissingIndexMapping)
+        );
+        assert_eq!(
+            check(&item, Some(mapping(&[(9, 0)]))),
+            Err(ViewingKeyError::IndexNotPermitted(9))
+        );
+        assert_eq!(
+            check(&item, Some(mapping(&[(0, 0)]))),
+            Err(ViewingKeyError::ChildMismatch {
+                diversifier_index: 0,
+                child: index(9)
+            })
+        );
+    }
+
+    #[test]
+    fn an_unsupported_item_accepts_every_mapping_and_gives_no_receivers() {
+        let encoded = Zip273Fvk::from_parts(
+            Zip273Scheme::BONSAI,
+            Zip273ScriptPattern::from_u8(0xFF),
+            Zip273Fvk::MAX_ENTRIES,
+            &[7],
+        )
+        .unwrap();
+        let item = FullViewingKey::from_item(&encoded).unwrap();
+        let with = |index_mapping| Mapped {
+            item: item.clone(),
+            index_mapping,
+        };
+        let implicit = with(None);
+        let sparse = with(Some(mapping(&[(5, 7)])));
+        let empty = with(Some(mapping(&[])));
+
+        assert_eq!(item.receivers(), None);
+        assert_eq!(item.to_item().as_ref(), Ok(&encoded));
+        for mapped in [&implicit, &sparse, &empty] {
+            assert_eq!(mapped.check(), Ok(()));
+            assert!(mapped.subsumes(mapped));
+            assert!(mapped.subsumes(&empty));
+        }
+        assert!(!implicit.subsumes(&sparse));
+        assert!(!sparse.subsumes(&implicit));
+        assert!(!empty.subsumes(&sparse));
+    }
+
+    #[test]
+    fn a_longer_export_of_a_policy_subsumes_a_shorter_one_that_starts_later() {
+        proptest!(|(policy in arb_wallet_policy())| {
+            let last = policy.address_indices().last().unwrap();
+            let export = |start, disclose: bool| Mapped {
+                item: FullViewingKey::threshold(
+                    policy.export_range(start..=last, |_| disclose).unwrap(),
+                ),
+                index_mapping: Some(mapping(&[])),
+            };
+            let all = export(PqKeyIndex::ZERO, false);
+            let tail = export(last, false);
+
+            prop_assert!(all.subsumes(&tail));
+            prop_assert_eq!(tail.subsumes(&all), last == PqKeyIndex::ZERO);
+            prop_assert!(export(last, true).subsumes(&tail));
+            prop_assert!(!all.subsumes(&export(last, true)));
+        });
+    }
+
+    #[test]
+    fn overlapping_exports_for_monitoring_merge_without_authority() {
+        // The example of ZIP 316: one export covers children 9 and 10, another covers children
+        // 10 and 11, and both have empty mappings.
+        let receiver = |byte| Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [byte; 32]);
+        let at = |child: u8| (index(child.into()), receiver(child));
+        let first = ReceiverSet::from_parts(&[], &[], &[at(9), at(10)]).unwrap();
+        let second = ReceiverSet::from_parts(&[], &[], &[at(10), at(11)]).unwrap();
+
+        let merged = first.merge(&second).unwrap();
+
+        assert_eq!(Ok(&merged), second.merge(&first).as_ref());
+        assert_eq!(merged.monitored().len(), 3);
+        assert!(merged.authorized().is_empty());
+    }
+
+    #[test]
+    fn a_known_child_number_conflicts_with_authority_at_another_index_in_either_order() {
+        let receiver = |byte| Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [byte; 32]);
+        let known = ReceiverSet::from_parts(&[], &[], &[(index(9), receiver(9))]).unwrap();
+        let other_index = ReceiverSet::from_parts(&[], &[(index(0), receiver(9))], &[]).unwrap();
+        let other_receiver = ReceiverSet::from_parts(&[], &[(index(9), receiver(1))], &[]).unwrap();
+
+        let exp_receiver = Err(ReceiverConflict::Receiver(receiver(9)));
+        let exp_index = Err(ReceiverConflict::Index(index(9)));
+        assert_eq!(known.merge(&other_index), exp_receiver);
+        assert_eq!(other_index.merge(&known), exp_receiver);
+        assert_eq!(known.merge(&other_receiver), exp_index);
+        assert_eq!(other_receiver.merge(&known), exp_index);
     }
 }

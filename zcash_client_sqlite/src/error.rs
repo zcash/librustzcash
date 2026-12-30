@@ -13,7 +13,7 @@ use shardtree::error::ShardTreeError;
 
 #[cfg(feature = "transparent-key-import")]
 use uuid::Uuid;
-use zcash_address::ParseError;
+use zcash_address::{ParseError, unified::Typecode};
 use zcash_client_backend::data_api::NoteFilter;
 use zcash_client_backend::data_api::PutBlocksError as WalletPutBlocksError;
 use zcash_client_backend::data_api::error::RewindError;
@@ -133,6 +133,11 @@ pub enum SqliteClientError {
     /// `zcash_keys` cannot derive an incoming viewing key from the full viewing key of an
     /// account, so the wallet cannot detect every payment to the account.
     UnsupportedViewingKey(IncomingViewingKeyError),
+
+    /// The viewing key of an account holds an item with this typecode, and the wallet database
+    /// cannot store the item. The item is a post-quantum P2SH item of a full viewing key, or an
+    /// index mapping of post-quantum P2SH receivers.
+    UnsupportedViewingKeyItem(Typecode),
 
     /// The account for which information was requested does not belong to the wallet.
     AccountUnknown,
@@ -639,6 +644,10 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::AddressGeneration(e) => write!(f, "{e}"),
             SqliteClientError::UnifiedEncoding(e) => write!(f, "{e}"),
             SqliteClientError::UnsupportedViewingKey(e) => write!(f, "{e}"),
+            SqliteClientError::UnsupportedViewingKeyItem(t) => write!(
+                f,
+                "The wallet database cannot store a viewing key with an item of type {t:?}"
+            ),
             SqliteClientError::AccountUnknown => write!(
                 f,
                 "The account with the given ID does not belong to this wallet."
