@@ -77,9 +77,11 @@ Example:
 Co-Authored-By: Claude <noreply@anthropic.com>
 ```
 #### Issues and Pull Requests
-If AI tools were used in preparation of a GitHub issue, a Pull Request or comments on 
-Issues or Pull Requests, the contributor creating the Issue, Pull Request or comment
-MUST include `Co-Authored-By:` metadata in the commit message identifying the AI system. 
+If AI tools were used in the preparation of a GitHub issue, a pull request description,
+or a comment on an issue or pull request, the contributor who posts it MUST say so in
+its text and identify the AI system, for example with a closing line such as
+"Drafted with Claude Code assistance." The commits of a pull request carry the
+`Co-Authored-By:` metadata described above.
 The contributor is the sole responsible author — "the AI generated it" is not a justification
 during review. The contributor is responsible for ensuring that GitHub issues, Pull Requests
 and comments authored by them with assistance of AI fully adhere to [CONTRIBUTING.md] and 
