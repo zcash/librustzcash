@@ -12,7 +12,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::fmt;
+use core::{fmt, ops::RangeInclusive};
 
 use blake2b_simd::Params;
 use nonempty::NonEmpty;
@@ -353,6 +353,29 @@ impl WalletPolicy {
             .keys()
             .copied()
             .filter(|index| self.cosigners.iter().all(|c| c.keys.contains_key(index)))
+    }
+
+    /// Returns the first range of consecutive children at which every cosigner has a key.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the range from the lowest child of [`Self::address_indices`] to the last child
+    /// before the next gap, or `None` if the policy has an address at no child.
+    /// [`Self::export_range`] accepts the range.
+    ///
+    /// Side effects: None.
+    pub fn first_address_range(&self) -> Option<RangeInclusive<PqKeyIndex>> {
+        let mut children = self.address_indices();
+        let start = children.next()?;
+        let end = (start.to_u32()..)
+            .skip(1)
+            .zip(children)
+            .take_while(|(next, child)| *next == child.to_u32())
+            .last()
+            .map_or(start, |(_, child)| child);
+        Some(start..=end)
     }
 
     /// Returns the threshold body of the address at key index `index`, or `None` if the
@@ -1032,6 +1055,45 @@ mod tests {
                 exp_keys.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
                 prop_assert_eq!(body.keys(), &exp_keys[..]);
             }
+        }
+
+        #[test]
+        fn a_policy_whose_addresses_have_gaps_exports_the_first_range_of_addresses(
+            (lists, required) in arb_key_lists(MIN_COSIGNERS..=MAX_COSIGNERS, 1..=MAX_GENERATED_KEYS)
+                .prop_flat_map(|lists| {
+                    let cosigners = u8::try_from(lists.len()).unwrap();
+                    (Just(lists), 1..=cosigners)
+                }),
+            start in 0..MAX_GENERATED_KEYS,
+            gap in 1..MAX_GENERATED_KEYS,
+        ) {
+            let ids = lists.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            let shortest = lists.iter().map(|(_, keys)| keys.len()).min().unwrap();
+            let empty = WalletPolicy::new(NetworkType::Test, required, &ids).unwrap();
+            for first_len in 1..=shortest {
+                // Each cosigner has two ranges of keys, with `gap` children between them.
+                let second_start = start + first_len + gap;
+                let batches = lists
+                    .iter()
+                    .flat_map(|(id, keys)| {
+                        let (first, second) = keys[..shortest].split_at(first_len);
+                        let first = key_batch(*id, start, first);
+                        let second = (!second.is_empty())
+                            .then(|| key_batch(*id, second_start, second));
+                        [Some(first)].into_iter().chain([second]).flatten()
+                    })
+                    .collect::<Vec<_>>();
+                let policy = empty.extend(&batches).unwrap();
+                let exp_start = key_index(u32::try_from(start).unwrap());
+                let exp_end = key_index(u32::try_from(start + first_len - 1).unwrap());
+
+                let range = policy.first_address_range().unwrap();
+                let export = policy.export_range(range.clone(), |_| false).unwrap();
+
+                prop_assert_eq!(range, exp_start..=exp_end);
+                prop_assert_eq!(export.address_count(), first_len);
+            }
+            prop_assert_eq!(empty.first_address_range(), None);
         }
 
         #[test]
