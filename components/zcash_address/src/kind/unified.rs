@@ -78,10 +78,9 @@ pub enum DataTypecode {
     /// consumer accepts a Revision 0 address that holds the item beside an Orchard item,
     /// if the address is otherwise valid.
     ///
-    /// A container that holds an item of this typecode cannot also hold a Sapling item. An
-    /// address that holds an item of this typecode cannot also hold a P2PKH or P2SH item. A
-    /// viewing key can hold one P2PKH or P2SH item beside it, if the key also holds a
-    /// [`MetadataItem::Zip273IndexMapping`].
+    /// An address that holds an item of this typecode cannot also hold a Sapling, P2PKH or
+    /// P2SH item. A viewing key can hold a Sapling item beside it, and can hold one P2PKH or
+    /// P2SH item beside it if the key also holds a [`MetadataItem::Zip273IndexMapping`].
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
