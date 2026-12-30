@@ -106,47 +106,29 @@ instance (sc : SearchContext) : Decidable sc.RequiredBundlesUsable :=
   inferInstanceAs (Decidable (∀ x,
     (sc.layout.style x).requiresBundle (sc.layout.padding x) = true → sc.usable x = true))
 
-/-- Whether the value pool `x` fails the check of the required bundles. The argument `sc` is the
-fixed context, and `x` is the value pool. The result is `true` exactly when the padding of the
-caller requires the bundle of `x` and `x` is not usable. -/
-def requiredNotUsable (sc : SearchContext) (x : Pool) : Bool :=
-  (sc.layout.style x).requiresBundle (sc.layout.padding x) && !sc.usable x
-
-/-- The value pool `x` does not fail the check of the required bundles exactly when `x` is usable
-whenever the padding of the caller requires its bundle. -/
-theorem requiredNotUsable_eq_false_iff (sc : SearchContext) (x : Pool) :
-    sc.requiredNotUsable x = false ↔
-      ((sc.layout.style x).requiresBundle (sc.layout.padding x) = true → sc.usable x = true) := by
-  unfold requiredNotUsable
-  generalize (sc.layout.style x).requiresBundle (sc.layout.padding x) = req
-  generalize sc.usable x = u
-  cases req <;> cases u <;> decide
-
 /-- The first value pool, in the pool order, that fails the check of the required bundles. The
 argument `sc` is the fixed context. The result is `some x` for the first value pool `x` of
-`Pool.all` with `sc.requiredNotUsable x = true`, and `none` when no value pool fails the
-check. -/
+`Pool.all` whose bundle the padding of the caller requires and that is not usable, and `none` when
+there is no such value pool. -/
 def firstRequiredNotUsable? (sc : SearchContext) : Option Pool :=
-  Pool.first? sc.requiredNotUsable
+  Pool.firstFailing? fun x =>
+    (sc.layout.style x).requiresBundle (sc.layout.padding x) = true → sc.usable x = true
 
 /-- No value pool fails the check of the required bundles exactly when the check passes. -/
 theorem firstRequiredNotUsable?_eq_none_iff (sc : SearchContext) :
-    sc.firstRequiredNotUsable? = none ↔ sc.RequiredBundlesUsable := by
-  rw [firstRequiredNotUsable?, Pool.first?_eq_none_iff]
-  exact forall_congr' fun x => sc.requiredNotUsable_eq_false_iff x
+    sc.firstRequiredNotUsable? = none ↔ sc.RequiredBundlesUsable :=
+  Pool.firstFailing?_eq_none_iff _
 
-/-- The value pool `x` is the first value pool that fails the check of the required bundles
-exactly when the padding of the caller requires the bundle of `x`, `x` is not usable, and every
-value pool before `x` in the pool order passes the check. -/
+/-- The value pool `x` is the first value pool that fails the check of the required bundles exactly
+when the padding of the caller requires the bundle of `x`, `x` is not usable, and every value pool
+before `x` in the pool order passes the check. -/
 theorem firstRequiredNotUsable?_eq_some_iff (sc : SearchContext) (x : Pool) :
     sc.firstRequiredNotUsable? = some x ↔
-      sc.requiredNotUsable x = true ∧
+      ((sc.layout.style x).requiresBundle (sc.layout.padding x) = true ∧ sc.usable x = false) ∧
         ∀ y, y.index < x.index →
-          ((sc.layout.style y).requiresBundle (sc.layout.padding y) = true →
-            sc.usable y = true) := by
-  rw [firstRequiredNotUsable?, Pool.first?_eq_some_iff]
-  exact and_congr Iff.rfl
-    (forall_congr' fun y => imp_congr Iff.rfl (sc.requiredNotUsable_eq_false_iff y))
+          (sc.layout.style y).requiresBundle (sc.layout.padding y) = true → sc.usable y = true := by
+  rw [firstRequiredNotUsable?, Pool.firstFailing?_eq_some_iff, Decidable.not_imp_iff_and_not,
+    Bool.not_eq_true]
 
 /-- The check that the change strategy lists a change mode for some potential attempt. The argument
 `sc` is the fixed context. The proposition is that for some potential attempt `p` of

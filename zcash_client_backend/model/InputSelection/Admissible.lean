@@ -101,18 +101,15 @@ result is `some x` for the first value pool `x` of `Pool.all` for which
 `none` when rule V2 holds at every value pool. -/
 def RuleContext.firstRuleV2Failure? (ctx : RuleContext) (c : Candidate) (m : ChangeMode)
     (r : Nat) : Option Pool :=
-  Pool.first? fun x =>
-    !decide (RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r x)
+  Pool.firstFailing? (RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r)
 
 /-- `ctx.firstRuleV2Failure? c m r` is `none` exactly when rule V2 holds for the surplus
 `r`. -/
 theorem RuleContext.firstRuleV2Failure?_eq_none_iff (ctx : RuleContext) (c : Candidate)
     (m : ChangeMode) (r : Nat) :
     ctx.firstRuleV2Failure? c m r = none ↔
-      RuleV2 ctx.closures c.counts c.totals ctx.payouts m.destination r := by
-  unfold firstRuleV2Failure? RuleV2
-  rw [Pool.first?_eq_none_iff]
-  simp only [Bool.not_eq_eq_eq_not, Bool.not_false, decide_eq_true_eq]
+      RuleV2 ctx.closures c.counts c.totals ctx.payouts m.destination r :=
+  Pool.firstFailing?_eq_none_iff _
 
 /-- `ctx.firstRuleV2Failure? c m r` is `some x` exactly when rule V2 for the surplus `r`
 fails at `x` and holds at every value pool before `x` in the pool order. -/
@@ -121,11 +118,8 @@ theorem RuleContext.firstRuleV2Failure?_eq_some_iff (ctx : RuleContext) (c : Can
     ctx.firstRuleV2Failure? c m r = some x ↔
       (¬ RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r x ∧
         ∀ y, y.index < x.index →
-          RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r y) := by
-  unfold firstRuleV2Failure?
-  rw [Pool.first?_eq_some_iff]
-  simp only [Bool.not_eq_eq_eq_not, Bool.not_true, Bool.not_false, decide_eq_false_iff_not,
-    decide_eq_true_eq]
+          RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r y) :=
+  Pool.firstFailing?_eq_some_iff _ x
 
 /-! ## Admissible and sufficient candidates -/
 

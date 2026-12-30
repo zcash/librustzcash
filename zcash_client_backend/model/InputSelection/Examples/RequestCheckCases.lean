@@ -67,8 +67,9 @@ def twoFailSearch : SearchContext :=
 neither is usable. The first value pool in the pool order that fails is Orchard, and the error of
 the request holds Orchard. -/
 example :
-    twoFailSearch.requiredNotUsable .orchard = true ∧
-      twoFailSearch.requiredNotUsable .ironwood = true ∧
+    (∀ x ∈ [Pool.orchard, .ironwood],
+      (twoFailSearch.layout.style x).requiresBundle (twoFailSearch.layout.padding x) = true ∧
+        twoFailSearch.usable x = false) ∧
       twoFailSearch.firstRequiredNotUsable? = some .orchard ∧
       twoFailSearch.checkError? = some (.requiredBundleNotUsable .orchard) ∧
       twoFailSearch.runRequestReport (unlockedLists (fun _ => []) (fun _ => [])) =

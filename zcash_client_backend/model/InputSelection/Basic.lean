@@ -119,6 +119,26 @@ theorem first?_eq_some_iff (p : Pool → Bool) (x : Pool) :
   cases hs : p sapling <;> cases ho : p orchard <;> cases hi : p ironwood <;>
     cases x <;> simp [first?, all, index, hs, ho, hi]
 
+/-- The first value pool in the pool order at which a proposition does not hold. The argument `P` is
+the proposition for each value pool. The result is `some x` for the first value pool `x` of
+`Pool.all` for which `P x` does not hold, and `none` when `P` holds at every value pool. -/
+def firstFailing? (P : Pool → Prop) [DecidablePred P] : Option Pool :=
+  first? fun x => !decide (P x)
+
+/-- `Pool.firstFailing? P` is `none` exactly when `P` holds at every value pool. -/
+theorem firstFailing?_eq_none_iff (P : Pool → Prop) [DecidablePred P] :
+    firstFailing? P = none ↔ ∀ x, P x := by
+  rw [firstFailing?, first?_eq_none_iff]
+  simp only [Bool.not_eq_eq_eq_not, Bool.not_false, decide_eq_true_eq]
+
+/-- `Pool.firstFailing? P` is `some x` exactly when `P` does not hold at `x` and holds at every
+value pool before `x` in the pool order. -/
+theorem firstFailing?_eq_some_iff (P : Pool → Prop) [DecidablePred P] (x : Pool) :
+    firstFailing? P = some x ↔ ¬ P x ∧ ∀ y, y.index < x.index → P y := by
+  rw [firstFailing?, first?_eq_some_iff]
+  simp only [Bool.not_eq_eq_eq_not, Bool.not_true, Bool.not_false, decide_eq_false_iff_not,
+    decide_eq_true_eq]
+
 end Pool
 
 /-! ## Sets of value pools -/
