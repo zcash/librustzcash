@@ -18,7 +18,7 @@ use tokio_rustls::{
     TlsConnector,
     rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
-use tor_rtcompat::PreferredRuntime;
+use tor_rtcompat::tokio::TokioRustlsRuntime;
 use tracing::{debug, error};
 
 use super::{Client, Error, Timeouts, crypto_provider};
@@ -344,7 +344,7 @@ impl Client {
 }
 
 async fn one_http_request<B>(
-    tor_client: &TorClient<PreferredRuntime>,
+    tor_client: &TorClient<TokioRustlsRuntime>,
     timeouts: &Timeouts,
     url: Uri,
     request: impl FnOnce(Builder) -> Builder,
@@ -443,7 +443,7 @@ where
         .map_err(HttpError::from)?;
 
     // Spawn a task to poll the connection and drive the HTTP state.
-    PreferredRuntime::current()?
+    TokioRustlsRuntime::current()?
         .spawn(async move {
             if let Err(e) = connection.await {
                 error!("Connection failed: {}", e);

@@ -4,7 +4,7 @@ use std::{fmt, io, path::Path, sync::Arc, time::Duration};
 
 use arti_client::{TorClient, config::TorClientConfigBuilder};
 use rustls::crypto::CryptoProvider;
-use tor_rtcompat::PreferredRuntime;
+use tor_rtcompat::tokio::TokioRustlsRuntime;
 use tracing::debug;
 
 #[cfg(feature = "tor-aws-lc-rs")]
@@ -165,7 +165,7 @@ impl Timeouts {
 /// A Tor client that exposes capabilities designed for Zcash wallets.
 #[derive(Clone)]
 pub struct Client {
-    inner: Arc<TorClient<PreferredRuntime>>,
+    inner: Arc<TorClient<TokioRustlsRuntime>>,
     timeouts: Timeouts,
 }
 
@@ -189,13 +189,11 @@ impl Client {
     /// installed one, this installs a provider of `rustls` as the process default:
     ///
     /// - With the `tor-aws-lc-rs` feature (enabled by the `tor` feature), the `aws-lc-rs`
-    ///   provider. It offers the hybrid post-quantum key exchange group `X25519MLKEM768`
-    ///   first, followed by the classical groups X25519, P-256 and P-384. This crate
-    ///   requires `rustls` 0.23.48 or later, the first release that orders these groups so
-    ///   regardless of its features.
-    /// - Otherwise, with the `tor-ring` feature, the `ring` provider. It offers only the
-    ///   classical key exchange groups X25519, P-256 and P-384. `rustls` deprecates this
-    ///   provider because it has no post-quantum key exchange.
+    ///   provider. The client offers the hybrid key exchange group `X25519MLKEM768`
+    ///   first, followed by classical groups.
+    /// - Otherwise, with the `tor-ring` feature, the `ring` provider. The client offers
+    ///   only classical groups. `rustls` deprecates this provider because it has no
+    ///   post-quantum key exchange.
     /// - Otherwise, no provider: this returns [`Error::MissingCryptoProvider`].
     ///
     /// To use another provider, install it with [`CryptoProvider::install_default`] before
@@ -236,7 +234,7 @@ impl Client {
             let _provider_already_installed = provider.install_default();
         }
 
-        let runtime = PreferredRuntime::current()?;
+        let runtime = TokioRustlsRuntime::current()?;
 
         if !tokio::fs::try_exists(tor_dir).await? {
             return Err(Error::MissingTorDirectory);
@@ -393,10 +391,20 @@ impl From<arti_client::Error> for Error {
 
 #[cfg(test)]
 mod tests {
-    use super::fallback_provider;
+    use arti_client::TorClient;
+    use tor_rtcompat::tokio::TokioRustlsRuntime;
+
+    use super::Client;
+
+    #[cfg(not(any(feature = "tor-ring", feature = "tor-aws-lc-rs")))]
+    use super::Error;
 
     #[cfg(any(feature = "tor-ring", feature = "tor-aws-lc-rs"))]
-    use rustls::NamedGroup;
+    use {super::fallback_provider, rustls::NamedGroup};
+
+    // Arti prefers native TLS when another dependency enables it. Check the relay
+    // runtime at compile time without bootstrapping a client.
+    const _: fn(&Client) -> &TorClient<TokioRustlsRuntime> = |client| &client.inner;
 
     #[cfg(feature = "tor-aws-lc-rs")]
     #[test]
@@ -433,10 +441,12 @@ mod tests {
     }
 
     #[cfg(not(any(feature = "tor-ring", feature = "tor-aws-lc-rs")))]
-    #[test]
-    fn custom_provider_has_no_fallback() {
-        let provider = fallback_provider();
+    #[tokio::test]
+    async fn create_without_a_provider_returns_missing_crypto_provider() {
+        let tor_dir = tempfile::tempdir().unwrap();
 
-        assert!(provider.is_none());
+        let result = Client::create(tor_dir.path(), |_| {}).await;
+
+        assert!(matches!(result, Err(Error::MissingCryptoProvider)));
     }
 }
