@@ -144,6 +144,32 @@ pub(super) fn indices_from_minimal(p: Params, minimal: &[u8]) -> Option<Vec<u32>
         return None;
     }
 
+    if (p.n, p.k) == (200, 9) {
+        // The length check guarantees 64 complete 21-byte groups, so no
+        // trailing bytes can be skipped. Every 21-bit pattern encodes an
+        // index; the caller checks whether the decoded proof is valid.
+        let mut indices = Vec::with_capacity(512);
+        for group in minimal.chunks_exact(21) {
+            // Each window ends at or after its index's last bit. Use the
+            // final four bytes for the last index, never reading past a group.
+            let index = |start: usize, shift: u32| {
+                let word = u32::from_be_bytes(group[start..start + 4].try_into().unwrap());
+                (word >> shift) & 0x1f_ffff
+            };
+            indices.extend_from_slice(&[
+                index(0, 11),
+                index(2, 6),
+                index(5, 9),
+                index(7, 4),
+                index(10, 7),
+                index(13, 10),
+                index(15, 5),
+                index(17, 0),
+            ]);
+        }
+        return Some(indices);
+    }
+
     assert!((c_bit_len + 1).div_ceil(8) <= size_of::<u32>());
     let len_indices = u32::BITS as usize * minimal.len() / (c_bit_len + 1);
     let byte_pad = size_of::<u32>() - (c_bit_len + 1).div_ceil(8);
@@ -165,6 +191,33 @@ mod tests {
     use crate::minimal::minimal_from_indices;
 
     use super::{Params, compress_array, expand_array, indices_from_minimal};
+
+    #[test]
+    fn canonical_indices_match_expansion_at_every_bit_offset() {
+        let p = Params::new(200, 9).unwrap();
+        let mut proof = [0u8; 1344];
+        // Walk one bit through each group. Stagger the groups to expose
+        // incorrect ordering and reads across a group boundary.
+        for bit in 0..168 {
+            for (i, group) in proof.chunks_exact_mut(21).enumerate() {
+                group.fill(0);
+                let pos = (bit + i) % 168;
+                group[pos / 8] = 0x80 >> (pos % 8);
+            }
+            let expanded = expand_array(&proof, 21, 1);
+            let reference = expanded
+                .chunks_exact(4)
+                .map(|b| u32::from_be_bytes(b.try_into().unwrap()));
+            assert!(
+                indices_from_minimal(p, &proof)
+                    .unwrap()
+                    .into_iter()
+                    .eq(reference)
+            );
+        }
+        assert!(indices_from_minimal(p, &proof[..1343]).is_none());
+        assert!(indices_from_minimal(p, &[0; 1345]).is_none());
+    }
 
     #[test]
     fn solution_length_overflow_is_rejected() {
