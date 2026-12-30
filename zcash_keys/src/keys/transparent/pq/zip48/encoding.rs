@@ -16,7 +16,7 @@ use zip32::fingerprint::SeedFingerprint;
 
 use super::{
     CosignerId, KeyBatch, MAX_COSIGNERS, MIN_COSIGNERS, PqKeyOrigin, PqWalletPolicy,
-    canonical_network,
+    canonical_network, valid_batch_range,
 };
 
 const BATCH_HEADER: &[u8; 8] = b"Z48B\x01\0\0\0";
@@ -232,7 +232,9 @@ impl Reader<'_> {
     ) -> Result<BatchExport, ExportError> {
         let cosigner = self.origin(network, start)?;
         let count = self.varint()?;
-        check_range(start, count)?;
+        if !valid_batch_range(start, count) {
+            return Err(ExportError::Range);
+        }
         let count = usize::try_from(count).map_err(|_| ExportError::Range)?;
         if count > self.0.len() / PUBLIC_KEY_BYTES {
             return Err(ExportError::Truncated);
@@ -255,14 +257,6 @@ impl Reader<'_> {
         } else {
             Err(ExportError::TrailingData)
         }
-    }
-}
-
-fn check_range(start: PqKeyIndex, count: u32) -> Result<(), ExportError> {
-    if count == 0 || count - 1 > PqKeyIndex::MAX.to_u32() - start.to_u32() {
-        Err(ExportError::Range)
-    } else {
-        Ok(())
     }
 }
 
@@ -296,10 +290,10 @@ impl BatchExport {
         cosigner: Option<CosignerId>,
         keys: NonEmpty<PublicKey>,
     ) -> Result<Self, ExportError> {
-        check_range(
-            start,
-            u32::try_from(keys.len()).map_err(|_| ExportError::Range)?,
-        )?;
+        let count = u32::try_from(keys.len()).map_err(|_| ExportError::Range)?;
+        if !valid_batch_range(start, count) {
+            return Err(ExportError::Range);
+        }
         unique_keys(keys.iter())?;
         Ok(Self {
             network: canonical_network(network),
@@ -406,8 +400,11 @@ fn check_threshold(required: u8, n: usize) -> Result<(), ExportError> {
 
 /// A ZIP 48 Z48P viewing export, retaining any extra keys beyond the shortest list.
 ///
-/// Even a range starting at zero with every origin present establishes neither
-/// authenticity nor backup coverage. Check these separately before restoring a wallet.
+/// Authenticate the source before using the export to identify payments. A standalone
+/// export does not authorize the wallet to issue addresses.
+///
+/// Before restoring a wallet, verify the authenticity of each contribution and check
+/// backup coverage, even if the range starts at zero and includes every origin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyExport {
     required: u8,

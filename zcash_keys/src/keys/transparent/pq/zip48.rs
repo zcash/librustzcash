@@ -94,6 +94,10 @@ pub struct KeyBatch {
     keys: NonEmpty<PublicKey>,
 }
 
+fn valid_batch_range(start: PqKeyIndex, count: u32) -> bool {
+    count > 0 && count - 1 <= PqKeyIndex::MAX.to_u32() - start.to_u32()
+}
+
 impl KeyBatch {
     /// Constructs the batch of `keys` of `cosigner`, from the key index `start`.
     ///
@@ -106,18 +110,15 @@ impl KeyBatch {
         start: PqKeyIndex,
         keys: NonEmpty<PublicKey>,
     ) -> Result<Self, KeyBatchError> {
-        let last = u32::try_from(keys.len() - 1)
-            .ok()
-            .and_then(|offset| start.to_u32().checked_add(offset))
-            .and_then(PqKeyIndex::from_u32);
-        match last {
-            Some(_) => Ok(Self {
-                cosigner,
-                start,
-                keys,
-            }),
-            None => Err(KeyBatchError::IndexOverflow),
+        let count = u32::try_from(keys.len()).map_err(|_| KeyBatchError::IndexOverflow)?;
+        if !valid_batch_range(start, count) {
+            return Err(KeyBatchError::IndexOverflow);
         }
+        Ok(Self {
+            cosigner,
+            start,
+            keys,
+        })
     }
 
     /// Returns the cosigner of the batch.
