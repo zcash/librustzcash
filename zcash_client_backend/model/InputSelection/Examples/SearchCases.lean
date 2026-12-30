@@ -17,10 +17,10 @@ guarantees. Some examples change one of its values. The module `Fixtures` also h
 The note lists are written out: `unlockedLists` of the module `Fixtures` for unlocked notes alone,
 and `twoClassLists` of the module `RequestFixtures` for notes of both lock classes. `decide`
 evaluates the function for a request on these lists when the wallet searches no attempt with both
-lock classes. The note lists of the attempt of such an attempt use `List.merge`, which does not
-reduce under `decide`, and the module runs those searches with `#guard`. For the values of the
-function, the examples compare the outcome of the search (`SearchRun.outcome`) and the attempt of
-the record: the record holds a candidate, which has no decidable equality.
+lock classes. The note lists of such an attempt use `List.merge`, which does not reduce under
+`decide`, and the module runs those searches with `#guard`. For the values of the function, the
+examples compare the outcome of the search (`SearchRun.outcome`) and the attempt of the record: the
+record holds a candidate, which has no decidable equality.
 
 The examples of the module:
 

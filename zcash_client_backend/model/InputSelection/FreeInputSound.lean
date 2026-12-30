@@ -22,13 +22,16 @@ proof uses them through the first part.
 The module holds these theorems:
 
 * every note of a list of free inputs is in a usable value pool, under the guarantees, for an
-  attempt of the list (`SearchContext.usable_of_mem_freeNoteLists_of_mem_attempts`);
-* every free note is a dust note of the view (`SearchContext.FreeInputsSound.mem_dust`);
-* the proposal with free inputs of a result is a sound proposal with free inputs
-  (`SearchContext.runRequest_addFreeInputs_sound`), and its layout has no bundle in a value pool
-  that is not usable (`SearchContext.runRequest_addFreeInputs_noBundle_of_notUsable`);
-* the proposal with free inputs exists and is sound
-  (`SearchContext.runRequest_addFreeInputs_exists`).
+  attempt of the list and a change mode for which rule V3 holds
+  (`SearchContext.usable_of_mem_freeNoteLists_of_mem_attempts`);
+* under the guarantees and for lists that agree with the view, every free note is a dust note of the
+  view (`SearchContext.FreeInputsSound.mem_dust`);
+* under the guarantees and for lists that agree with the view, the proposal with free inputs of a
+  result is a sound proposal with free inputs (`SearchContext.runRequest_addFreeInputs_sound`), and
+  its layout has no bundle in a value pool that is not usable
+  (`SearchContext.runRequest_addFreeInputs_noBundle_of_notUsable`);
+* under the same conditions, and for lists with splits that satisfy `SearchContext.SplitsFor`, the
+  proposal with free inputs exists and is sound (`SearchContext.runRequest_addFreeInputs_exists`).
 
 No definition or theorem of this module names a particular value pool.
 -/

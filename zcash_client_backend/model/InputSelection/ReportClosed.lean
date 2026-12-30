@@ -7,23 +7,27 @@ This module holds the theorems about a report with the reason "closed value pool
 the value pool from the first entry of the all-notes calls whose result is the error
 `ModeError.closedPoolDeposit`.
 
-* Rule V2 for a selection: let rule V2 fail at a value pool `x` in the first stage of closure for
-  the candidate of all eligible notes of an attempt. Let the change go to `x`, and let `x` be the
-  only source value pool of the attempt. Then rule V2 fails at `x` for every selection of the
+* Rule V2 for a selection, in a rule context with the mode fee under a fee rule. Let `x` be a value
+  pool in the first stage of closure. Let the change go to `x`, and let `x` be the only source value
+  pool of an attempt. Let the candidate of all eligible notes of the attempt pass rule V0, and let
+  rule V2 fail at `x` for that candidate. Then rule V2 fails at `x` for every selection of the
   eligible notes with a note in each source value pool that passes rule V0
   (`Selection.not_ruleV2At_of_allNotes`). When the attempt has another source value pool, a
   selection with fewer notes can pass rule V2.
-* An entry with the error `ModeError.closedPoolDeposit` at `x`: the candidate of all eligible notes
-  of its attempt passes rule V0 in its change mode, and rule V2 fails at `x` and holds at every
-  value pool before `x` (`SearchContext.ClosedEntryFacts`,
-  `SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls`). Every source value pool of that
-  candidate is usable, and its spend counts and input totals agree. So under the guarantees, `x` is
-  in the first stage of closure, the change of the entry goes to `x`, the attempt of the entry has
-  the kind `general`, and the payouts with the ZIP 233 amount, plus the mode fee, are at most the
-  sum of the input totals of the input classes other than the notes of `x`.
-* The report: when the function for a request with its report returns "closed value pool" with the
-  value pool `x`, no entry covers the payouts, and the first entry with that error has these facts
-  (`SearchContext.ClosedReportFacts`, `SearchContext.runRequestReport_closedValuePool_facts`).
+* An entry with the error `ModeError.closedPoolDeposit` at `x`, for lists that agree with the view
+  and pass the test of the range: the candidate of all eligible notes of its attempt passes rule V0
+  in its change mode, and rule V2 fails at `x` and holds at every value pool before `x`
+  (`SearchContext.ClosedEntryFacts`, `SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls`).
+  Every source value pool of that candidate is usable, and its spend counts and input totals agree.
+  So under the guarantees, `x` is in the first stage of closure, the change of the entry goes to
+  `x`, the attempt of the entry has the kind `general`, and the payouts with the ZIP 233 amount,
+  plus the mode fee, are at most the sum of the input totals of the input classes other than the
+  notes of `x`.
+* The report, for lists that agree with the view and a size estimate that satisfies
+  `LayoutContext.ValidEstimate`: when the function for a request with its report returns "closed
+  value pool" with the value pool `x`, no entry covers the payouts, and the first entry with that
+  error has these facts (`SearchContext.ClosedReportFacts`,
+  `SearchContext.runRequestReport_closedValuePool_facts`).
 
 No definition or theorem of this module names a particular value pool.
 -/

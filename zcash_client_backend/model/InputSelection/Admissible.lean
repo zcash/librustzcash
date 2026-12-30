@@ -23,10 +23,11 @@ permits the wallet to spend from each source value pool, and each source value p
 usable. Second, the spend counts and the input totals agree. Neither property is part of
 any of the rules. The theorems that need them take them as hypotheses.
 
-The module also holds rule V2 by its forms under the guarantees of the context
-(`ruleV2_iff_forms_of_ruleV3` and the lemmas before it). Under the guarantees of the context, rule
-V2 for a candidate that passes rule V3 fails only at a value pool in the first stage of closure
-(`closures_eq_firstStage_of_not_ruleV2At`).
+The module also holds rule V2 by its forms, under the guarantees of the context and for a candidate
+whose spend counts and input totals agree, whose source value pools are all usable, and that passes
+rules V3 and V0 (`ruleV2_iff_forms_of_ruleV3`, with the lemmas before it). Under the guarantees of
+the context, rule V2 for a candidate whose source value pools are all usable and that passes rule V3
+fails only at a value pool in the first stage of closure (`closures_eq_firstStage_of_not_ruleV2At`).
 
 Under the guarantees of the context, a closed value pool holds no payment. Let every source value
 pool of a candidate be usable, and let rule V3 hold. Then rule V2 holds at every value pool to which

@@ -9,14 +9,15 @@ This module holds the theorems that the unswept proposal of a result is a sound 
 the wallet chooses its change mode. The facts of a sound proposal that follow from the structure
 alone are in the module `ProposalFacts`.
 
-* The unswept proposal of a result is sound, for the list with splits when storage gives the
-  answer and for the list of the attempt otherwise
+* For lists that agree with the view, the unswept proposal of a result is sound, for the list with
+  splits when storage gives the answer and for the list of the attempt otherwise
   (`SearchContext.runRequest_unsweptProposal_sound`).
-* The facts of the closure states (`SearchContext.ClosureRuleFacts` of the module `RequestSound`)
-  hold for it (`SearchContext.runRequest_unsweptProposal_closureRules`). Its layout has no bundle in
+* For lists that agree with the view, the facts of the fee hold for the unswept proposal of a result
+  (`SearchContext.runRequest_unsweptProposal_fee`). Under the guarantees and for such lists, the
+  facts of the closure states (`SearchContext.ClosureRuleFacts` of the module `RequestSound`) hold
+  for it (`SearchContext.runRequest_unsweptProposal_closureRules`), and its layout has no bundle in
   a value pool that is not usable
-  (`SearchContext.runRequest_unsweptProposal_noBundle_of_notUsable`). The facts of the fee hold for
-  it (`SearchContext.runRequest_unsweptProposal_fee`).
+  (`SearchContext.runRequest_unsweptProposal_noBundle_of_notUsable`).
 
 No definition or theorem of this module names a particular value pool.
 -/

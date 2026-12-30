@@ -27,8 +27,9 @@ Under the guarantees of a context of the rules, a closed value pool holds no pay
   which the rule of the closure state of the value pool of the change holds;
 * the attempt in the value pool of the payments, whose shielded change goes to that value pool when
   the account can receive change there and to another one when it cannot, and in which rule V2 holds
-  for every candidate: with change in that value pool, without a change output, with change in
-  another open value pool, and with transparent change.
+  for every candidate with the source value pool of the attempt, in every change mode for which rule
+  V3 holds: with change in that value pool, without a change output, with change in another open
+  value pool, and with transparent change.
 
 The closure states and the lists of change modes of this module are for tests of the general
 functions under the guarantees. An open Sapling value pool beside an Ironwood value pool in the

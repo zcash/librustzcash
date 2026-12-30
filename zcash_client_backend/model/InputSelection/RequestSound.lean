@@ -7,29 +7,39 @@ This module holds the theorems about a result of the function for a request
 (`SearchContext.runRequest`). The errors of the function for a request are in the module
 `RequestErrors`.
 
-* Soundness: a result comes from an attempt of the list, after the checks and the test of the
-  range passed, and it is sound for that attempt (`SearchContext.ResultSound`), with a note in each
-  source value pool (`SearchContext.runRequest_result_sound`). The evaluation of the candidate of a
-  result passes in the change mode of the result, with its balance
-  (`SearchContext.runRequest_result_candidateOutcome`). Under the guarantees, for every value
-  pool, the rule of its closure state holds for the spends of the candidate and the outputs of the
-  transaction; no value pool in the first stage of closure holds a payment; no value pool in the
-  second stage of closure has an output; no value pool that is not active has a spend or an output;
-  and every value pool in the first stage of closure satisfies its form of rule V2
-  (`SearchContext.runRequest_result_closureRules`), as for every call of the balance function that
-  returns a balance (`SearchContext.ClosureRuleFacts`,
-  `SearchContext.closureRuleFacts_of_balanceCall`) and every sound proposal
-  (`SearchContext.ProposalSound.closureRules`). Under the guarantees, the layout of a result has no
-  bundle in a value pool that is not usable
-  (`SearchContext.runRequest_result_noBundle_of_notUsable`), as for every candidate with usable
-  source value pools for which rule V3 holds (`SearchContext.noBundle_of_ruleV3`) and every sound
-  proposal (`SearchContext.ProposalSound.noBundle_of_notUsable`) when the required bundles are
-  usable, and so none in a value pool that is not active
-  (`SearchContext.runRequest_result_noBundle_of_notActive`).
-* The candidates of the search within an attempt of the list are selections of the eligible notes
-  of the attempt with its source value pools, and their input totals sum to at most `MAX_MONEY`
-  when the lists pass the test of the range (`SearchContext.selection_of_mem_attemptCandidates`,
-  `SearchContext.sumClasses_le_of_mem_attemptCandidates`).
+* Soundness: for lists that agree with the view, a result comes from an attempt of the list, after
+  the checks and the test of the range passed, and it is sound for that attempt
+  (`SearchContext.ResultSound`), with a note in each source value pool
+  (`SearchContext.runRequest_result_sound`).
+* The evaluation of the candidate of a result passes in the change mode of the result, with its
+  balance (`SearchContext.runRequest_result_candidateOutcome`).
+* The facts of the closure states for a candidate and its transaction
+  (`SearchContext.ClosureRuleFacts`): for every value pool, the rule of its closure state holds for
+  the spends of the candidate and the outputs of the transaction; no value pool in the first stage
+  of closure holds a payment; no value pool in the second stage of closure has an output; no value
+  pool that is not active has a spend or an output; and every value pool in the first stage of
+  closure satisfies its form of rule V2. Under the guarantees, these facts hold in three cases:
+  * for a result, when the lists agree with the view
+    (`SearchContext.runRequest_result_closureRules`);
+  * for every call of the balance function that returns a balance for a candidate whose spend counts
+    and input totals agree and whose source value pools are usable
+    (`SearchContext.closureRuleFacts_of_balanceCall`);
+  * for every sound proposal of an attempt of the list
+    (`SearchContext.ProposalSound.closureRules`).
+* No bundle in a value pool that is not usable, in the layout of a transaction. Under the
+  guarantees, the layout has no such bundle in three cases:
+  * for a result, when the lists agree with the view
+    (`SearchContext.runRequest_result_noBundle_of_notUsable`), and so the layout has none in a value
+    pool that is not active (`SearchContext.runRequest_result_noBundle_of_notActive`);
+  * for every candidate with usable source value pools for which rule V3 holds, when the required
+    bundles are usable (`SearchContext.noBundle_of_ruleV3`);
+  * for every sound proposal of an attempt of the list, when the required bundles are usable
+    (`SearchContext.ProposalSound.noBundle_of_notUsable`).
+* For lists that agree with the view, the candidates of the search within an attempt of the list are
+  selections of the eligible notes of the attempt with its source value pools
+  (`SearchContext.selection_of_mem_attemptCandidates`). When the lists also pass the test of the
+  range, the input totals of each candidate sum to at most `MAX_MONEY`
+  (`SearchContext.sumClasses_le_of_mem_attemptCandidates`).
 
 No definition or theorem of this module names a particular value pool.
 -/

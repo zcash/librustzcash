@@ -12,28 +12,31 @@ terms of the spend counts `lowerBoundMode_iff`). In a lower-bound mode, rule V2 
 value pool in the first stage of closure. For such a value pool that does not receive the change,
 the condition of rule V2 is a lower bound on the input total of that value pool. For such a value
 pool to which the change goes, with its notes as the only source class, the condition does not
-depend on the input totals, when the spend counts and the input totals agree.
+depend on the input totals, when rule V0 holds and the spend counts and the input totals agree.
 
 The module holds these theorems:
 
-* each rule for a candidate with more value and the same spend counts: rule V3, rule V1
-  above the change threshold, and rule V2 in a lower-bound mode;
+* the rules for a candidate `c'` with more value than a candidate `c`: rule V3 holds for `c'`
+  exactly when rule V3 holds for `c`; rule V1 holds for `c'` when the surplus of `c` is at least the
+  change threshold; and rule V2 holds for `c'` when the change mode is a lower-bound mode for `c`
+  and rules V0 and V2 hold for `c`;
 * a sufficient candidate stays sufficient with more value, in a lower-bound mode
   (`sufficient_of_totals_le`);
-* a sufficient candidate stays sufficient with more value, and candidates with the same
-  spend counts are within the limits together
+* in a lower-bound mode, a sufficient candidate stays sufficient with more value, and candidates
+  with the same spend counts are within the limits together
   (`sufficient_and_withinLimits_iff_of_totals_le`);
 * a lower-bound mode stays a lower-bound mode for a candidate with spend counts that are no
   greater (`LowerBoundMode.of_counts_le`).
 
-In this module, a candidate `c'` with more value than a candidate `c` satisfies
-`c.TotalsLe c'`: the two candidates have the same spend counts, and each input total of
-`c'` is at least the input total of `c` in the same input class. The theorems also take
-three properties as hypotheses. The spend counts and the input totals of `c'` agree, so each
-input class with the spend count 0 has the input total 0 in `c'`. The sum of the input totals of
-`c'` is at most `MAX_MONEY`. In every input class without a value pool, the input total of `c'` is
-the input total of `c`: with more value in a transparent input class, rule V2 can fail in a value
-pool in the first stage of closure to which the change goes.
+In this module, a candidate `c'` with more value than a candidate `c` satisfies `c.TotalsLe c'`: the
+two candidates have the same spend counts, and each input total of `c'` is at least the input total
+of `c` in the same input class. Four properties are also hypotheses of the theorems, of each theorem
+those that it needs. The spend counts and the input totals of `c` agree. The spend counts and the
+input totals of `c'` agree, so each input class with the spend count 0 has the input total 0 in
+`c'`. The sum of the input totals of `c'` is at most `MAX_MONEY`. In every input class without a
+value pool, the input total of `c'` is the input total of `c`: with more value in a transparent
+input class, rule V2 can fail in a value pool in the first stage of closure to which the change
+goes.
 
 The model represents a candidate by its spend counts and its input totals, without notes.
 The facts about the most valuable notes that these theorems take as hypotheses are proved
