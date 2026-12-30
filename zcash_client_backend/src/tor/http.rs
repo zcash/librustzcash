@@ -18,7 +18,7 @@ use tokio_rustls::{
     TlsConnector,
     rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
-use tor_rtcompat::PreferredRuntime;
+use tor_rtcompat::tokio::TokioRustlsRuntime;
 use tracing::{debug, error};
 
 use super::{Client, Error, Timeouts, crypto_provider};
@@ -344,7 +344,7 @@ impl Client {
 }
 
 async fn one_http_request<B>(
-    tor_client: &TorClient<PreferredRuntime>,
+    tor_client: &TorClient<TokioRustlsRuntime>,
     timeouts: &Timeouts,
     url: Uri,
     request: impl FnOnce(Builder) -> Builder,
@@ -375,7 +375,7 @@ where
             let root_store = RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             };
-            let config = ClientConfig::builder_with_provider(crypto_provider())
+            let config = ClientConfig::builder_with_provider(crypto_provider()?)
                 .with_safe_default_protocol_versions()
                 .map_err(|e| HttpError::Tls(io::Error::other(e)))?
                 .with_root_certificates(root_store)
@@ -443,7 +443,7 @@ where
         .map_err(HttpError::from)?;
 
     // Spawn a task to poll the connection and drive the HTTP state.
-    PreferredRuntime::current()?
+    TokioRustlsRuntime::current()?
         .spawn(async move {
             if let Err(e) = connection.await {
                 error!("Connection failed: {}", e);
@@ -557,22 +557,29 @@ impl From<futures_util::task::SpawnError> for HttpError {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use hyper::Uri;
 
-    use http_body_util::Empty;
-    use hyper::{Uri, body::Bytes};
-    use tokio::io::AsyncReadExt;
-
-    use super::{
-        HttpError, TimeoutPhase, make_http_request, parse_url, set_host_header, url_is_https,
-        with_default_json_accept, with_timeout,
-    };
+    use super::{HttpError, parse_url, set_host_header, url_is_https, with_default_json_accept};
     use crate::tor::Error;
+
+    // The tests that create a Tor runtime need a `rustls` provider.
+    #[cfg(any(feature = "tor-ring", feature = "tor-aws-lc-rs"))]
+    use {
+        super::{TimeoutPhase, make_http_request, with_timeout},
+        crate::tor::install_fallback_provider,
+        http_body_util::Empty,
+        hyper::body::Bytes,
+        std::time::Duration,
+        tokio::io::AsyncReadExt,
+    };
 
     /// A server that accepts the connection and then never speaks must not be able to
     /// hold a request pending forever.
+    #[cfg(any(feature = "tor-ring", feature = "tor-aws-lc-rs"))]
     #[tokio::test]
     async fn silent_server_times_out() {
+        install_fallback_provider();
+
         // The far end of this duplex stream is held open for the duration of the test but
         // never read from or written to, modelling a peer that stalls after connecting.
         let (stream, _silent_peer) = tokio::io::duplex(1024);
@@ -744,8 +751,11 @@ mod tests {
     /// `set_host_header`'s insert) rather than just `set_host_header` in isolation:
     /// deleting the `set_host_header` call in `make_http_request` turns this test red. The
     /// URL's userinfo (`user:pass@`) must not appear in `Host` either.
+    #[cfg(any(feature = "tor-ring", feature = "tor-aws-lc-rs"))]
     #[tokio::test]
     async fn make_http_request_forces_host_to_match_the_connection() {
+        install_fallback_provider();
+
         let (stream, mut peer) = tokio::io::duplex(4096);
 
         // Nothing ever responds, so `make_http_request` itself would hang forever
