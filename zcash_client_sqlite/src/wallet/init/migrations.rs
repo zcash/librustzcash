@@ -70,7 +70,7 @@ macro_rules! migration_modules {
         $(mod $migration;)+
 
         /// The identifiers of all migrations in the dependency graph.
-        const ALL_MIGRATION_IDS: &[Uuid] = &[$($migration::MIGRATION_ID),+];
+        pub(super) const ALL_MIGRATION_IDS: &[Uuid] = &[$($migration::MIGRATION_ID),+];
 
         /// The dependencies of each migration, in the same order as [`ALL_MIGRATION_IDS`].
         const ALL_DEPENDENCIES: &[&[Uuid]] = &[$($migration::DEPENDENCIES),+];
