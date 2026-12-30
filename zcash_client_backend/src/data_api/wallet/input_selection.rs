@@ -844,7 +844,7 @@ impl TransparentSpendPolicy {
                 let receivers: Vec<_> = addrs
                     .iter()
                     .copied()
-                    .filter(|addr| matches!(addr, TransparentReceiver::PqP2sh(_)) == pq)
+                    .filter(|addr| matches!(addr, TransparentReceiver::Zip273(_)) == pq)
                     .collect();
                 (!receivers.is_empty()).then_some(Some(receivers))
             }
@@ -1217,7 +1217,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         }
                         // A post-quantum P2SH receiver can be paid only by a version 7
                         // transaction; before that version is valid, the receiver is unusable.
-                        Some(TransparentReceiver::PqP2sh(_)) if pq_supported => {
+                        Some(TransparentReceiver::Zip273(_)) if pq_supported => {
                             if let Some(v) = proposed_version
                                 && v != TxVersion::V7
                             {
@@ -1399,7 +1399,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             let uses_pq = pays_pq_receiver
                 || transparent_inputs
                     .iter()
-                    .any(|input| matches!(input.recipient(), TransparentReceiver::PqP2sh(_)));
+                    .any(|input| matches!(input.recipient(), TransparentReceiver::Zip273(_)));
             let tx_version = if uses_pq {
                 TxVersion::V7
             } else {
@@ -1889,7 +1889,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             .map(|utxo| utxo.redact_account_data())
                             .collect::<Vec<_>>();
                         transparent_inputs.retain(|input| {
-                            matches!(input.recipient(), TransparentReceiver::PqP2sh(_))
+                            matches!(input.recipient(), TransparentReceiver::Zip273(_))
                         });
                         transparent_inputs.extend(legacy_inputs);
                         amount_at_transparent_gather = required;
@@ -2901,7 +2901,7 @@ where
         Address::Transparent(_) => Some(TransparentPool::Legacy),
         Address::Unified(addr) if payment_pools.is_empty() => match addr.transparent() {
             Some(TransparentReceiver::Legacy(_)) => Some(TransparentPool::Legacy),
-            Some(TransparentReceiver::PqP2sh(_)) => {
+            Some(TransparentReceiver::Zip273(_)) => {
                 pq_receivers_supported(params, target_height).then_some(TransparentPool::Zip273)
             }
             None => None,
@@ -3892,7 +3892,7 @@ where
 /// Returns whether `utxo` was received at a post-quantum P2SH receiver.
 #[cfg(feature = "transparent-inputs")]
 fn is_pq_input<AccountId>(utxo: &WalletTransparentOutput<AccountId>) -> bool {
-    matches!(utxo.recipient(), TransparentReceiver::PqP2sh(_))
+    matches!(utxo.recipient(), TransparentReceiver::Zip273(_))
 }
 
 /// Keeps the most valuable inputs that fit the input count and optional byte budget.
@@ -6086,7 +6086,7 @@ mod greedy_selection_tests {
         /// A unified address whose only receiver is a post-quantum P2SH receiver of `scheme`.
         fn pq_address(scheme: Zip273Scheme) -> ZcashAddress {
             let receiver = Zip273Receiver::from_parts(scheme, [0x5a; 32]);
-            Address::Unified(Box::new(UnifiedAddress::from_pq_p2sh_receiver(
+            Address::Unified(Box::new(UnifiedAddress::from_zip273_receiver(
                 #[cfg(feature = "orchard")]
                 None,
                 receiver,
@@ -6468,7 +6468,7 @@ mod greedy_selection_tests {
             let orchard =
                 ::orchard::keys::FullViewingKey::from(&sk).address_at(0u32, zip32::Scope::External);
             let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [0x5a; 32]);
-            let recipient = Address::Unified(Box::new(UnifiedAddress::from_pq_p2sh_receiver(
+            let recipient = Address::Unified(Box::new(UnifiedAddress::from_zip273_receiver(
                 Some(orchard),
                 receiver,
                 None,
@@ -6686,7 +6686,7 @@ mod greedy_selection_tests {
             bundle::{pq, testing::arb_outpoint},
         };
         use zcash_address::unified::{Zip273Receiver, Zip273Scheme};
-        use zcash_keys::keys::transparent::pq::receiver_output;
+        use zcash_keys::keys::zip273::receiver_output;
         use zcash_primitives::transaction::fees::{
             transparent::testing::{NU8_SINGLE_KEY_INPUT_ACTIONS, SINGLE_KEY_INPUT_BYTES},
             zip317::marginal_fee,

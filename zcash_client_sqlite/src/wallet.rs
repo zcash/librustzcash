@@ -181,9 +181,8 @@ use {
     zcash_keys::keys::{
         ReceiverRequirement::*,
         ReceiverRequirements,
-        transparent::{
-            IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope, pq::PqKeyIndex,
-        },
+        transparent::{IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope},
+        zip273::PqKeyIndex,
     },
 };
 
@@ -1361,7 +1360,7 @@ pub(crate) fn pq_requirements(
             account.uivk().receiver_requirements(request).ok()
         }
     };
-    requirements.filter(|requirements| requirements.pq_p2sh() == Require)
+    requirements.filter(|requirements| requirements.zip273() == Require)
 }
 
 /// Gives out the post-quantum-only Unified Address at `diversifier_index`, from the receivers
@@ -1425,7 +1424,7 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
 
     #[cfg(feature = "transparent-inputs")]
     if let Some(req) = pq_requirements(&account, request) {
-        // `ReceiverRequirements::with_pq_p2sh` admits only an Orchard receiver beside a
+        // `ReceiverRequirements::with_zip273` admits only an Orchard receiver beside a
         // post-quantum receiver. The wallet issues post-quantum-only addresses, so it rejects a
         // request that requires an Orchard receiver and satisfies one that allows it.
         if req.orchard() == Require {
@@ -1826,7 +1825,7 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
     // check a post-quantum request against the UIVK.
     let requirements = match address_filter {
         #[cfg(feature = "transparent-inputs")]
-        UnifiedAddressRequest::Custom(req) if req.pq_p2sh() == Require => req,
+        UnifiedAddressRequest::Custom(req) if req.zip273() == Require => req,
         _ => account
             .uivk()
             .receiver_requirements(address_filter)
@@ -2322,7 +2321,7 @@ pub(crate) fn get_account_for_uivk<P: consensus::Parameters>(
 
     // Only a wallet with the `transparent-inputs` feature stores post-quantum P2SH receivers.
     #[cfg(feature = "transparent-inputs")]
-    if let Some(first_receiver) = uivk.pq_p2sh().and_then(|list| list.get(0))
+    if let Some(first_receiver) = uivk.zip273().and_then(|list| list.get(0))
         && let Some(account_id) =
             transparent::pq::account_for_first_receiver(conn, &first_receiver)?
     {
@@ -2425,14 +2424,14 @@ fn upgrade_account_uivk<P: consensus::Parameters>(
     let existing_uivk = existing_account.uivk();
 
     // Every item of the new UIVK is known, and its list is a known export.
-    if uivk.has_pq_p2sh() && existing_uivk.subsumes(uivk) {
+    if uivk.has_zip273() && existing_uivk.subsumes(uivk) {
         return Ok(existing_account.clone());
     }
 
     // The new UIVK adds an item, or disagrees with the existing one. Keep the longer list.
-    let uivk = match (uivk.pq_p2sh(), existing_uivk.pq_p2sh()) {
+    let uivk = match (uivk.zip273(), existing_uivk.zip273()) {
         (Some(imported), Some(known)) if imported != known && imported.is_prefix_of(known) => {
-            uivk.clone().with_pq_p2sh_receivers(known.clone())?
+            uivk.clone().with_zip273_receivers(known.clone())?
         }
         _ => uivk.clone(),
     };

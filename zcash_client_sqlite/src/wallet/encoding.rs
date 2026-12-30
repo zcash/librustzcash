@@ -317,7 +317,7 @@ impl ReceiverFlags {
         if matches!(request.sapling(), ReceiverRequirement::Require) {
             flags |= ReceiverFlags::SAPLING;
         }
-        if matches!(request.pq_p2sh(), ReceiverRequirement::Require) {
+        if matches!(request.zip273(), ReceiverRequirement::Require) {
             flags |= ReceiverFlags::PQ_P2SH;
         }
         let any_of = match request.p2pkh() {
@@ -338,7 +338,7 @@ impl ReceiverFlags {
         if matches!(request.p2pkh(), ReceiverRequirement::Omit) {
             flags |= ReceiverFlags::TRANSPARENT;
         }
-        if matches!(request.pq_p2sh(), ReceiverRequirement::Omit) {
+        if matches!(request.zip273(), ReceiverRequirement::Omit) {
             flags |= ReceiverFlags::PQ_P2SH;
         }
         flags
@@ -357,7 +357,7 @@ impl From<&UnifiedAddress> for ReceiverFlags {
             Some(TransparentReceiver::Legacy(ScriptHash(_))) => {
                 flags |= ReceiverFlags::P2SH;
             }
-            Some(TransparentReceiver::PqP2sh(_)) => {
+            Some(TransparentReceiver::Zip273(_)) => {
                 flags |= ReceiverFlags::PQ_P2SH;
             }
             None => {}
@@ -598,10 +598,10 @@ mod tests {
 
     #[test]
     fn pq_p2sh_requirement_maps_to_pq_p2sh_flag() {
-        let (required, _) = ReceiverFlags::required(ReceiverRequirements::PQ_P2SH_ONLY);
+        let (required, _) = ReceiverFlags::required(ReceiverRequirements::ZIP273_ONLY);
         assert!(required.contains(ReceiverFlags::PQ_P2SH));
         assert!(
-            !ReceiverFlags::omitted(ReceiverRequirements::PQ_P2SH_ONLY)
+            !ReceiverFlags::omitted(ReceiverRequirements::ZIP273_ONLY)
                 .contains(ReceiverFlags::PQ_P2SH)
         );
 

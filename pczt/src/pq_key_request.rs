@@ -18,7 +18,7 @@
 //! The canonical order of origins is the order of their encoded bytes. The Combiner
 //! merges two PCZTs that request different origins, and the result requests both.
 //!
-//! Only the origins of Bonsai keys in the external scope of a [`PqKeyTree`] are accepted.
+//! Only the origins of Bonsai keys in the external scope of a [`KeyTree`] are accepted.
 //! The coin type of an origin is 133 (Mainnet) or 1 (Testnet and Regtest), and it must be
 //! the coin type of the PCZT. `zcash_keys` specifies the ZIP number and the path of each
 //! key tree:
@@ -57,7 +57,7 @@ use transparent::{
     bundle::pq::{PqKeyIndex, Scheme, bonsai},
     pczt::{MAX_PQ_KEY_PATH_ELEMENTS, MIN_PQ_KEY_PATH_ELEMENTS},
 };
-use zcash_keys::keys::transparent::pq::{self, PqKeyTree};
+use zcash_keys::keys::zip273::{self, KeyTree};
 use zcash_protocol::{
     consensus::NetworkType,
     constants::{mainnet, testnet},
@@ -87,7 +87,7 @@ const ORIGIN_FIXED_BYTES: usize = FINGERPRINT_BYTES + ZIP_NUMBER_BYTES + PATH_LE
 const MAX_REQUESTED_KEYS: usize = 1024;
 
 /// A key origin, with its seed fingerprint, that this extension supports: the origin of a
-/// Bonsai key in the external scope of a [`PqKeyTree`], with the coin type of Mainnet or
+/// Bonsai key in the external scope of a [`KeyTree`], with the coin type of Mainnet or
 /// the coin type of Testnet and Regtest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestedPqKey {
@@ -97,7 +97,7 @@ pub struct RequestedPqKey {
 impl RequestedPqKey {
     /// Constructs the origin of a key in the external scope of a key tree.
     ///
-    /// For [`PqKeyTree::Zip333`], the wallet remains responsible for its one-key window.
+    /// For [`KeyTree::Zip333`], the wallet remains responsible for its one-key window.
     ///
     /// - Preconditions: none.
     /// - Inputs: `tree` is the key tree. `network` is the network of the key: its coin
@@ -108,7 +108,7 @@ impl RequestedPqKey {
     /// - Outputs: the origin. Every combination of inputs gives a supported origin.
     /// - Side effects: none.
     pub fn external_key(
-        tree: PqKeyTree,
+        tree: KeyTree,
         network: NetworkType,
         seed_fingerprint: SeedFingerprint,
         account: AccountId,
@@ -116,7 +116,7 @@ impl RequestedPqKey {
         mode: bonsai::KeyMode,
     ) -> Self {
         let key_origin = match tree {
-            PqKeyTree::Zip333 => pq::PqKeyOrigin::zip333(
+            KeyTree::Zip333 => zip273::KeyOrigin::zip333(
                 network,
                 account,
                 Scope::External,
@@ -124,8 +124,8 @@ impl RequestedPqKey {
                 Scheme::BONSAI,
                 mode,
             ),
-            PqKeyTree::Zip48Threshold => {
-                pq::PqKeyOrigin::zip48_threshold(network, account, index, Scheme::BONSAI, mode)
+            KeyTree::Zip48Threshold => {
+                zip273::KeyOrigin::zip48_threshold(network, account, index, Scheme::BONSAI, mode)
             }
         };
         Self {
@@ -147,8 +147,8 @@ impl RequestedPqKey {
     ///   - the first path element is the coin type of Mainnet, or the coin type of
     ///     Testnet and Regtest;
     ///   - the ZIP number and the path are the registered path of a key of a
-    ///     [`PqKeyTree`] on the network of that coin type, which
-    ///     [`zcash_keys::keys::transparent::pq::PqKeyOrigin::from_registered_path`]
+    ///     [`KeyTree`] on the network of that coin type, which
+    ///     [`zcash_keys::keys::zip273::KeyOrigin::from_registered_path`]
     ///     parses;
     ///   - the scope of the key is external;
     ///   - the scheme is Bonsai, and the mode is a Bonsai key mode.
@@ -161,7 +161,7 @@ impl RequestedPqKey {
             Some(&testnet::COIN_TYPE) => NetworkType::Test,
             _ => return Err(Error::InvalidOrigin),
         };
-        let key_origin = pq::PqKeyOrigin::from_registered_path(
+        let key_origin = zip273::KeyOrigin::from_registered_path(
             network,
             origin.zip_number,
             &origin.path,
@@ -193,7 +193,7 @@ impl RequestedPqKey {
 pub enum Error {
     /// An origin is not supported, or its coin type is not the coin type of the PCZT. A
     /// supported origin is the origin of a Bonsai key in the external scope of a
-    /// [`PqKeyTree`], with the coin type of Mainnet or the coin type of Testnet and Regtest.
+    /// [`KeyTree`], with the coin type of Mainnet or the coin type of Testnet and Regtest.
     InvalidOrigin,
     /// A request field has a malformed name, a value that is not empty, or an
     /// unsupported origin.
@@ -513,7 +513,7 @@ mod tests {
         Commitment, PqKeyIndex,
         bonsai::{KeyMode, PublicKey},
     };
-    use zcash_keys::keys::transparent::pq::PqKeyTree;
+    use zcash_keys::keys::zip273::KeyTree;
     use zcash_protocol::{
         consensus::{BlockHeight, BranchId, NetworkType, testing::arb_network_type},
         constants::{mainnet, testnet},
@@ -546,7 +546,7 @@ mod tests {
     /// first in the canonical order.
     fn origin(index: u32) -> RequestedPqKey {
         RequestedPqKey::external_key(
-            PqKeyTree::Zip333,
+            KeyTree::Zip333,
             NetworkType::Test,
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::ZERO,
@@ -640,7 +640,7 @@ mod tests {
         let mut mainnet_origin = valid;
         mainnet_origin.path[0] = mainnet::COIN_TYPE;
         let mainnet_key = RequestedPqKey::external_key(
-            PqKeyTree::Zip333,
+            KeyTree::Zip333,
             NetworkType::Main,
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::ZERO,
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn threshold_wallet_origins_are_requested_and_answered() {
         let threshold = RequestedPqKey::external_key(
-            PqKeyTree::Zip48Threshold,
+            KeyTree::Zip48Threshold,
             NetworkType::Test,
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::const_from_u32(2),
@@ -689,7 +689,7 @@ mod tests {
         }
         // The Mainnet coin type is accepted, and the Mainnet constructor gives it.
         let mainnet_threshold = RequestedPqKey::external_key(
-            PqKeyTree::Zip48Threshold,
+            KeyTree::Zip48Threshold,
             NetworkType::Main,
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::const_from_u32(2),
@@ -794,9 +794,9 @@ mod tests {
             .prop_map(|(threshold, network, account, index, mode)| {
                 RequestedPqKey::external_key(
                     if threshold {
-                        PqKeyTree::Zip48Threshold
+                        KeyTree::Zip48Threshold
                     } else {
-                        PqKeyTree::Zip333
+                        KeyTree::Zip333
                     },
                     network,
                     SeedFingerprint::from_bytes([9; 32]),
@@ -844,7 +844,7 @@ mod tests {
     #[test]
     fn a_mainnet_pczt_requests_and_answers_mainnet_origins() {
         let mainnet_origin = RequestedPqKey::external_key(
-            PqKeyTree::Zip333,
+            KeyTree::Zip333,
             NetworkType::Main,
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::ZERO,
@@ -893,7 +893,7 @@ mod tests {
 
         // A Mainnet origin in a Testnet PCZT.
         let mainnet_origin = RequestedPqKey::external_key(
-            PqKeyTree::Zip48Threshold,
+            KeyTree::Zip48Threshold,
             NetworkType::Main,
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::ZERO,
@@ -934,7 +934,7 @@ mod tests {
         );
         #[cfg(feature = "internal-tests")]
         {
-            let receiver = zcash_keys::keys::transparent::pq::pq_receiver(&key);
+            let receiver = zcash_keys::keys::zip273::public_key_receiver(&key);
             assert_eq!(receiver.commitment(), receiver_commitment.as_bytes());
         }
     }
@@ -1059,7 +1059,7 @@ mod tests {
         }
         // The lengths of the two supported origins are inside the bounds.
         let threshold = RequestedPqKey::external_key(
-            PqKeyTree::Zip48Threshold,
+            KeyTree::Zip48Threshold,
             NetworkType::Test,
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::ZERO,
@@ -1081,7 +1081,7 @@ mod tests {
         let own = origin(0);
         // The same key path in the wallet of another seed.
         let other_seed = RequestedPqKey::external_key(
-            PqKeyTree::Zip333,
+            KeyTree::Zip333,
             NetworkType::Test,
             SeedFingerprint::from_bytes([8; 32]),
             AccountId::ZERO,

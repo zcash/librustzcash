@@ -65,7 +65,7 @@ use transparent::{address::TransparentAddress, builder::TransparentSigningSet, b
 use zcash_address::ZcashAddress;
 use zcash_keys::{
     address::{Address, TransparentReceiver, UnifiedAddress},
-    keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::pq::receiver_output},
+    keys::{UnifiedFullViewingKey, UnifiedSpendingKey, zip273::receiver_output},
 };
 use zcash_primitives::transaction::{
     Transaction, TxId, TxVersion,
@@ -119,7 +119,7 @@ use {
         bundle::TxOut,
     },
     zcash_address::unified::Zip273Receiver,
-    zcash_keys::keys::transparent::pq::PqKeyIndex,
+    zcash_keys::keys::zip273::PqKeyIndex,
 };
 
 #[cfg(any(feature = "transparent-key-import", feature = "pczt"))]
@@ -151,7 +151,7 @@ use {
         bundle::pq::Scheme as Zip273Scheme,
         pczt::{Bip32Derivation, PqKeyOrigin as PcztPqKeyOrigin},
     },
-    zcash_keys::keys::transparent::pq::{PqKeyOrigin, output_receiver},
+    zcash_keys::keys::zip273::{self, output_receiver},
     zcash_note_encryption::{Domain, ShieldedOutput, try_output_recovery_with_pkd_esk},
     zcash_protocol::consensus::NetworkConstants,
 };
@@ -1474,7 +1474,7 @@ where
     // An output at a post-quantum receiver can be spent only in a version 7 transaction; any other
     // output is judged in a transaction of the suggested version.
     let is_economic = |utxo: &WalletTransparentOutput<_>| match utxo.recipient() {
-        TransparentReceiver::PqP2sh(_) => economic_at(TxVersion::V7, utxo),
+        TransparentReceiver::Zip273(_) => economic_at(TxVersion::V7, utxo),
         TransparentReceiver::Legacy(_) => economic_at(suggested_version, utxo),
     };
 
@@ -2489,7 +2489,7 @@ where
 
     for utxo in proposal_step.transparent_inputs() {
         let receiver = utxo.recipient();
-        if matches!(receiver, TransparentReceiver::PqP2sh(_)) {
+        if matches!(receiver, TransparentReceiver::Zip273(_)) {
             let outpoint = utxo.outpoint();
             let metadata = wallet_db
                 .get_transparent_address_metadata(account_id, &receiver)
@@ -3144,7 +3144,7 @@ where
                     add_transparent_output(&mut builder, &mut transparent_output_meta, to)?;
                 }
                 PoolType::Transparent(TransparentPool::Zip273) => {
-                    let receiver = ua.pq_p2sh().ok_or(ProposalError::PaymentPoolsMismatch)?;
+                    let receiver = ua.zip273().ok_or(ProposalError::PaymentPoolsMismatch)?;
                     if payment.memo().is_some() {
                         return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
                     }
@@ -3933,7 +3933,7 @@ where
     let pq_origins = proposal_step
         .transparent_inputs()
         .iter()
-        .filter(|input| matches!(input.recipient(), TransparentReceiver::PqP2sh(_)))
+        .filter(|input| matches!(input.recipient(), TransparentReceiver::Zip273(_)))
         .map(
             |input| -> Result<_, CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>> {
                 let unavailable = || Error::PqSpendingDataUnavailable(input.outpoint().clone());
@@ -3945,7 +3945,7 @@ where
                     .map_err(Error::DataSource)?
                     .and_then(|metadata| metadata.pq_key_index())
                     .ok_or_else(unavailable)?;
-                let origin = PqKeyOrigin::zip333(
+                let origin = zip273::KeyOrigin::zip333(
                     params.network_type(),
                     derivation.account_index(),
                     Scope::External,
@@ -5647,9 +5647,7 @@ mod pq_input_tests {
     use assert_matches::assert_matches;
     use proptest::prelude::*;
     use transparent::{address::testing::arb_transparent_addr, bundle::testing::arb_outpoint};
-    use zcash_keys::keys::{
-        testing::arb_unified_spending_key, transparent::pq::testing::arb_pq_key_index,
-    };
+    use zcash_keys::keys::{testing::arb_unified_spending_key, zip273::testing::arb_pq_key_index};
     use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
     use zcash_protocol::{
         PoolType,

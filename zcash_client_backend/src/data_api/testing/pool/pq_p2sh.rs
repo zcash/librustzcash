@@ -14,7 +14,7 @@ use zcash_address::{
     ZcashAddress,
     unified::{self, Encoding as _, Receiver, Revision, Uitem, Zip273Receiver, Zip273Scheme},
 };
-use zcash_keys::{address::Address, keys::transparent::pq::receiver_output};
+use zcash_keys::{address::Address, keys::zip273::receiver_output};
 use zcash_primitives::{block::BlockHash, transaction::TxVersion};
 use zcash_protocol::{
     ShieldedPool,

@@ -67,7 +67,7 @@ use alloc::vec::Vec;
 use orchard::primitives::redpallas;
 use rand_core::{CryptoRng, Rng};
 use zcash_address::ZcashAddress;
-use zcash_keys::{address::Receiver, keys::transparent::pq::pczt_output_receiver};
+use zcash_keys::{address::Receiver, keys::zip273::pczt_output_receiver};
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 
 use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
@@ -1236,7 +1236,7 @@ fn check_user_addresses(
         )?;
     }
     for (index, output) in transparent.pq_outputs().iter().enumerate() {
-        let receiver = Receiver::PqP2sh(pczt_output_receiver(output));
+        let receiver = Receiver::Zip273(pczt_output_receiver(output));
         check_user_address(
             network,
             OutputIndex::PqTransparent(index),
@@ -1541,7 +1541,7 @@ mod tests {
             signer_network in arb_network_type(),
         ) {
             prop_assume!(other_receiver != exp_receiver);
-            let encoded = Receiver::PqP2sh(exp_receiver)
+            let encoded = Receiver::Zip273(exp_receiver)
                 .to_zcash_address(address_network)
                 .encode();
             let output = OutputIndex::PqTransparent(0);
@@ -1550,13 +1550,13 @@ mod tests {
                 signer_network,
                 output,
                 Some(&encoded),
-                Some(Receiver::PqP2sh(exp_receiver)),
+                Some(Receiver::Zip273(exp_receiver)),
             );
             let other = check_user_address(
                 signer_network,
                 output,
                 Some(&encoded),
-                Some(Receiver::PqP2sh(other_receiver)),
+                Some(Receiver::Zip273(other_receiver)),
             );
 
             let exp_own_accepted = address_network == signer_network;

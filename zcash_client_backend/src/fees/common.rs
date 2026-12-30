@@ -1515,7 +1515,7 @@ mod transparent_dust_tests {
     #[cfg(feature = "transparent-inputs")]
     use {
         ::transparent::bundle::pq::{self, bonsai},
-        zcash_keys::keys::transparent::pq::pq_receiver,
+        zcash_keys::keys::zip273::public_key_receiver,
         zcash_primitives::transaction::fees::transparent::testing::{
             NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS,
         },
@@ -1544,7 +1544,7 @@ mod transparent_dust_tests {
             key in bonsai::testing::arb_public_key(),
         ) {
             let nu8 = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
-            let receiver = pq_receiver(&key);
+            let receiver = public_key_receiver(&key);
             let commitment = pq::Commitment::from_bytes(*receiver.commitment());
             for (height, actions) in [
                 (nu8 - 1, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS),

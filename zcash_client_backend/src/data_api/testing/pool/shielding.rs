@@ -15,7 +15,7 @@ use zcash_keys::{
     address::{TransparentReceiver, UnifiedAddress},
     keys::{
         UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedSpendingKey,
-        transparent::{TransparentKeyScope, pq::PqKeyIndex},
+        transparent::TransparentKeyScope, zip273::PqKeyIndex,
     },
 };
 use zcash_primitives::{block::BlockHash, transaction::Transaction};

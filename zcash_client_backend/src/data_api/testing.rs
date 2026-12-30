@@ -51,10 +51,9 @@ use {
     zcash_address::unified::Zip273Receiver,
     zcash_keys::{
         address::TransparentReceiver,
-        keys::transparent::{
-            TransparentKeyScope,
-            gap_limits::GapLimits,
-            pq::{PqKeyIndex, PqKeyOrigin},
+        keys::{
+            transparent::{TransparentKeyScope, gap_limits::GapLimits},
+            zip273::{self, PqKeyIndex},
         },
     },
     zcash_protocol::value::BalanceError,
@@ -3736,7 +3735,7 @@ impl WalletRead for MockWalletDb {
     fn get_pq_spending_key_origins(
         &self,
         _account: Self::AccountId,
-    ) -> Result<Vec<(bonsai::PublicKey, PqKeyOrigin)>, Self::Error> {
+    ) -> Result<Vec<(bonsai::PublicKey, zip273::KeyOrigin)>, Self::Error> {
         Ok(vec![])
     }
 
@@ -4653,7 +4652,7 @@ impl InputSource for FixedNotes {
                 break;
             }
             if output.recipient_account() == Some(&account)
-                && matches!(output.recipient(), TransparentReceiver::PqP2sh(_))
+                && matches!(output.recipient(), TransparentReceiver::Zip273(_))
                 && receivers.is_none_or(|allowed| allowed.contains(&output.recipient()))
                 && !exclude.contains(output.outpoint())
                 && let transparent_fees::InputSize::Pq(size) =

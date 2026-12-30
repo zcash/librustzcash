@@ -37,8 +37,6 @@ pub mod window;
 #[cfg(feature = "transparent-inputs")]
 pub mod gap_limits;
 
-pub mod pq;
-
 #[cfg(feature = "transparent-inputs")]
 pub mod zip48;
 

@@ -164,11 +164,13 @@ use {
     },
     zcash_keys::{
         address::TransparentReceiver,
-        keys::transparent::{
-            NonHardenedChildIndex, TransparentKeyScope,
-            gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
-            pq::{PqKeyIndex, PqKeyOrigin},
-            window::Window,
+        keys::{
+            transparent::{
+                NonHardenedChildIndex, TransparentKeyScope,
+                gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
+                window::Window,
+            },
+            zip273::{self, PqKeyIndex},
         },
     },
 };
@@ -1782,7 +1784,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
     fn get_pq_spending_key_origins(
         &self,
         account: Self::AccountId,
-    ) -> Result<Vec<(bonsai::PublicKey, PqKeyOrigin)>, Self::Error> {
+    ) -> Result<Vec<(bonsai::PublicKey, zip273::KeyOrigin)>, Self::Error> {
         wallet::transparent::pq::spending_key_origins(
             self.conn.borrow(),
             self.params.network_type(),
@@ -1840,7 +1842,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
                     address,
                 )
             }
-            TransparentReceiver::PqP2sh(receiver) => wallet::transparent::pq::address_metadata(
+            TransparentReceiver::Zip273(receiver) => wallet::transparent::pq::address_metadata(
                 self.conn.borrow(),
                 account,
                 receiver,
@@ -1871,7 +1873,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
             .iter()
             .map(|addr| match addr {
                 TransparentReceiver::Legacy(_) => Ok(legacy_metadata.next().flatten()),
-                TransparentReceiver::PqP2sh(_) => {
+                TransparentReceiver::Zip273(_) => {
                     self.get_transparent_address_metadata(account, addr)
                 }
             })
@@ -4811,10 +4813,12 @@ mod tests {
         std::{collections::BTreeSet, num::NonZeroU8},
         zcash_address::unified::testing::arb_zip273_receiver,
         zcash_client_backend::{data_api::TransactionDataRequest, wallet::WalletTransparentOutput},
-        zcash_keys::keys::transparent::{
-            TransparentKeyScope,
-            pq::receiver_output,
-            zip48::{P2shFullViewingKey, P2shKey},
+        zcash_keys::keys::{
+            transparent::{
+                TransparentKeyScope,
+                zip48::{P2shFullViewingKey, P2shKey},
+            },
+            zip273::receiver_output,
         },
         zcash_primitives::block::testing::arb_block_hash,
         zcash_protocol::{consensus::BlockHeight, value::testing::arb_zatoshis},
