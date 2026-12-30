@@ -14,8 +14,10 @@ with their errors, and the order of the seven checks:
   ephemeral output of a ZIP 320 payment, for every dust action;
 * a request with a transparent payment whose spend policy permits coinbase outputs, alone and with
   other sources; the transparent source classes of a request;
-* a request that names ephemeral receivers, alone and with other sources, and the error of the
-  function for a request that names one ephemeral receiver and nothing else;
+* the value pools of a request that names no ephemeral receiver; a request that names ephemeral
+  receivers, alone and with other receivers, with and without a permitted value pool; and the errors
+  of a request that names one ephemeral receiver, with coinbase outputs as its only permitted
+  transparent sources and without a permitted transparent input class;
 * a request in which given checks fail (`failing`): the checks that fail when each error is the
   first, and the two checks of each adjacent pair of the order.
 
@@ -98,9 +100,9 @@ example :
         (classSources [p2pkhCoinbase])).checkError? = some .onlyCoinbaseSources := by
   decide
 
-/-- The four ways to pass the check: a permitted value pool, although it is not usable; a permitted
-class without coinbase outputs; no permitted transparent input class; and no transparent output
-among the payouts. -/
+/-- The four ways to pass the check: a value pool of the request, although it is not usable; a
+permitted class without coinbase outputs; no permitted transparent input class; and no transparent
+output among the payouts. -/
 example :
     ({ sourcesSearch twoTransparentPayments (.single .sapling) (classSources [p2pkhCoinbase]) with
         usable := noPools }).NotOnlyCoinbase ∧
@@ -122,11 +124,12 @@ example :
 /-- The conditions of the failed check for every request with two transparent payments, by
 `SearchContext.checkError?_eq_onlyCoinbaseSources_iff` and `SearchContext.not_notOnlyCoinbase_iff`:
 if the error is that of the coinbase outputs, then every permitted transparent input class has
-coinbase outputs, and no value pool is permitted. -/
+coinbase outputs, and the request has no value pool. -/
 example (pools : PoolSet) (sources : TransparentSources)
     (h : (sourcesSearch twoTransparentPayments pools sources).checkError? =
       some .onlyCoinbaseSources) :
-    (∀ t, sources.permitted t = true → t.coinbase = true) ∧ ∀ x, pools x = false :=
+    (∀ t, sources.permitted t = true → t.coinbase = true) ∧
+      ∀ x, (sourcesSearch twoTransparentPayments pools sources).requestPools x = false :=
   ((SearchContext.not_notOnlyCoinbase_iff _).mp
     ((SearchContext.checkError?_eq_onlyCoinbaseSources_iff _).mp h).2.2.2.2).2.2
 
@@ -151,26 +154,61 @@ ephemeral receivers and `other` distinct other transparent receivers. -/
 def receiverSources (ephemeral other : Nat) : TransparentSources :=
   { classSources [p2pkh] with ephemeralReceivers := ephemeral, otherReceivers := other }
 
-/-- A request that names an ephemeral receiver together with another source fails the check: with
-another transparent receiver, with a second ephemeral receiver, and with a permitted value pool that
-is not usable. Without an ephemeral receiver, it passes with every other source. -/
+/-- When a request names no ephemeral receiver, its value pools are the permitted value pools, by
+`SearchContext.requestPools_of_no_ephemeral`. -/
+example (pools : PoolSet) (other : Nat) :
+    (sourcesSearch ironwoodPayment pools (receiverSources 0 other)).requestPools = pools :=
+  SearchContext.requestPools_of_no_ephemeral rfl
+
+/-- A request that names an ephemeral receiver together with another transparent receiver fails the
+check: with a receiver that is not ephemeral, and with a second ephemeral receiver. A request that
+names three transparent receivers and no ephemeral receiver passes. -/
 example :
     (sourcesSearch ironwoodPayment noPools (receiverSources 1 1)).checkError? =
         some .ephemeralWithOtherReceiver ∧
       (sourcesSearch ironwoodPayment noPools (receiverSources 2 0)).checkError? =
         some .ephemeralWithOtherReceiver ∧
-      ({ sourcesSearch ironwoodPayment (.single .sapling) (receiverSources 1 0) with
-        usable := .single .ironwood }).checkError? = some .ephemeralWithOtherReceiver ∧
       (sourcesSearch ironwoodPayment allPools (receiverSources 0 3)).checkError? = none := by
   decide
 
-/-- A request that names one ephemeral receiver and nothing else passes the check. -/
-example : (sourcesSearch ironwoodPayment noPools (receiverSources 1 0)).EphemeralAlone := by
+/-- A request that names one ephemeral receiver and no other receiver passes the check of the
+ephemeral receivers, whatever value pools the spend policy permits. -/
+example (pools : PoolSet) :
+    (sourcesSearch ironwoodPayment pools (receiverSources 1 0)).EphemeralAlone :=
+  .inr ⟨rfl, rfl⟩
+
+/-- A permitted value pool is no error for such a request. The spend policy permits Sapling. The
+request passes every check, when Sapling is usable and when Ironwood alone is usable. Its only
+potential attempt has no source value pool. -/
+example :
+    let sc := sourcesSearch ironwoodPayment (.single .sapling) (receiverSources 1 0)
+    sc.checkError? = none ∧ { sc with usable := .single .ironwood }.checkError? = none ∧
+      sc.potentialAttempts =
+        [{ kind := .general, sources := fun _ => false, classes := [p2pkh] }] := by
   decide
 
-/-- That request passes every check, although its spend policy permits no value pool. The P2PKH
-class is a source class, so a potential attempt has it as its only source, and the change strategy
-lists a change mode for this attempt. The check depends on no output that the wallet holds. -/
+/-- Coinbase outputs as the only permitted transparent sources of a request with two transparent
+payments. The spend policy also permits Sapling. When the request names no ephemeral receiver, it
+has Sapling as a value pool, and every check passes. A request that names an ephemeral receiver has
+no value pool, so it fails the check of the coinbase outputs, with the error `onlyCoinbaseSources`.
+With another receiver beside the ephemeral receiver, the request also fails the check of the
+ephemeral receivers, whose error is `ephemeralWithOtherReceiver`. The check of the coinbase outputs
+comes first, so the error of that request is `onlyCoinbaseSources` too. -/
+example :
+    let sc := fun ephemeral other =>
+      sourcesSearch twoTransparentPayments (.single .sapling)
+        { classSources [p2pkhCoinbase] with
+          ephemeralReceivers := ephemeral, otherReceivers := other }
+    (sc 0 1).checkError? = none ∧
+      (sc 1 0).checkError? = some .onlyCoinbaseSources ∧
+      ¬ (sc 1 1).NotOnlyCoinbase ∧ ¬ (sc 1 1).EphemeralAlone ∧
+      (sc 1 1).checkError? = some .onlyCoinbaseSources := by
+  decide
+
+/-- A request that names one ephemeral receiver passes every check also when its spend policy
+permits no value pool. The P2PKH class is a source class, so a potential attempt has it as its only
+source, and the change strategy lists a change mode for this attempt. The check depends on no output
+that the wallet holds. -/
 example :
     let sc := sourcesSearch ironwoodPayment noPools (receiverSources 1 0)
     sc.checkError? = none ∧
@@ -225,8 +263,10 @@ one transparent payment. For each error of `errors`, one part of the fixed conte
 fail: Sapling in the first stage of closure; Ironwood not usable; a padding that requires the bundle
 of Orchard, which is not usable; a transparent payment of 53 in the place of one of 25,000; P2PKH
 coinbase outputs as the only permitted sources; an ephemeral receiver beside another transparent
-receiver; and a change strategy that lists no change mode. Without a permitted value pool, the check
-of the change modes fails too. -/
+receiver; and a change strategy that lists no change mode. Without the error of the coinbase
+outputs, the spend policy permits every value pool, and P2PKH outputs with both coinbase statuses.
+With that error, the request has no value pool and no transparent source class, so the check of the
+change modes fails too. -/
 def failing (errors : List RequestError) : SearchContext :=
   { requestSearch with
     closures := Fun.update requestSearch.closures .sapling
@@ -243,7 +283,8 @@ def failing (errors : List RequestError) : SearchContext :=
           { bundleRequired := true, minimum := 2 } else .default) }
     permitted := fun _ => decide (.onlyCoinbaseSources ∉ errors)
     transparentSources :=
-      { classSources [p2pkhCoinbase] with
+      { classSources (if .onlyCoinbaseSources ∈ errors then [p2pkhCoinbase]
+          else [p2pkh, p2pkhCoinbase]) with
         ephemeralReceivers := if .ephemeralWithOtherReceiver ∈ errors then 1 else 0 }
     listedModes := fun k src =>
       if .noPotentialChangeMode ∈ errors then [] else requestSearch.listedModes k src }

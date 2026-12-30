@@ -11,7 +11,8 @@ outputs that the wallet holds:
 * a request with a transparent output among its payouts, or with the policy
   `requireTransparentChange`, does not name coinbase outputs as its only sources
   (`SearchContext.NotOnlyCoinbase`);
-* a request that names an ephemeral receiver names no other source (`SearchContext.EphemeralAlone`).
+* a request that names an ephemeral receiver names no other transparent receiver
+  (`SearchContext.EphemeralAlone`).
 
 For each check there is a theorem with the condition under which it fails
 (`SearchContext.not_payoutsAboveRelayDust_iff`, `SearchContext.not_notOnlyCoinbase_iff`,
@@ -65,15 +66,17 @@ context. The proposition holds when one of these conditions holds:
   `sc.requiresTransparentChange = false`;
 * the spend policy of the caller permits no transparent input class;
 * it permits a transparent input class without coinbase outputs;
-* it permits a value pool, also one that is not usable.
+* the request has a value pool (`SearchContext.requestPools`), also one that is not usable.
 
-The check is about what the request names. A permitted class need not hold a spendable output. -/
+A permitted value pool does not make the check pass for a request that names an ephemeral receiver,
+because such a request has no value pool. The check is about what the request names. A permitted
+class need not hold a spendable output. -/
 def NotOnlyCoinbase (sc : SearchContext) : Prop :=
   (sc.payouts.transparentOutputs = [] ∧ sc.requiresTransparentChange = false) ∨
     (∀ t ∈ TransparentClass.all, sc.transparentSources.permitted t = false) ∨
     (∃ t ∈ TransparentClass.all,
       sc.transparentSources.permitted t = true ∧ t.coinbase = false) ∨
-    ∃ x, sc.permitted x = true
+    ∃ x, sc.requestPools x = true
 
 /-- `NotOnlyCoinbase` is decidable. -/
 instance (sc : SearchContext) : Decidable sc.NotOnlyCoinbase :=
@@ -82,13 +85,13 @@ instance (sc : SearchContext) : Decidable sc.NotOnlyCoinbase :=
 /-- The check of the coinbase outputs fails exactly when four conditions hold: the payouts have a
 transparent output, or `sc.requiresTransparentChange = true`; the spend policy of the caller permits
 some transparent input class; every transparent input class that it permits has coinbase outputs;
-and it permits no value pool. -/
+and the request has no value pool (`SearchContext.requestPools`). -/
 theorem not_notOnlyCoinbase_iff (sc : SearchContext) :
     ¬ sc.NotOnlyCoinbase ↔
       (sc.payouts.transparentOutputs ≠ [] ∨ sc.requiresTransparentChange = true) ∧
         (∃ t, sc.transparentSources.permitted t = true) ∧
         (∀ t, sc.transparentSources.permitted t = true → t.coinbase = true) ∧
-        ∀ x, sc.permitted x = false := by
+        ∀ x, sc.requestPools x = false := by
   simp only [NotOnlyCoinbase, not_or, not_exists, not_and, Bool.not_eq_false, Bool.not_eq_true]
   refine and_congr Decidable.imp_iff_not_or (and_congr ⟨fun h => ?_, fun ⟨t, ht⟩ h => ?_⟩ (and_congr
     ⟨fun h t => h t (TransparentClass.mem_all t), fun h t _ => h t⟩ Iff.rfl))
@@ -102,36 +105,29 @@ theorem not_notOnlyCoinbase_iff (sc : SearchContext) :
 
 /-! ## An ephemeral receiver -/
 
-/-- The check that a request that names an ephemeral receiver names no other source. The argument
-`sc` is the fixed context. The proposition holds when the request names no ephemeral receiver, or
-when it names one ephemeral receiver and no other transparent receiver, and the spend policy of the
-caller permits no value pool. A permitted value pool counts also when it is not usable and when its
-cap is 0. -/
+/-- The check that a request that names an ephemeral receiver names no other transparent receiver.
+The argument `sc` is the fixed context. The proposition holds when the request names no ephemeral
+receiver, or when it names one ephemeral receiver and no other transparent receiver. The check does
+not depend on the spend policy. A permitted value pool is no error for a request that names an
+ephemeral receiver, and the request does not have the value pool as a source
+(`SearchContext.requestPools`). -/
 def EphemeralAlone (sc : SearchContext) : Prop :=
   sc.transparentSources.ephemeralReceivers = 0 ∨
-    (sc.transparentSources.ephemeralReceivers = 1 ∧
-      sc.transparentSources.otherReceivers = 0 ∧ ∀ x, sc.permitted x = false)
+    (sc.transparentSources.ephemeralReceivers = 1 ∧ sc.transparentSources.otherReceivers = 0)
 
 /-- `EphemeralAlone` is decidable. -/
 instance (sc : SearchContext) : Decidable sc.EphemeralAlone :=
   inferInstanceAs (Decidable (_ ∨ _))
 
 /-- The check of the ephemeral receivers fails exactly when the request names an ephemeral receiver
-and also a second ephemeral receiver, or another transparent receiver, or the spend policy of the
-caller permits a value pool. -/
+and also a second ephemeral receiver, or a transparent receiver that is not ephemeral. -/
 theorem not_ephemeralAlone_iff (sc : SearchContext) :
     ¬ sc.EphemeralAlone ↔
       1 ≤ sc.transparentSources.ephemeralReceivers ∧
         (2 ≤ sc.transparentSources.ephemeralReceivers ∨
-          1 ≤ sc.transparentSources.otherReceivers ∨ ∃ x, sc.permitted x = true) := by
-  have hpool : (∃ x, sc.permitted x = true) ↔ ¬ ∀ x, sc.permitted x = false := by
-    simp only [Decidable.not_forall, Bool.not_eq_false]
-  rw [EphemeralAlone, hpool]
-  by_cases h : ∀ x, sc.permitted x = false
-  · simp only [h, implies_true, and_true, not_true_eq_false, or_false]
-    omega
-  · simp only [h, and_false, or_false, not_false_eq_true, or_true, and_true]
-    omega
+          1 ≤ sc.transparentSources.otherReceivers) := by
+  unfold EphemeralAlone
+  omega
 
 end SearchContext
 

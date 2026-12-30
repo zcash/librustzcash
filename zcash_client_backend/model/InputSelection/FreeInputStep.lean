@@ -84,7 +84,7 @@ context, `a` is the attempt of the result, `m` is the change mode of the unswept
 is the value pool. The result is `true` when three conditions hold:
 
 * `x` is a source value pool of `a`, or `x` holds a payment, or the change of `m` goes to `x`;
-* the spend policy permits `x`;
+* `x` is a value pool of the request (`SearchContext.requestPools`);
 * the cap of `x` is at least 1.
 
 A value pool whose bundle only the padding of the caller requires does not satisfy the first
@@ -92,14 +92,14 @@ condition. -/
 def searchesFreeNotes (sc : SearchContext) (a : Attempt) (m : ChangeMode) (x : Pool) : Bool :=
   (a.sources x || decide (0 < sc.payouts.paymentCount x) ||
       decide (changePool m.destination = some x)) &&
-    sc.permitted x && decide (1 ≤ sc.cap x)
+    sc.requestPools x && decide (1 ≤ sc.cap x)
 
 /-- The wallet looks for free inputs in a value pool exactly when the three conditions hold. -/
 theorem searchesFreeNotes_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode)
     (x : Pool) :
     sc.searchesFreeNotes a m x = true ↔
       (a.sources x = true ∨ 0 < sc.payouts.paymentCount x ∨ changePool m.destination = some x) ∧
-        sc.permitted x = true ∧ 1 ≤ sc.cap x := by
+        sc.requestPools x = true ∧ 1 ≤ sc.cap x := by
   rw [searchesFreeNotes, Bool.and_eq_true, Bool.and_eq_true, Bool.or_eq_true, Bool.or_eq_true,
     decide_eq_true_iff, decide_eq_true_iff, decide_eq_true_iff, or_assoc, and_assoc]
 
@@ -109,7 +109,8 @@ Hypotheses: the rule context of `a` has the guarantees of a context of the rules
 pool of `a` is usable; rule V3 holds for a candidate `c` and `m` in the rule context of `a`; and the
 wallet looks for free inputs in `x`.
 
-Conclusion: `x` is usable, permitted and has a cap of at least 1, so the wallet has its lists. -/
+Conclusion: `x` is usable, is a value pool of the request and has a cap of at least 1, so the wallet
+has its lists. -/
 theorem queried_of_searchesFreeNotes {a : Attempt} {m : ChangeMode} {c : Candidate}
     (hrules : (sc.attemptContext a).Guarantees)
     (hsrc : ∀ y, a.sources y = true → sc.usable y = true)

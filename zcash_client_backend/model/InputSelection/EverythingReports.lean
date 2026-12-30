@@ -28,6 +28,9 @@ the output do not matter for the report. For such a request, every other unspent
 ephemeral receiver is in no report. Such a request does not ask for that output, and can have a
 proposal without it.
 
+A request that names an ephemeral receiver asks for no note. The wallet counts no reported note for
+such a request, so storage need not compute the fourth report for it.
+
 Each unspent note or output is in at most one report. The notes of a value pool that is not usable
 are not in the first report, because the notes of such a value pool are no named input class. For a
 request that names all receivers, an output at an ephemeral receiver is in no other report than the
@@ -142,7 +145,8 @@ structure EverythingReports where
   receivers of the account. -/
   excluded : TransparentClass → ExcludedOutputs
   /-- For each value pool that the spend policy permits and that is not usable: the unspent notes of
-  the account in the value pool, whatever their lock class and their confirmations. -/
+  the account in the value pool, whatever their lock class and their confirmations. For a request
+  that names an ephemeral receiver, the wallet does not read the numbers. -/
   notUsable : Pool → UnqualifiedInputs
 
 /-- The classes of a report with an input worth more than the floor of the class, each with its

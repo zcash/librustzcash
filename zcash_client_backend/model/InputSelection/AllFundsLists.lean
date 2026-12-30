@@ -16,10 +16,10 @@ definition and theorem of this module on a list is about it. The module `AllFund
 step in which the wallet adds uneconomic inputs of the lists from storage. The argument `lists`
 holds the lists from storage.
 
-The named input classes are the notes of the usable value pools that the spend policy permits
-(`AllFundsRequest.namedPool`), and the source classes of the request. A value pool with the cap 0 is
-named too, and its list is empty. So the parameters of the call (`AllFundsRequest.params`) differ
-from those of a payment in the value pools with queries alone.
+The named input classes are the notes of the usable value pools of the request
+(`SearchContext.requestPools`, `AllFundsRequest.namedPool`), and the source classes of the request.
+A value pool with the cap 0 is named too, and its list is empty. So the parameters of the call
+(`AllFundsRequest.params`) differ from those of a payment in the value pools with queries alone.
 
 The module defines:
 
@@ -48,10 +48,10 @@ namespace AllFundsRequest
 /-! ## The named input classes -/
 
 /-- Whether a request names the notes of a value pool. The argument `q` is the request, and `x` is
-the value pool. The result is `true` when `x` is usable and the spend policy permits it, also when
-its cap is 0. -/
+the value pool. The result is `true` when `x` is usable and is a value pool of the request
+(`SearchContext.requestPools`), also when its cap is 0. -/
 def namedPool (q : AllFundsRequest) (x : Pool) : Bool :=
-  q.context.usable x && q.context.permitted x
+  q.context.usable x && q.context.requestPools x
 
 /-- The parameters of the call for a request. The argument `q` is the request. The result has the
 floors, the caps, the policy and the source classes of the fixed context with the residual output,

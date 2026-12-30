@@ -57,7 +57,8 @@ inductive RequestError where
   /-- The payouts have a transparent output, or the policy for transparent change is
   `requireTransparentChange`, and coinbase outputs are the only sources that the request names. -/
   | onlyCoinbaseSources
-  /-- The request names an ephemeral receiver together with another source. -/
+  /-- The request names an ephemeral receiver together with another transparent receiver: a second
+  ephemeral receiver, or a receiver that is not ephemeral. -/
   | ephemeralWithOtherReceiver
   /-- The lists fail the test of the range of the request. For a payment, it is the test
   `SearchContext.passesRange` of the lists of the search. For an all-funds request, it is the test
@@ -103,17 +104,17 @@ payment is usable, then that every value pool whose bundle the padding of the ca
 usable, then that each transparent output that the request fixes is worth at least its relay dust
 threshold, then that coinbase outputs are not the only sources of a request with a transparent
 output among its payouts or with the policy `requireTransparentChange`, then that a request that
-names an ephemeral receiver names no other source, and then that the change strategy lists a change
-mode for some potential attempt. The result is the error of the first check that fails:
-`some (.closedPoolPayment x)`, `some (.paymentPoolNotUsable x)` or
+names an ephemeral receiver names no other transparent receiver, and then that the change strategy
+lists a change mode for some potential attempt. The result is the error of the first check that
+fails: `some (.closedPoolPayment x)`, `some (.paymentPoolNotUsable x)` or
 `some (.requiredBundleNotUsable x)`, each for the first value pool `x` that fails that check,
 `some .payoutBelowRelayDust`, `some .onlyCoinbaseSources`, `some .ephemeralWithOtherReceiver`, or
 `some .noPotentialChangeMode`; and `none` when every check passes. The last check fails for every
-request without a permitted value pool and without a transparent source class. The checks about
-transparent sources come before it, so such a request can also have one of their errors. The model
-has no routing and takes the payouts as given. The first two checks pass for the payments that the
-wallet routed. So the function returns one of the first two errors only for a fixed context that the
-routing does not produce. -/
+request without a value pool (`SearchContext.requestPools`) and without a transparent source class.
+The checks about transparent sources come before it, so such a request can also have one of their
+errors. The model has no routing and takes the payouts as given. The first two checks pass for the
+payments that the wallet routed. So the function returns one of the first two errors only for a
+fixed context that the routing does not produce. -/
 def checkError? (sc : SearchContext) : Option RequestError :=
   (sc.firstClosedPoolPayment?.map .closedPoolPayment).or <|
   (sc.firstPaymentNotUsable?.map .paymentPoolNotUsable).or <|

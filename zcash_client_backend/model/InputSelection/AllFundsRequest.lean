@@ -76,8 +76,9 @@ end PathBound
 
 /-! ## Requests -/
 
-/-- An all-funds request. The request names its input classes through the fixed context: the usable
-value pools that the spend policy permits, and the source classes of the context. -/
+/-- An all-funds request. The request names its input classes through the fixed context: the notes
+of the usable value pools of the request (`SearchContext.requestPools`), and the source classes of
+the context. -/
 structure AllFundsRequest where
   /-- The fixed context, with the other payouts and the ZIP 233 amount, and without the residual
   output. The wallet does not use its lists of change modes, its note selection or its value

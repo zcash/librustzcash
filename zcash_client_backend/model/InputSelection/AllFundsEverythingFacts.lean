@@ -34,9 +34,9 @@ class. -/
 inductive EverythingStates (q : AllFundsRequest) (reports : EverythingReports)
     (lists : SearchLists) : AllFundsReason → Prop where
   /-- Some reported input is worth more than the floor of its class. The reason has the classes with
-  such an input, with the numbers that storage reports for them. It also has the value pools that
-  the spend policy permits, that are not usable, and that have a note worth more than the floor of
-  its class, with their numbers. -/
+  such an input, with the numbers that storage reports for them. It also has the value pools of the
+  request that are not usable and that have a note worth more than the floor of its class, with
+  their numbers. -/
   | inputsDoNotQualify (hinputs : ¬ q.EveryInputQualifies reports) :
       EverythingStates q reports lists (.inputsDoNotQualify (q.unqualifiedInputs reports)
         (q.ephemeralOutputs reports) (q.excludedOutputs reports) (q.notUsableNotes reports))

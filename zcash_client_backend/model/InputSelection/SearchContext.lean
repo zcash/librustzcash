@@ -9,10 +9,11 @@ import InputSelection.ClassFloor
 This module defines the kind of an attempt (`AttemptKind`), the note selection of the spend policy
 of the caller (`NoteSelection`), the fixed context of a search (`SearchContext`), the context of
 rules V0 to V3 for the attempts of each kind (`SearchContext.ruleContext`), the cap of each value
-pool (`SearchContext.cap`), the value pools for which the wallet makes queries
-(`SearchContext.queried`), the transparent source classes of a request
-(`SearchContext.isSourceClass`), the parameters of the call of a search (`SearchContext.params`),
-and the facts about the fixed context that the wallet guarantees (`SearchContext.Guarantees`).
+pool (`SearchContext.cap`), the value pools of the request (`SearchContext.requestPools`), the value
+pools for which the wallet makes queries (`SearchContext.queried`), the transparent source classes
+of a request (`SearchContext.isSourceClass`), the parameters of the call of a search
+(`SearchContext.params`), and the facts about the fixed context that the wallet guarantees
+(`SearchContext.Guarantees`).
 
 A search is the work of the wallet for one request: one call to storage, and the attempts that the
 wallet makes with the lists of that call. The fixed context holds the inputs of a search that the
@@ -30,10 +31,13 @@ The module holds these theorems:
   cap of each value pool for the closure states of every rule context of the search
   (`SearchContext.params_cap`), the value pools with queries and the policy for locked notes of
   the fixed context (`SearchContext.params_queried`, `SearchContext.params_policy`);
-* a value pool has queries exactly when it is usable, permitted and has a cap of at least 1
-  (`SearchContext.queried_eq_true_iff`); the transparent source classes are the permitted
-  transparent input classes, without the classes with coinbase outputs when the payouts have a
-  transparent output or the policy for transparent change is `requireTransparentChange`
+* the value pools of the request are the permitted value pools when the request names no ephemeral
+  receiver (`SearchContext.requestPools_of_no_ephemeral`), and no value pool otherwise
+  (`SearchContext.requestPools_eq_true_iff`);
+* a value pool has queries exactly when it is usable, is a value pool of the request and has a cap
+  of at least 1 (`SearchContext.queried_eq_true_iff`); the transparent source classes are the
+  permitted transparent input classes, without the classes with coinbase outputs when the payouts
+  have a transparent output or the policy for transparent change is `requireTransparentChange`
   (`SearchContext.isSourceClass_eq_true_iff`): by a consensus rule, a transaction that spends a
   coinbase output has no transparent output;
 * the fixed context with another dust action (`SearchContext.withDustAction`) has the rule
@@ -106,11 +110,13 @@ structure SearchContext where
   the account has a receiver, and that are not in the second stage of closure. -/
   canReceiveChange : PoolSet
   /-- The permitted value pools: the value pools that the spend policy of the caller permits as
-  sources. -/
+  sources. A request that names an ephemeral receiver has no value pool as a source, also when the
+  spend policy permits one (`SearchContext.requestPools`). -/
   permitted : PoolSet
   /-- The transparent sources that the request names. They enter the checks of the request
-  (`SearchContext.NotOnlyCoinbase`, `SearchContext.EphemeralAlone`), the parameters of the call and
-  the sets of transparent outputs of the search (`SearchContext.isSourceClass`). -/
+  (`SearchContext.NotOnlyCoinbase`, `SearchContext.EphemeralAlone`), the value pools of the request
+  (`SearchContext.requestPools`), the parameters of the call and the sets of transparent outputs of
+  the search (`SearchContext.isSourceClass`). -/
   transparentSources : TransparentSources
   /-- The policy of the caller for locked notes. -/
   policy : LockedInputPolicy
@@ -247,6 +253,29 @@ theorem withMemo_eq_self {sc : SearchContext} {hasMemo : Bool} (h : sc.settings.
   unfold withMemo ChangeSettings.withMemo
   rw [← h]
 
+/-! ## The value pools of the request -/
+
+/-- The value pools of the request: the value pools that the request can have as sources, whether or
+not they are usable. The argument `sc` is the fixed context, and `x` is the value pool. The result
+is `true` when the request names no ephemeral receiver and the spend policy of the caller permits
+`x`. A request that names an ephemeral receiver has no value pool as a source, whatever the spend
+policy permits. Such a request can still have a payment in a value pool, and shielded change. -/
+def requestPools (sc : SearchContext) : PoolSet :=
+  fun x => decide (sc.transparentSources.ephemeralReceivers = 0) && sc.permitted x
+
+/-- The value pool `x` is a value pool of the request exactly when the request names no ephemeral
+receiver and the spend policy of the caller permits `x`. -/
+theorem requestPools_eq_true_iff (sc : SearchContext) (x : Pool) :
+    sc.requestPools x = true ↔
+      sc.transparentSources.ephemeralReceivers = 0 ∧ sc.permitted x = true := by
+  rw [requestPools, Bool.and_eq_true, decide_eq_true_iff]
+
+/-- When the request names no ephemeral receiver, the value pools of the request are the permitted
+value pools. -/
+theorem requestPools_of_no_ephemeral {sc : SearchContext}
+    (h : sc.transparentSources.ephemeralReceivers = 0) : sc.requestPools = sc.permitted :=
+  funext fun x => by rw [requestPools, decide_eq_true h, Bool.true_and]
+
 /-! ## The value pools with queries and the parameters of the call -/
 
 /-- The cap of each value pool. The argument `sc` is the fixed context. The result is
@@ -256,14 +285,14 @@ def cap (sc : SearchContext) : Pool → Nat :=
 
 /-- The value pools with queries: the value pools for which the wallet makes queries in the call
 of a search. The argument `sc` is the fixed context. The value pool `x` is in the result when `x`
-is usable, `x` is permitted, and the cap of `x` is at least 1. -/
+is usable, `x` is a value pool of the request, and the cap of `x` is at least 1. -/
 def queried (sc : SearchContext) : PoolSet :=
-  fun x => sc.usable x && sc.permitted x && decide (1 ≤ sc.cap x)
+  fun x => sc.usable x && sc.requestPools x && decide (1 ≤ sc.cap x)
 
-/-- A value pool has queries exactly when it is usable, it is permitted, and its cap is at
-least 1. -/
+/-- A value pool has queries exactly when it is usable, it is a value pool of the request, and its
+cap is at least 1. -/
 theorem queried_eq_true_iff (sc : SearchContext) (x : Pool) :
-    sc.queried x = true ↔ sc.usable x = true ∧ sc.permitted x = true ∧ 1 ≤ sc.cap x := by
+    sc.queried x = true ↔ sc.usable x = true ∧ sc.requestPools x = true ∧ 1 ≤ sc.cap x := by
   rw [queried, Bool.and_eq_true, Bool.and_eq_true, decide_eq_true_iff, and_assoc]
 
 /-- Whether a transparent input class is a source class of the request. The argument `sc` is the

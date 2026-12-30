@@ -367,24 +367,25 @@ example (q : AllFundsRequest) (reports : EverythingReports) (lists : SearchLists
     ∃ P, q.everything reports lists = .ok (.result P) :=
   (AllFundsRequest.exists_everything_eq_result_iff ha).mpr ⟨hinputs, ⟨k, hk⟩, r, hadm⟩
 
-/-- With a proposal, each permitted value pool that is not usable has only reported notes worth at
-most the floor of their class, by `AllFundsRequest.everything_isAnswer` and
+/-- With a proposal, each value pool of the request that is not usable has only reported notes worth
+at most the floor of their class, by `AllFundsRequest.everything_isAnswer` and
 `AllFundsRequest.notUsableNotes_eq_nil_iff`. -/
 example (q : AllFundsRequest) (reports : EverythingReports) (lists : SearchLists) (v : WalletView)
     (ha : q.Assumptions lists v) (P : Proposal)
     (h : q.everything reports lists = .ok (.result P)) (x : Pool)
-    (hpermitted : q.context.permitted x = true) (husable : q.context.usable x = false) :
+    (hrequest : q.context.requestPools x = true) (husable : q.context.usable x = false) :
     (reports.notUsable x).greatest ≤
       q.context.layout.classFloor q.context.feeRule (.notes x) :=
   (q.notUsableNotes_eq_nil_iff reports).mp (AllFundsRequest.everything_isAnswer ha h).1.2.2.2 x
-    hpermitted husable
+    hrequest husable
 
 /-- A shielding permits no value pool as a source, so no value pool is in the list of
 `AllFundsRequest.notUsableNotes`, whatever storage reports, by
 `AllFundsRequest.notUsableNotes_eq_nil_iff`. -/
 example (sc : SearchContext) (x : Pool) (threshold : Nat) (reports : EverythingReports) :
     (AllFundsRequest.shielding sc x threshold).notUsableNotes reports = [] :=
-  (AllFundsRequest.notUsableNotes_eq_nil_iff _ _).mpr fun _ h => nomatch h
+  (AllFundsRequest.notUsableNotes_eq_nil_iff _ _).mpr fun _ h =>
+    nomatch ((SearchContext.requestPools_eq_true_iff ..).mp h).2
 
 /-- When the mode fee for all eligible inputs is at most `MAX_MONEY`, the function returns a
 proposal or one reason, and no error, by `AllFundsRequest.everything_cases`. -/

@@ -18,7 +18,7 @@ up to the end of the search over the attempts. The wallet checks the request in 
 5. a request with a transparent output among its payouts, or with the policy
    `requireTransparentChange`, does not name coinbase outputs as its only sources
    (`SearchContext.NotOnlyCoinbase`);
-6. a request that names an ephemeral receiver names no other source
+6. a request that names an ephemeral receiver names no other transparent receiver
    (`SearchContext.EphemeralAlone`);
 7. the change strategy lists a change mode for some potential attempt
    (`SearchContext.HasPotentialChangeMode`).

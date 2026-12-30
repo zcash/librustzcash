@@ -21,7 +21,8 @@ The wallet makes the seven checks in this order:
 * a request with a transparent output among its payouts, or with the policy
   `requireTransparentChange`, does not name coinbase outputs as its only sources
   (`SearchContext.NotOnlyCoinbase`);
-* a request that names an ephemeral receiver names no other source (`SearchContext.EphemeralAlone`);
+* a request that names an ephemeral receiver names no other transparent receiver
+  (`SearchContext.EphemeralAlone`);
 * the change strategy lists a change mode for some potential attempt.
 
 The wallet routes each payment of a request to a receiver of the address of the payment before it
@@ -38,7 +39,7 @@ check without a permission to spend, an eligible note or a cap.
 
 A potential attempt has a source value pool or a transparent source class. So a request whose spend
 policy permits transparent sources alone can pass the check of the change modes. A request without a
-permitted value pool and without a transparent source class fails it
+value pool (`SearchContext.requestPools`) and without a transparent source class fails it
 (`SearchContext.not_hasPotentialChangeMode_of_no_source`). The check depends on no cap of a
 transparent input class and on no output that the wallet holds.
 
@@ -55,8 +56,8 @@ errors of these checks hold that value pool.
 The module holds these theorems:
 
 * the change strategy lists a change mode for some potential attempt when the list of the attempts
-  is not empty (`SearchContext.hasPotentialChangeMode_of_mem_attempts`), and for none when the spend
-  policy of the caller permits no value pool and no transparent input class is a source class
+  is not empty (`SearchContext.hasPotentialChangeMode_of_mem_attempts`), and for none when the
+  request has no value pool and no transparent input class is a source class
   (`SearchContext.not_hasPotentialChangeMode_of_no_source`);
 * the checks of the closed value pools and of the usable value pools are facts of the
   guarantees of the rule context of each kind of attempt (`SearchContext.noClosedPoolPayment_iff`,
@@ -207,8 +208,8 @@ requires is usable (`RequiredBundlesUsable`); each transparent output that the r
 worth at least its relay dust threshold (`PayoutsAboveRelayDust`); a request with a transparent
 output among its payouts, or with the policy `requireTransparentChange`, does not name coinbase
 outputs as its only sources (`NotOnlyCoinbase`); a request that names an ephemeral receiver names no
-other source (`EphemeralAlone`); and the change strategy lists a change mode for some potential
-attempt (`HasPotentialChangeMode`). -/
+other transparent receiver (`EphemeralAlone`); and the change strategy lists a change mode for some
+potential attempt (`HasPotentialChangeMode`). -/
 structure PassesChecks (sc : SearchContext) : Prop where
   /-- No value pool in the first or the second stage of closure holds a payment. -/
   noClosedPoolPayment : sc.NoClosedPoolPayment
@@ -221,7 +222,7 @@ structure PassesChecks (sc : SearchContext) : Prop where
   /-- A request with a transparent output among its payouts, or with the policy
   `requireTransparentChange`, does not name coinbase outputs as its only sources. -/
   notOnlyCoinbase : sc.NotOnlyCoinbase
-  /-- A request that names an ephemeral receiver names no other source. -/
+  /-- A request that names an ephemeral receiver names no other transparent receiver. -/
   ephemeralAlone : sc.EphemeralAlone
   /-- The change strategy lists a change mode for some potential attempt. -/
   hasPotentialChangeMode : sc.HasPotentialChangeMode
@@ -272,10 +273,11 @@ theorem hasPotentialChangeMode_of_mem_attempts {lists : SearchLists} {a : Attemp
   rw [sourceSummary_toPotential (isSourceClass_of_mem_attempts ha)]
   exact changeModes_ne_nil_of_mem_attempts ha
 
-/-- A request without a source has no potential attempt. If the spend policy of the caller permits
-no value pool, and no transparent input class is a source class, then the change strategy lists a
-change mode for no potential attempt: `sc.HasPotentialChangeMode` does not hold. -/
-theorem not_hasPotentialChangeMode_of_no_source (hpool : ∀ x, sc.permitted x = false)
+/-- A request without a source has no potential attempt. If the request has no value pool
+(`SearchContext.requestPools`), and no transparent input class is a source class, then the change
+strategy lists a change mode for no potential attempt: `sc.HasPotentialChangeMode` does not
+hold. -/
+theorem not_hasPotentialChangeMode_of_no_source (hpool : ∀ x, sc.requestPools x = false)
     (hclass : ∀ t, sc.isSourceClass t = false) : ¬ sc.HasPotentialChangeMode := by
   intro ⟨p, hp, _⟩
   have hq : ∀ x, sc.queried x ≠ true := fun x hx =>

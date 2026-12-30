@@ -6,15 +6,16 @@ import InputSelection.RequestCheckOrder
 # The function for a request for everything
 
 An all-funds request for everything asks for every unspent input that the spend policy permits and
-that is worth more than the floor of its class. A request that names all receivers of the account
-does not ask for an output at an ephemeral receiver that is in no report of storage
-(`EverythingReports`). The request fails when a report of storage has an input worth more than the
-floor of its class, in a named input class or outside the named input classes. The wallet makes no
-selection: the candidate has every eligible input (`AllFundsRequest.everything`). The function makes
-the test of the range first. It then tests the conditions of the reasons that need no fee, in this
-order (`AllFundsRequest.everythingReason?`): some report of storage has an input worth more than the
-floor of its class; there is no eligible input; the spend counts do not satisfy the bound of the
-request; the layout breaks a limit. The spend counts are the numbers of eligible inputs
+that is worth more than the floor of its class. A request that names an ephemeral receiver asks for
+no note, whatever the spend policy permits (`SearchContext.requestPools`). A request that names all
+receivers of the account does not ask for an output at an ephemeral receiver that is in no report of
+storage (`EverythingReports`). The request fails when a report of storage has an input worth more
+than the floor of its class, in a named input class or outside the named input classes. The wallet
+makes no selection: the candidate has every eligible input (`AllFundsRequest.everything`). The
+function makes the test of the range first. It then tests the conditions of the reasons that need no
+fee, in this order (`AllFundsRequest.everythingReason?`): some report of storage has an input worth
+more than the floor of its class; there is no eligible input; the spend counts do not satisfy the
+bound of the request; the layout breaks a limit. The spend counts are the numbers of eligible inputs
 (`AllFundsRequest.eligibleCounts`), and not the lengths of the lists. When none of these reasons
 applies, the wallet computes the mode fee and the residual.
 
@@ -25,10 +26,10 @@ for the whole request.
 
 The outcome depends on the reports only through the four lists of the reason `inputsDoNotQualify`
 (`AllFundsRequest.everything_congr_reports`): the classes and the value pools with an input worth
-more than the floor of its class, each with its numbers. The fourth list is about the value pools
-that the spend policy permits and that are not usable. No such value pool has a reported note worth
-more than the floor of its class exactly when the greatest reported value of each is at most that
-floor (`AllFundsRequest.notUsableNotes_eq_nil_iff`). The module also holds these theorems, under the
+more than the floor of its class, each with its numbers. The fourth list is about the value pools of
+the request that are not usable. No such value pool has a reported note worth more than the floor of
+its class exactly when the greatest reported value of each is at most that floor
+(`AllFundsRequest.notUsableNotes_eq_nil_iff`). The module also holds these theorems, under the
 assumptions of `AllFundsRequest.Assumptions` and for numbers of eligible inputs within the limits:
 the first inputs of the lists are all eligible inputs of the view
 (`AllFundsRequest.mem_first_of_withinLimits`), and the input totals of the candidate are the totals
@@ -82,26 +83,27 @@ def excludedOutputs (q : AllFundsRequest) (reports : EverythingReports) :
   reportedClasses (q.context.orderedClasses q.excludedClass) reports.excluded fun _ numbers =>
     decide (0 < numbers.count)
 
-/-- Whether the spend policy permits a value pool that is not usable. The argument `q` is the
-request, and `x` is the value pool. The result is `true` when the spend policy permits `x` and `x`
-is not usable. Such a value pool is no named value pool (`AllFundsRequest.namedPool`). -/
+/-- Whether a value pool of the request is not usable. The argument `q` is the request, and `x` is
+the value pool. The result is `true` when `x` is a value pool of the request
+(`SearchContext.requestPools`) and `x` is not usable. Such a value pool is no named value pool
+(`AllFundsRequest.namedPool`). -/
 def permittedNotUsable (q : AllFundsRequest) (x : Pool) : Bool :=
-  q.context.permitted x && !q.context.usable x
+  q.context.requestPools x && !q.context.usable x
 
-/-- The value pools that the spend policy permits, that are not usable, and that have a note worth
-more than the floor of the class of their notes. The argument `q` is the request, and `reports` is
-the reports of storage. The result has each such value pool, in the pool order, with the numbers
-that storage reports for it. -/
+/-- The value pools of the request that are not usable and that have a note worth more than the
+floor of the class of their notes. The argument `q` is the request, and `reports` is the reports of
+storage. The result has each such value pool, in the pool order, with the numbers that storage
+reports for it. -/
 def notUsableNotes (q : AllFundsRequest) (reports : EverythingReports) :
     List (Pool × UnqualifiedInputs) :=
   reportedClasses (Pool.all.filter q.permittedNotUsable) reports.notUsable fun x numbers =>
     decide (q.context.layout.classFloor q.context.feeRule (.notes x) < numbers.greatest)
 
 /-- No value pool is in the list of `AllFundsRequest.notUsableNotes` exactly when, for each value
-pool that the spend policy permits and that is not usable, the greatest reported value is at most
-the floor of the class of its notes. -/
+pool of the request that is not usable, the greatest reported value is at most the floor of the
+class of its notes. -/
 theorem notUsableNotes_eq_nil_iff (q : AllFundsRequest) (reports : EverythingReports) :
-    q.notUsableNotes reports = [] ↔ ∀ x, q.context.permitted x = true →
+    q.notUsableNotes reports = [] ↔ ∀ x, q.context.requestPools x = true →
       q.context.usable x = false → (reports.notUsable x).greatest ≤
         q.context.layout.classFloor q.context.feeRule (.notes x) := by
   rw [notUsableNotes, reportedClasses, List.filter_eq_nil_iff]
@@ -118,8 +120,9 @@ theorem notUsableNotes_eq_nil_iff (q : AllFundsRequest) (reports : EverythingRep
       (of_decide_eq_true hlt)
 
 /-- No report of storage has an input worth more than the floor of its class: the lists of the named
-classes, of the permitted classes, of the excluded classes and of the permitted value pools that are
-not usable are empty. The argument `q` is the request, and `reports` is the reports of storage. -/
+classes, of the permitted classes, of the excluded classes and of the value pools of the request
+that are not usable are empty. The argument `q` is the request, and `reports` is the reports of
+storage. -/
 def EveryInputQualifies (q : AllFundsRequest) (reports : EverythingReports) : Prop :=
   q.unqualifiedInputs reports = [] ∧ q.ephemeralOutputs reports = [] ∧
     q.excludedOutputs reports = [] ∧ q.notUsableNotes reports = []
