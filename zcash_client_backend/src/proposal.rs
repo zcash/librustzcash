@@ -713,6 +713,33 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         &self.steps
     }
 
+    /// Returns whether any step of this proposal will be built as a canonical ZIP 318
+    /// crossing under the given wallet's ZIP 318 parameters.
+    ///
+    /// A canonical crossing must use the ZIP 318 rolling expiry; passing an
+    /// `expiry_height` override when building such a proposal fails with
+    /// [`Error::ExpiryHeightConflictsWithCanonicalCrossing`]. Callers can use this
+    /// method before building to determine whether an expiry override is permitted.
+    ///
+    /// [`Error::ExpiryHeightConflictsWithCanonicalCrossing`]:
+    ///     crate::data_api::error::Error::ExpiryHeightConflictsWithCanonicalCrossing
+    #[cfg(feature = "orchard")]
+    pub fn has_canonical_crossing<DbT, ParamsT>(&self, wallet_db: &DbT, params: &ParamsT) -> bool
+    where
+        DbT: crate::data_api::WalletRead,
+        ParamsT: consensus::Parameters,
+    {
+        let target_height = self.min_target_height;
+        self.steps.iter().any(|step| {
+            crate::data_api::wallet::step_is_canonical_crossing(
+                wallet_db,
+                params,
+                step,
+                target_height,
+            )
+        })
+    }
+
     /// Returns the total number of inputs across all steps of this proposal that belong to the
     /// given pool.
     ///
@@ -2349,6 +2376,32 @@ mod tests {
                 .with_dummy_outputs(DummyOutputCounts::new(0, 0, 0)),
             is_shielding: false,
         }
+    }
+
+    /// A proposal reports whether any of its steps is a canonical crossing, using the
+    /// wallet's ZIP 318 parameters.
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn proposal_reports_canonical_crossings() {
+        use crate::data_api::testing::MockWalletDb;
+
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let wallet = MockWalletDb::new(zcash_protocol::consensus::Network::MainNetwork);
+        let proposal = |step| Proposal::<(), u32> {
+            fee_rule: (),
+            min_target_height: TargetHeight::from(2_000_000u32),
+            confirmations_policy: ConfirmationsPolicy::default(),
+            proposed_version: None,
+            steps: NonEmpty::new(step),
+        };
+
+        assert!(
+            proposal(ironwood_payment_step(COIN, vec![])).has_canonical_crossing(&wallet, &params)
+        );
+        assert!(
+            !proposal(ironwood_payment_step(COIN + 1, vec![]))
+                .has_canonical_crossing(&wallet, &params)
+        );
     }
 
     /// A crossing whose value is a canonical ZIP 318 denomination is built with a single unpadded
