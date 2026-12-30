@@ -24,8 +24,9 @@ record holds a candidate, which has no decidable equality.
 
 The examples of the module:
 
-* a request that fails each check of the request, requests that fail two checks at once, requests
-  with a payment in the first stage of closure, and one that fails the test of the range;
+* requests that each fail one check, for three of the checks: the usable value pools of the
+  payments, the change modes, and the closed value pools; requests that fail two checks at once,
+  requests with a payment in the first stage of closure, and one that fails the test of the range;
 * a search with a result in the first attempt; a search in which the first attempts have no result
   and a later one has; a search with no result and a record, whose record holds its attempt;
 * the potential attempts, and a request that passes the check of the change modes and has no
@@ -67,19 +68,19 @@ theorem requestSearch_guarantees : requestSearch.Guarantees where
 def oneIronwood : SearchLists :=
   unlockedLists (notesOf [] [] [note 60_000 0]) (notesOf [] [] [note 60_000 0])
 
-/-- Each check of a request fails on its own. With Ironwood not usable, the value pool of the
-payment is not usable. With a change strategy that lists no change mode, no potential attempt has a
-change mode. With Ironwood in the second stage of closure, a closed value pool holds the
-payment. The set of usable value pools is a field of the fixed context, so the third example has
+/-- Three checks of a request, each of which fails on its own. With Ironwood not usable, the value
+pool of the payment is not usable. With a change strategy that lists no change mode, no potential
+attempt has a change mode. With Ironwood in the second stage of closure, a closed value pool holds
+the payment. The set of usable value pools is a field of the fixed context, so the third example has
 Ironwood usable in the second stage of closure. -/
 example :
     ({ requestSearch with usable := PoolSet.ofBools true true false }.runRequest
-        oneIronwood).map SearchRun.outcome = .error .paymentPoolNotUsable ∧
+        oneIronwood).map SearchRun.outcome = .error (.paymentPoolNotUsable .ironwood) ∧
       ({ requestSearch with listedModes := fun _ _ => [] }.runRequest oneIronwood).map
         SearchRun.outcome = .error .noPotentialChangeMode ∧
       ({ requestSearch with
           closures := fun | .ironwood => .secondStage | _ => .notClosed }.runRequest
-        oneIronwood).map SearchRun.outcome = .error .closedPoolPayment := by
+        oneIronwood).map SearchRun.outcome = .error (.closedPoolPayment .ironwood) := by
   decide
 
 /-- The fixed context `requestSearch` with a payment of the value zero in Sapling and one of 40,000
@@ -96,10 +97,10 @@ change mode, it also fails the check of the change modes. -/
 example :
     ¬ { secondStageSearch with usable := PoolSet.ofBools false true true }.PaymentPoolsUsable ∧
       ({ secondStageSearch with usable := PoolSet.ofBools false true true }.runRequest
-        oneIronwood).map SearchRun.outcome = .error .closedPoolPayment ∧
+        oneIronwood).map SearchRun.outcome = .error (.closedPoolPayment .sapling) ∧
       ¬ { secondStageSearch with listedModes := fun _ _ => [] }.HasPotentialChangeMode ∧
       ({ secondStageSearch with listedModes := fun _ _ => [] }.runRequest oneIronwood).map
-        SearchRun.outcome = .error .closedPoolPayment := by
+        SearchRun.outcome = .error (.closedPoolPayment .sapling) := by
   decide
 
 /-- The fixed context `requestSearch` with one payment in Sapling and no other payment, and Sapling
@@ -116,13 +117,13 @@ strategy that lists no change mode, the check of the change modes. -/
 example :
     (∀ value ∈ [40_000, 0],
       ((firstStageSearch value).runRequest oneIronwood).map SearchRun.outcome =
-        .error .closedPoolPayment) ∧
+        .error (.closedPoolPayment .sapling)) ∧
       ¬ { firstStageSearch 0 with usable := PoolSet.ofBools false true true }.PaymentPoolsUsable ∧
       { firstStageSearch 0 with usable := PoolSet.ofBools false true true }.checkError? =
-        some .closedPoolPayment ∧
+        some (.closedPoolPayment .sapling) ∧
       ¬ { firstStageSearch 0 with listedModes := fun _ _ => [] }.HasPotentialChangeMode ∧
       { firstStageSearch 0 with listedModes := fun _ _ => [] }.checkError? =
-        some .closedPoolPayment := by
+        some (.closedPoolPayment .sapling) := by
   decide
 
 /-- Two Sapling notes of 2,000,000,000,000,000: worth more than `MAX_MONEY` in all. -/

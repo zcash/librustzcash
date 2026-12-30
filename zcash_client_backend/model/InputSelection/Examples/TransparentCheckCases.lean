@@ -211,29 +211,32 @@ example (sc : SearchContext) (h : sc.checkError? = some .ephemeralWithOtherSourc
 /-! ## The order of the checks -/
 
 /-- The errors of the seven checks, in the order in which the wallet makes the checks. The error of
-the required bundles holds Orchard. -/
+the closed value pools holds Sapling, the error of the payments holds Ironwood, and the error of the
+required bundles holds Orchard. -/
 def errorsInOrder : List RequestError :=
-  [.closedPoolPayment, .paymentPoolNotUsable, .requiredBundleNotUsable .orchard,
+  [.closedPoolPayment .sapling, .paymentPoolNotUsable .ironwood, .requiredBundleNotUsable .orchard,
     .payoutBelowRelayDust, .onlyCoinbaseSources, .ephemeralWithOtherSource,
     .noPotentialChangeMode]
 
-/-- A request in which the checks with the errors `errors` fail. The payouts are one payment in
-Sapling, one in Ironwood and one transparent payment. For each error of `errors`, one part of the
-fixed context makes its check fail: Sapling in the first stage of closure; Ironwood not usable; a
-padding that requires the bundle of Orchard, which is not usable; a transparent payment of 53 in the
-place of one of 25,000; P2PKH coinbase outputs as the only permitted sources; an ephemeral receiver
-beside another transparent receiver; and a change strategy that lists no change mode. Without a
-permitted value pool, the check of the change modes fails too. -/
+/-- A request in which the checks with the errors `errors` fail, for a list `errors` of errors of
+`errorsInOrder`. An error that is not in `errorsInOrder`, such as one of these errors with another
+value pool, does not change the request. The payouts are one payment in Sapling, one in Ironwood and
+one transparent payment. For each error of `errors`, one part of the fixed context makes its check
+fail: Sapling in the first stage of closure; Ironwood not usable; a padding that requires the bundle
+of Orchard, which is not usable; a transparent payment of 53 in the place of one of 25,000; P2PKH
+coinbase outputs as the only permitted sources; an ephemeral receiver beside another transparent
+receiver; and a change strategy that lists no change mode. Without a permitted value pool, the check
+of the change modes fails too. -/
 def failing (errors : List RequestError) : SearchContext :=
   { requestSearch with
     closures := Fun.update requestSearch.closures .sapling
-      (if .closedPoolPayment ∈ errors then .firstStage else .notClosed)
+      (if .closedPoolPayment .sapling ∈ errors then .firstStage else .notClosed)
     payouts := { ironwoodPayment with
       payments := Fun.update ironwoodPayment.payments .sapling [1_000]
       transparentPayments :=
         [⟨if .payoutBelowRelayDust ∈ errors then 53 else 25_000, p2pkhOutputSize⟩] }
     usable := PoolSet.ofBools true (decide (.requiredBundleNotUsable .orchard ∉ errors))
-      (decide (.paymentPoolNotUsable ∉ errors))
+      (decide (.paymentPoolNotUsable .ironwood ∉ errors))
     layout := { nu8Layout with
       padding := Fun.update nu8Layout.padding .orchard
         (if .requiredBundleNotUsable .orchard ∈ errors then

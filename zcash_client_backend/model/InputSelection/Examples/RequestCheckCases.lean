@@ -3,12 +3,15 @@ import InputSelection.RequestSound
 import InputSelection.Examples.Fixtures
 
 /-!
-# Examples for the check of the required bundles
+# Examples for the checks of a request about value pools
 
 The check of a request that every value pool whose bundle the padding of the caller requires is
 usable (`SearchContext.RequiredBundlesUsable`), and its error
-(`RequestError.requiredBundleNotUsable`). The examples use the fixed context `requestSearch` of the
-module `Fixtures`, with other paddings, payouts and usable value pools:
+(`RequestError.requiredBundleNotUsable`). The module also has examples of the errors of the two
+checks before it, for a payment in a closed value pool (`RequestError.closedPoolPayment`) and in a
+value pool that is not usable (`RequestError.paymentPoolNotUsable`), with the value pool that each
+error holds. The examples use the fixed context `requestSearch` of the module `Fixtures`, with other
+paddings, payouts, closure states and usable value pools:
 
 * two value pools fail the check, and the error holds the first in the pool order;
 * the check and the check of the change modes both fail, and the error of the check of the required
@@ -17,6 +20,9 @@ module `Fixtures`, with other paddings, payouts and usable value pools:
   error of the payment is the result;
 * the padding requires the bundle of a value pool whose bundle has separate spends and outputs, and
   the check passes;
+* the value pool of the error of a payment: the check of the closed value pools before that of the
+  usable value pools, two value pools that fail one check, a payment of the value zero, and the
+  three errors that hold a value pool, in their order;
 * the error of one check, and the checks before the one whose error is the result;
 * the padding requires the bundle of a usable value pool that the transaction does not otherwise
   use, and the search has a result whose fee and layout include the bundle;
@@ -32,8 +38,8 @@ namespace InputSelection.Examples.RequestCheckCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (ironwoodOne saplingOne countsOf nu8Layout zat note unlockedLists notesOf requestSearch
-    payIronwood saplingPayment)
+  (ironwoodOne saplingOne countsOf nu8Layout zat note unlockedLists notesOf allPools
+    requestSearch payIronwood saplingPayment)
 
 /-! ## Fixed contexts -/
 
@@ -91,7 +97,7 @@ and the error of the request is the error of the payment. -/
 example :
     let sc : SearchContext := { twoFailSearch with payouts := requestSearch.payouts }
     ¬ sc.PaymentPoolsUsable ∧ ¬ sc.RequiredBundlesUsable ∧
-      sc.checkError? = some .paymentPoolNotUsable := by
+      sc.checkError? = some (.paymentPoolNotUsable .ironwood) := by
   decide
 
 /-- A builder takes no padding argument for a bundle with separate spends and outputs. A padding
@@ -108,13 +114,105 @@ example :
       sc.RequiredBundlesUsable ∧ sc.checkError? = none := by
   decide
 
+/-! ## The value pool of the error of a payment -/
+
+/-- The fixed context `requestSearch` with the payments `payments`, the closure states `closures`
+and the usable value pools `usable`. -/
+def paymentsIn (payments : Pool → List Nat) (closures : PoolClosures) (usable : PoolSet) :
+    SearchContext :=
+  { requestSearch with
+    payouts := { requestSearch.payouts with payments := payments }
+    closures := closures
+    usable := usable }
+
+/-- The closure states with the value pools of `pools` in the first stage of closure, and the other
+value pools open. -/
+def firstStageIn (pools : PoolSet) : PoolClosures :=
+  fun x => if pools x then .firstStage else .notClosed
+
+/-- The check of the closed value pools comes first, also when its value pool comes later in the
+pool order. Sapling holds a payment, is open and is not usable. Ironwood holds a payment, is usable
+and is in the first stage of closure. The error is that of the closed value pools, with Ironwood.
+With Ironwood open, the error is that of the usable value pools, with Sapling. -/
+example :
+    let payments : Pool → List Nat := fun | .sapling => [1_000] | .ironwood => [40_000] | _ => []
+    (paymentsIn payments (firstStageIn (.single .ironwood)) orchardAndIronwood).checkError? =
+        some (.closedPoolPayment .ironwood) ∧
+      (paymentsIn payments (firstStageIn fun _ => false) orchardAndIronwood).checkError? =
+        some (.paymentPoolNotUsable .sapling) := by
+  decide
+
+/-- Two value pools fail one check, and the error holds the first of them in the pool order. Orchard
+and Ironwood hold a payment. With both in the first stage of closure, the error is that of the
+closed value pools, with Orchard. With both open and not usable, the error is that of the usable
+value pools, with Orchard. Sapling is in the first stage of closure or not usable too, and holds no
+payment. -/
+example :
+    let payments : Pool → List Nat := fun | .sapling => [] | _ => [40_000]
+    (paymentsIn payments (firstStageIn allPools) allPools).checkError? =
+        some (.closedPoolPayment .orchard) ∧
+      (paymentsIn payments (firstStageIn fun _ => false) (fun _ => false)).checkError? =
+        some (.paymentPoolNotUsable .orchard) := by
+  decide
+
+/-- A payment of the value zero alone in a value pool that fails a check. With Orchard in the first
+stage of closure, the error is that of the closed value pools. With Orchard open and not usable, the
+error is that of the usable value pools. Both hold Orchard. -/
+example :
+    let payments : Pool → List Nat := fun | .orchard => [0] | _ => []
+    (paymentsIn payments (firstStageIn (.single .orchard)) allPools).checkError? =
+        some (.closedPoolPayment .orchard) ∧
+      (paymentsIn payments (firstStageIn fun _ => false)
+        (PoolSet.ofBools true false true)).checkError? = some (.paymentPoolNotUsable .orchard) := by
+  decide
+
+/-- The three checks with a value pool in their errors, in their order. The first request fails all
+three checks, and each further request is that request without the payments in the value pool of the
+error before. The padding requires the bundle of Orchard, which is not usable. Sapling is in the
+first stage of closure, and Ironwood is not usable. With payments in Sapling and Ironwood, the error
+is that of the closed value pools, with Sapling. Without the payment in Sapling, it is that of the
+usable value pools, with Ironwood. Without a payment in a value pool, it is that of the required
+bundles, with Orchard. -/
+example :
+    let search : (Pool → List Nat) → SearchContext := fun payments =>
+      { paymentsIn payments (firstStageIn (.single .sapling)) (.single .sapling) with
+        layout := requiredLayout (.single .orchard) }
+    (search fun | .orchard => [] | _ => [1_000]).checkError? =
+        some (.closedPoolPayment .sapling) ∧
+      (search fun | .ironwood => [1_000] | _ => []).checkError? =
+        some (.paymentPoolNotUsable .ironwood) ∧
+      (search fun _ => []).checkError? = some (.requiredBundleNotUsable .orchard) := by
+  decide
+
+/-- The value pool of each error, for every fixed context `sc`, by the theorem of
+`RequestCheckOrder` for the error and the theorem of `RequestChecks` for its value pool. The value
+pool of the error of the closed value pools is in the first or the second stage of closure and holds
+a payment. The value pool of the error of the usable value pools holds a payment, is not usable, and
+is in neither of these stages. The value pool of the error of the required bundles is not usable. -/
+example (sc : SearchContext) (x : Pool) :
+    (sc.checkError? = some (.closedPoolPayment x) →
+        (sc.closures x = .firstStage ∨ sc.closures x = .secondStage) ∧
+          0 < sc.payouts.paymentCount x) ∧
+      (sc.checkError? = some (.paymentPoolNotUsable x) →
+        (0 < sc.payouts.paymentCount x ∧ sc.usable x = false) ∧
+          ¬ (sc.closures x = .firstStage ∨ sc.closures x = .secondStage)) ∧
+      (sc.checkError? = some (.requiredBundleNotUsable x) → sc.usable x = false) := by
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_⟩
+  · exact ((sc.firstClosedPoolPayment?_eq_some_iff x).mp
+      ((sc.checkError?_eq_closedPoolPayment_iff x).mp h)).1
+  · obtain ⟨hclosed, hfirst⟩ := (sc.checkError?_eq_paymentPoolNotUsable_iff x).mp h
+    have hpay := ((sc.firstPaymentNotUsable?_eq_some_iff x).mp hfirst).1
+    exact ⟨hpay, fun hstage => Nat.ne_of_gt hpay.1 (hclosed x hstage)⟩
+  · exact ((sc.firstRequiredNotUsable?_eq_some_iff x).mp
+      ((sc.checkError?_eq_requiredBundleNotUsable_iff x).mp h).2.2).1.2
+
 /-! ## The error of the first check that fails -/
 
 /-- The error of one check, by `RequestError.unless_eq_none_iff` and
 `RequestError.unless_eq_some_iff`: none for a check that passes, and the error of the check for a
 check that fails. -/
 example :
-    RequestError.unless requestSearch.PaymentPoolsUsable .paymentPoolNotUsable = none ∧
+    RequestError.unless requestSearch.PayoutsAboveRelayDust .payoutBelowRelayDust = none ∧
       RequestError.unless twoFailSearch.RequiredBundlesUsable .inputsOutOfRange =
         some .inputsOutOfRange :=
   ⟨RequestError.unless_eq_none_iff.mpr (by decide),

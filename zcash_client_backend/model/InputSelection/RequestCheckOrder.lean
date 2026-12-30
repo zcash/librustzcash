@@ -21,9 +21,10 @@ The module holds these theorems:
   `SearchContext.checkError?_eq_payoutBelowRelayDust_iff`,
   `SearchContext.checkError?_eq_onlyCoinbaseSources_iff`,
   `SearchContext.checkError?_eq_ephemeralWithOtherSource_iff`,
-  `SearchContext.checkError?_eq_noPotentialChangeMode_iff`). The error of the required bundles holds
-  the first value pool, in the pool order, that fails the check
-  (`SearchContext.firstRequiredNotUsable?`).
+  `SearchContext.checkError?_eq_noPotentialChangeMode_iff`). Each of the errors of the first three
+  checks holds the first value pool, in the pool order, that fails the check
+  (`SearchContext.firstClosedPoolPayment?`, `SearchContext.firstPaymentNotUsable?`,
+  `SearchContext.firstRequiredNotUsable?`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -36,8 +37,9 @@ namespace InputSelection
 of an all-funds request that is too large. An error of a request is not an error that ends a search
 (`SearchError`). -/
 inductive RequestError where
-  /-- A value pool that holds a payment is not usable. -/
-  | paymentPoolNotUsable
+  /-- The value pool `pool` holds a payment, and `pool` is not usable. The value pool `pool` is the
+  first such value pool in the pool order. -/
+  | paymentPoolNotUsable (pool : Pool)
   /-- The padding of the caller requires the bundle of the value pool `pool`, and `pool` is not
   usable. The value pool `pool` is the first such value pool in the pool order. -/
   | requiredBundleNotUsable (pool : Pool)
@@ -47,8 +49,9 @@ inductive RequestError where
   change strategy lists no change mode for any potential attempt, and it would list one without the
   change memo (`SearchContext.strategyError`). -/
   | noChangeOutputForMemo
-  /-- A value pool in the first or the second stage of closure holds a payment. -/
-  | closedPoolPayment
+  /-- The value pool `pool` is in the first or the second stage of closure and holds a payment. The
+  value pool `pool` is the first such value pool in the pool order. -/
+  | closedPoolPayment (pool : Pool)
   /-- A transparent output that the request fixes is worth less than its relay dust threshold. -/
   | payoutBelowRelayDust
   /-- The payouts have a transparent output, or the policy for transparent change is
@@ -102,15 +105,15 @@ threshold, then that coinbase outputs are not the only sources of a request with
 output among its payouts or with the policy `requireTransparentChange`, then that a request that
 names an ephemeral receiver names no other source, and then that the change strategy lists a change
 mode for some potential attempt. The result is the error of the first check that fails:
-`some .closedPoolPayment`, `some .paymentPoolNotUsable`, `some (.requiredBundleNotUsable x)` for the
-first value pool `x` that fails the check of the required bundles, `some .payoutBelowRelayDust`,
-`some .onlyCoinbaseSources`, `some .ephemeralWithOtherSource`, or `some .noPotentialChangeMode`; and
-`none` when every check passes. The last check fails for every request without a permitted value
-pool and without a transparent source class. The checks about transparent sources come before it, so
-such a request can also have one of their errors. -/
+`some (.closedPoolPayment x)`, `some (.paymentPoolNotUsable x)` or
+`some (.requiredBundleNotUsable x)`, each for the first value pool `x` that fails that check,
+`some .payoutBelowRelayDust`, `some .onlyCoinbaseSources`, `some .ephemeralWithOtherSource`, or
+`some .noPotentialChangeMode`; and `none` when every check passes. The last check fails for every
+request without a permitted value pool and without a transparent source class. The checks about
+transparent sources come before it, so such a request can also have one of their errors. -/
 def checkError? (sc : SearchContext) : Option RequestError :=
-  (RequestError.unless sc.NoClosedPoolPayment .closedPoolPayment).or <|
-  (RequestError.unless sc.PaymentPoolsUsable .paymentPoolNotUsable).or <|
+  (sc.firstClosedPoolPayment?.map .closedPoolPayment).or <|
+  (sc.firstPaymentNotUsable?.map .paymentPoolNotUsable).or <|
   (sc.firstRequiredNotUsable?.map .requiredBundleNotUsable).or <|
   (RequestError.unless sc.PayoutsAboveRelayDust .payoutBelowRelayDust).or <|
   (RequestError.unless sc.NotOnlyCoinbase .onlyCoinbaseSources).or <|
@@ -121,7 +124,8 @@ def checkError? (sc : SearchContext) : Option RequestError :=
 `sc.PassesChecks` holds. -/
 theorem checkError?_eq_none_iff (sc : SearchContext) : sc.checkError? = none ↔ sc.PassesChecks := by
   simp only [checkError?, Option.or_eq_none_iff, RequestError.unless_eq_none_iff,
-    Option.map_eq_none_iff, firstRequiredNotUsable?_eq_none_iff, passesChecks_iff]
+    Option.map_eq_none_iff, firstClosedPoolPayment?_eq_none_iff,
+    firstPaymentNotUsable?_eq_none_iff, firstRequiredNotUsable?_eq_none_iff, passesChecks_iff]
 
 /-- Every check passes: the result is `none`. -/
 theorem checkError?_of_passesChecks {sc : SearchContext} (hc : sc.PassesChecks) :
@@ -131,11 +135,13 @@ theorem checkError?_of_passesChecks {sc : SearchContext} (hc : sc.PassesChecks) 
 /-- The error of the first check that fails. The result is `some e` exactly when `e` is the error of
 a check that fails and every check before it passes. The statement has one part for each check, in
 the order of the checks: either the check fails and `e` is its error, or it passes and the next part
-holds. For the check of the required bundles, `e` holds the first value pool that fails it. -/
+holds. For each of the first three checks, `e` holds the first value pool that fails the check. -/
 theorem checkError?_eq_some_iff (sc : SearchContext) (e : RequestError) :
     sc.checkError? = some e ↔
-      (¬ sc.NoClosedPoolPayment ∧ .closedPoolPayment = e) ∨ sc.NoClosedPoolPayment ∧
-      ((¬ sc.PaymentPoolsUsable ∧ .paymentPoolNotUsable = e) ∨ sc.PaymentPoolsUsable ∧
+      (∃ x, sc.firstClosedPoolPayment? = some x ∧ .closedPoolPayment x = e) ∨
+        sc.NoClosedPoolPayment ∧
+      ((∃ x, sc.firstPaymentNotUsable? = some x ∧ .paymentPoolNotUsable x = e) ∨
+        sc.PaymentPoolsUsable ∧
       ((∃ x, sc.firstRequiredNotUsable? = some x ∧ .requiredBundleNotUsable x = e) ∨
         sc.RequiredBundlesUsable ∧
       ((¬ sc.PayoutsAboveRelayDust ∧ .payoutBelowRelayDust = e) ∨ sc.PayoutsAboveRelayDust ∧
@@ -144,21 +150,25 @@ theorem checkError?_eq_some_iff (sc : SearchContext) (e : RequestError) :
       (¬ sc.HasPotentialChangeMode ∧ .noPotentialChangeMode = e)))))) := by
   simp only [checkError?, Option.or_eq_some_iff, RequestError.unless_eq_none_iff,
     RequestError.unless_eq_some_iff, Option.map_eq_none_iff, Option.map_eq_some_iff,
+    firstClosedPoolPayment?_eq_none_iff, firstPaymentNotUsable?_eq_none_iff,
     firstRequiredNotUsable?_eq_none_iff]
 
 /-- The check that no value pool in the first or the second stage of closure holds a payment comes
-first: its error is the result exactly when that check fails. -/
-theorem checkError?_eq_closedPoolPayment_iff (sc : SearchContext) :
-    sc.checkError? = some .closedPoolPayment ↔ ¬ sc.NoClosedPoolPayment := by
-  simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, or_false]
+first: its error, with the value pool `x`, is the result exactly when `x` is the first value pool
+that fails that check. -/
+theorem checkError?_eq_closedPoolPayment_iff (sc : SearchContext) (x : Pool) :
+    sc.checkError? = some (.closedPoolPayment x) ↔ sc.firstClosedPoolPayment? = some x := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_false, exists_false, or_false,
+    RequestError.closedPoolPayment.injEq, exists_eq_right]
 
-/-- The check that every value pool that holds a payment is usable comes second: its error is the
-result exactly when the first check passes and the second fails. -/
-theorem checkError?_eq_paymentPoolNotUsable_iff (sc : SearchContext) :
-    sc.checkError? = some .paymentPoolNotUsable ↔
-      sc.NoClosedPoolPayment ∧ ¬ sc.PaymentPoolsUsable := by
-  simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, or_false,
-    false_or]
+/-- The check that every value pool that holds a payment is usable comes second: its error, with the
+value pool `x`, is the result exactly when the first check passes and `x` is the first value pool
+that fails the second. -/
+theorem checkError?_eq_paymentPoolNotUsable_iff (sc : SearchContext) (x : Pool) :
+    sc.checkError? = some (.paymentPoolNotUsable x) ↔
+      sc.NoClosedPoolPayment ∧ sc.firstPaymentNotUsable? = some x := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_false, exists_false, or_false, false_or,
+    RequestError.paymentPoolNotUsable.injEq, exists_eq_right]
 
 /-- The check of the required bundles comes third: its error, with the value pool `x`, is the
 result exactly when the first two checks pass and `x` is the first value pool that fails the
@@ -166,7 +176,7 @@ third. -/
 theorem checkError?_eq_requiredBundleNotUsable_iff (sc : SearchContext) (x : Pool) :
     sc.checkError? = some (.requiredBundleNotUsable x) ↔
       sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.firstRequiredNotUsable? = some x := by
-  simp only [checkError?_eq_some_iff, reduceCtorEq, and_false, or_false, false_or,
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_false, exists_false, or_false, false_or,
     RequestError.requiredBundleNotUsable.injEq, exists_eq_right]
 
 /-- The check of the relay dust threshold comes fourth: its error is the result exactly when the

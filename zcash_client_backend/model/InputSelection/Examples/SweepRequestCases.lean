@@ -56,7 +56,7 @@ example :
       excludeSweepSearch.runRequestReport shortLists =
         .ok (.failure (some (.insufficientFunds (zat 30_000) (some (zat 42_000))))) ∧
       notUsableSearch.proposeRequest shortLists noSplits (some threePlan) =
-        .error .paymentPoolNotUsable := by
+        .error (.paymentPoolNotUsable .ironwood) := by
   decide
 
 /-- The function that returns, for every list of further notes, the empty list for every kind and

@@ -40,6 +40,11 @@ checks that concern a ZIP 320 payment have no statement in the model. All transa
 wallet creates have the same transaction version. The check that this version is valid at the target
 height has no statement in the model either.
 
+For each of the first three checks, the module defines the first value pool, in the pool order, that
+fails it (`SearchContext.firstClosedPoolPayment?`, `SearchContext.firstPaymentNotUsable?`,
+`SearchContext.firstRequiredNotUsable?`), with the conditions for each value of the function. The
+errors of these checks hold that value pool.
+
 The module holds these theorems:
 
 * the change strategy lists a change mode for some potential attempt when the list of the attempts
@@ -92,6 +97,52 @@ def PaymentPoolsUsable (sc : SearchContext) : Prop :=
 /-- `PaymentPoolsUsable` is decidable. -/
 instance (sc : SearchContext) : Decidable sc.PaymentPoolsUsable :=
   inferInstanceAs (Decidable (sc.ruleContext .general).PaymentsUsable)
+
+/-- The first value pool, in the pool order, that is in the first or the second stage of closure and
+holds a payment. The argument `sc` is the fixed context. The result is `some x` for the first such
+value pool `x` of `Pool.all`, and `none` when there is none. A payment of the value zero counts as a
+payment. -/
+def firstClosedPoolPayment? (sc : SearchContext) : Option Pool :=
+  Pool.firstFailing? fun x => sc.closures x = .firstStage ∨ sc.closures x = .secondStage →
+    sc.payouts.paymentCount x = 0
+
+/-- No value pool fails the check of the closed value pools exactly when the check passes. -/
+theorem firstClosedPoolPayment?_eq_none_iff (sc : SearchContext) :
+    sc.firstClosedPoolPayment? = none ↔ sc.NoClosedPoolPayment :=
+  Pool.firstFailing?_eq_none_iff _
+
+/-- The value pool `x` is the first value pool that fails the check of the closed value pools
+exactly when `x` is in the first or the second stage of closure, `x` holds a payment, and every
+value pool before `x` in the pool order passes the check. -/
+theorem firstClosedPoolPayment?_eq_some_iff (sc : SearchContext) (x : Pool) :
+    sc.firstClosedPoolPayment? = some x ↔
+      ((sc.closures x = .firstStage ∨ sc.closures x = .secondStage) ∧
+          0 < sc.payouts.paymentCount x) ∧
+        ∀ y, y.index < x.index → sc.closures y = .firstStage ∨ sc.closures y = .secondStage →
+          sc.payouts.paymentCount y = 0 := by
+  rw [firstClosedPoolPayment?, Pool.firstFailing?_eq_some_iff, Decidable.not_imp_iff_and_not,
+    Nat.pos_iff_ne_zero]
+
+/-- The first value pool, in the pool order, that holds a payment and is not usable. The argument
+`sc` is the fixed context. The result is `some x` for the first such value pool `x` of `Pool.all`,
+and `none` when there is none. A payment of the value zero counts as a payment. -/
+def firstPaymentNotUsable? (sc : SearchContext) : Option Pool :=
+  Pool.firstFailing? fun x => 0 < sc.payouts.paymentCount x → sc.usable x = true
+
+/-- No value pool fails the check of the usable value pools exactly when the check passes. -/
+theorem firstPaymentNotUsable?_eq_none_iff (sc : SearchContext) :
+    sc.firstPaymentNotUsable? = none ↔ sc.PaymentPoolsUsable :=
+  Pool.firstFailing?_eq_none_iff _
+
+/-- The value pool `x` is the first value pool that fails the check of the usable value pools
+exactly when `x` holds a payment, `x` is not usable, and every value pool before `x` in the pool
+order passes the check. -/
+theorem firstPaymentNotUsable?_eq_some_iff (sc : SearchContext) (x : Pool) :
+    sc.firstPaymentNotUsable? = some x ↔
+      (0 < sc.payouts.paymentCount x ∧ sc.usable x = false) ∧
+        ∀ y, y.index < x.index → 0 < sc.payouts.paymentCount y → sc.usable y = true := by
+  rw [firstPaymentNotUsable?, Pool.firstFailing?_eq_some_iff, Decidable.not_imp_iff_and_not,
+    Bool.not_eq_true]
 
 /-- The check that every value pool whose bundle the padding of the caller requires is usable. The
 argument `sc` is the fixed context. The proposition is that for every value pool `x`, if

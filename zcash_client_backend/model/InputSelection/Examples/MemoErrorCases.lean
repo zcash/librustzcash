@@ -134,7 +134,7 @@ example (sc : SearchContext) (s : ChangeStrategy)
 and is not usable. -/
 example :
     { (memoSearch ironwoodPayment).withMemo true with usable := noPools }.checkErrorFor?
-      (strategyWith .transparentChangeAllowed) = some .paymentPoolNotUsable := by
+      (strategyWith .transparentChangeAllowed) = some (.paymentPoolNotUsable .ironwood) := by
   decide
 
 /-- The errors of a request, by `SearchContext.checkErrorFor?_eq_noChangeOutputForMemo_iff`,
@@ -156,9 +156,9 @@ example (sc : SearchContext) (s : ChangeStrategy) :
     fun h => ((sc.checkErrorFor?_eq_none_iff s).mp h).hasPotentialChangeMode⟩
 
 /-- The error of an earlier check stays, by `SearchContext.strategyError_eq_iff`. -/
-example (sc : SearchContext) (s : ChangeStrategy) :
-    sc.strategyError s .closedPoolPayment = .closedPoolPayment :=
-  (sc.strategyError_eq_iff s _ _).mpr (.inr ⟨by decide, rfl⟩)
+example (sc : SearchContext) (s : ChangeStrategy) (x : Pool) :
+    sc.strategyError s (.closedPoolPayment x) = .closedPoolPayment x :=
+  (sc.strategyError_eq_iff s _ _).mpr (.inr ⟨(fun h => nomatch h), rfl⟩)
 
 /-- Without a change memo, the error of the change memo never occurs, by
 `SearchContext.checkErrorFor?_of_not_hasMemo` and
