@@ -1,6 +1,7 @@
 import InputSelection.AllFundsEverythingFacts
 import InputSelection.AllFundsMaxSpendable
 import InputSelection.Examples.AllFundsFailureFixtures
+import InputSelection.Examples.PoolSetFixtures
 
 /-!
 # Examples for a request for everything
@@ -15,6 +16,7 @@ example module. `lake build` checks every example module. -/
 namespace InputSelection.Examples.EverythingCases
 
 open InputSelection
+open InputSelection.Examples.PoolSetFixtures (notOrchard)
 open InputSelection.Examples.Fixtures (allPools countsOf notesOf note zat)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.AllFundsFixtures
@@ -194,9 +196,6 @@ def sendMaxFrom (permitted usable : PoolSet) (rule : FeeRule) : AllFundsRequest 
 
 /-- Every value pool but Sapling. -/
 def notSapling : PoolSet := fun x => decide (x ≠ .sapling)
-
-/-- Every value pool but Orchard. -/
-def notOrchard : PoolSet := fun x => decide (x ≠ .orchard)
 
 /-- The reports of storage with notes of the values `values x` in each value pool `x`, in the report
 on the value pools that are not usable, and no other reported input. -/

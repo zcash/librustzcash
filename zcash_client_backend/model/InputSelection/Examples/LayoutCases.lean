@@ -1,5 +1,6 @@
 import InputSelection.Cap
 import InputSelection.Examples.SplitFixtures
+import InputSelection.Examples.PoolSetFixtures
 
 /-!
 # Examples for the layout, the limits and the cap
@@ -13,6 +14,7 @@ model modules import no example module. `lake build` checks every example module
 namespace InputSelection.Examples.LayoutCases
 
 open InputSelection
+open InputSelection.Examples.PoolSetFixtures (notIronwood)
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU6_3 saplingSecondStage rejectSettings allPools ironwoodOne orchardOne
     saplingOne ironwoodPayment saplingPayment countsOf stylesFromNU6_3 stylesUntilNU6_3
@@ -367,8 +369,8 @@ def untilNU6_3Context : RuleContext :=
   { closures := fromNU5UntilNU6_3
     payouts := noPayment
     settings := rejectSettings
-    usable := fun p => decide (p ≠ .ironwood)
-    canReceiveChange := fun p => decide (p ≠ .ironwood)
+    usable := notIronwood
+    canReceiveChange := notIronwood
     modeFee := fun _ _ => 10_000
     changeModes := fun _ => [orchardOne] }
 

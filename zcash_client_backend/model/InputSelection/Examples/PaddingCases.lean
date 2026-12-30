@@ -1,6 +1,7 @@
 import InputSelection.PaddingFacts
 import InputSelection.Examples.Fixtures
 import InputSelection.Examples.PaddingFixtures
+import InputSelection.Examples.PoolSetFixtures
 
 /-!
 # Examples for the padding of an action bundle
@@ -20,6 +21,7 @@ every example module.
 namespace InputSelection.Examples.PaddingCases
 
 open InputSelection
+open InputSelection.Examples.PoolSetFixtures (notIronwood)
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU8 rejectSettings ironwoodOne orchardOne countsOf ironwoodCounts
     nu8Context stylesUntilNU6_3 partialContext nu8Layout defaultLimits)
@@ -270,8 +272,8 @@ def untilNU6_3Context : RuleContext :=
   { closures := fromNU5UntilNU6_3
     payouts := noPayment
     settings := rejectSettings
-    usable := fun p => decide (p ≠ .ironwood)
-    canReceiveChange := fun p => decide (p ≠ .ironwood)
+    usable := notIronwood
+    canReceiveChange := notIronwood
     modeFee := fun _ _ => 10_000
     changeModes := fun _ => [orchardOne] }
 

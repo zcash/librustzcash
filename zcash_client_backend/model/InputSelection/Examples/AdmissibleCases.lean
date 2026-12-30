@@ -1,5 +1,6 @@
 import InputSelection.Admissible
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.PoolSetFixtures
 
 /-!
 # Examples for rules V3 and V0, admissible and sufficient candidates
@@ -19,6 +20,7 @@ every example module.
 namespace InputSelection.Examples.AdmissibleCases
 
 open InputSelection
+open InputSelection.Examples.PoolSetFixtures (notIronwood)
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 rejectSettings onlyPool ironwoodOne orchardOne saplingOne ironwoodSplit oneNote
     twoNotes nu8Context nu8MemoContext orchardChangeContext countsOf saplingPayment FormsHold)
@@ -306,7 +308,7 @@ def nu5Context : RuleContext :=
   { closures := fromNU5UntilNU6_3
     payouts := saplingPayment
     settings := rejectSettings
-    usable := fun p => decide (p ≠ .ironwood)
+    usable := notIronwood
     canReceiveChange := onlyPool .sapling
     modeFee := fun _ _ => 10_000
     changeModes := fun _ => [saplingOne] }

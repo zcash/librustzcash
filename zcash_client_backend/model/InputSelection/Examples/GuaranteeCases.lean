@@ -1,5 +1,6 @@
 import InputSelection.Admissible
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.PoolSetFixtures
 
 /-!
 # Examples for contexts that break one guarantee
@@ -26,6 +27,7 @@ every example module.
 namespace InputSelection.Examples.GuaranteeCases
 
 open InputSelection
+open InputSelection.Examples.PoolSetFixtures (notIronwood)
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling ironwoodPayment rejectSettings
     allPools onlyPool ironwoodOne orchardOne saplingOne oneNote nu8Context saplingPayment FormsHold)
@@ -72,7 +74,7 @@ def brokenPaymentsUsable : RuleContext :=
   { closures := fromNU5UntilNU6_3
     payouts := ironwoodPayment
     settings := rejectSettings
-    usable := fun p => decide (p ≠ .ironwood)
+    usable := notIronwood
     canReceiveChange := onlyPool .sapling
     modeFee := fun _ _ => 10_000
     changeModes := fun _ => [saplingOne] }

@@ -1,6 +1,7 @@
 import InputSelection.FailureReport
 import InputSelection.Examples.Fixtures
 import InputSelection.Examples.PaddingFixtures
+import InputSelection.Examples.PoolSetFixtures
 
 /-!
 # Examples for a request with another padding
@@ -15,6 +16,7 @@ every example module.
 namespace InputSelection.Examples.PaddingSearchCases
 
 open InputSelection
+open InputSelection.Examples.PoolSetFixtures (notIronwood)
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne countsOf stylesUntilNU6_3 partialContext zat note unlockedLists notesOf
     requestSearch payIronwood)
@@ -70,9 +72,6 @@ example :
   decide
 
 /-! ## A required bundle in a value pool that is not active -/
-
-/-- The value pools other than Ironwood. -/
-def notIronwood : PoolSet := fun p => decide (p ≠ .ironwood)
 
 /-- Payouts: one payment of 40,000 in Orchard. -/
 def orchardPayment : Payouts :=
