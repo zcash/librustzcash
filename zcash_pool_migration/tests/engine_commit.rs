@@ -10,7 +10,7 @@
 #![cfg(feature = "orchard")]
 
 use orchard::keys::SpendAuthorizingKey;
-use pczt::roles::signer::Signer;
+use pczt::roles::{signer::Signer, updater::Updater};
 use proptest::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
@@ -1028,6 +1028,32 @@ proptest! {
         let stored = pczt::Pczt::parse(stored).expect("the stored PCZT parses");
         prop_assert_eq!(unsigned_spends(&stored), Vec::<usize>::new());
         prop_assert_eq!(pczt_txid(&stored), Ok(exp_txid));
+    }
+
+    /// Only the signatures are taken from a signed PCZT: a field that the signer adds is not stored.
+    #[test]
+    fn apply_signature_stores_only_the_signatures(
+        seed in any::<u64>(),
+        key in any::<String>(),
+        value in any::<Vec<u8>>(),
+    ) {
+        let network = regtest_network(true).network_type();
+        let (mut state, id, unsigned) = awaiting_signatures(seed);
+        let signed = sign_spends(seed, &unsigned, &unsigned_spends(&unsigned));
+        let with_field = Updater::new(signed)
+            .expect("the PCZT is updatable")
+            .update_global_with(|mut global| global.set_proprietary(key.clone(), value))
+            .finish();
+        prop_assert!(with_field.global().proprietary().contains_key(&key));
+        let bytes = with_field.serialize().expect("the PCZT serializes");
+
+        let result = state.apply_signature(network, id, bytes);
+
+        prop_assert_eq!(result, Ok(()));
+        let transaction = state.transaction(id).expect("the transaction exists");
+        let stored = transaction.pczt().expect("the transaction is built");
+        let stored = pczt::Pczt::parse(stored).expect("the stored PCZT parses");
+        prop_assert_eq!(stored.global().proprietary(), unsigned.global().proprietary());
     }
 
     /// A signed PCZT is refused for another network than that of the migration.

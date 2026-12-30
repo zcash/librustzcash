@@ -1532,7 +1532,6 @@ where
     ///   as it was last built, so a caller can detect a stale or misrouted signature. This arises
     ///   when an expired transfer is rebuilt under its `id` before the signature of the expired one
     ///   arrives.
-    ///
     /// - [`ApplySignatureError::WrongNetwork`] if the transaction was built for another network than
     ///   `network`;
     /// - [`ApplySignatureError::MissingSignature`] if a spend that the migration left unsigned has
