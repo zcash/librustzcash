@@ -542,12 +542,23 @@ impl UnifiedAddress {
     pub fn prune_to_request(&self, request: UnifiedAddressRequest) -> Option<Self> {
         let (orchard, sapling, p2pkh, pq_p2sh, unknown) = match request {
             UnifiedAddressRequest::AllAvailableKeys(epoch) => {
-                let sapling = if epoch.omits_sapling_receiver() && self.has_orchard() {
+                // Without the `orchard` or `sapling` feature, `self.unknown` holds the receiver of
+                // the disabled feature.
+                let has_orchard = self.receiver_types().contains(&Typecode::ORCHARD);
+                let sapling = if epoch.omits_sapling_receiver() && has_orchard {
                     Omit
                 } else {
                     Allow
                 };
-                (Allow, sapling, Allow, Allow, self.unknown.clone())
+                let unknown = self
+                    .unknown
+                    .iter()
+                    .filter(|(typecode, _)| {
+                        sapling != Omit || *typecode != u32::from(Typecode::SAPLING)
+                    })
+                    .cloned()
+                    .collect();
+                (Allow, sapling, Allow, Allow, unknown)
             }
             UnifiedAddressRequest::Custom(requirements) => (
                 requirements.orchard(),
@@ -1496,6 +1507,42 @@ mod tests {
 
     fn should_understand_metadata_typecode() -> Typecode {
         Typecode::try_from(SHOULD_UNDERSTAND_METADATA_TYPECODE).unwrap()
+    }
+
+    #[cfg(any(
+        feature = "orchard",
+        feature = "sapling",
+        feature = "transparent-inputs"
+    ))]
+    #[test]
+    fn an_address_pruned_to_an_epoch_loses_its_sapling_receiver_in_every_feature_state() {
+        use alloc::vec::Vec;
+        use zcash_protocol::zip315::Epoch;
+
+        let has_shielded_receivers = |ua: &UnifiedAddress| {
+            let types = ua.receiver_types();
+            types.contains(&Typecode::ORCHARD) && types.contains(&Typecode::SAPLING)
+        };
+        let addresses: Vec<_> = test_vectors::UNIFIED
+            .iter()
+            .map(|tv| UnifiedAddress::decode(&MAIN_NETWORK, tv.unified_addr).unwrap())
+            .filter(has_shielded_receivers)
+            .collect();
+        assert!(!addresses.is_empty());
+
+        for ua in addresses {
+            let prune = |epoch| ua.prune_to_request(UnifiedAddressRequest::AllAvailableKeys(epoch));
+            let exp_types: Vec<_> = ua
+                .receiver_types()
+                .into_iter()
+                .filter(|typecode| *typecode != Typecode::SAPLING)
+                .collect();
+
+            let pruned = prune(Epoch::Zip219).expect("the Orchard receiver remains");
+
+            assert_eq!(pruned.receiver_types(), exp_types);
+            assert_eq!(prune(Epoch::Zip252), Some(ua.clone()));
+        }
     }
 
     #[test]
