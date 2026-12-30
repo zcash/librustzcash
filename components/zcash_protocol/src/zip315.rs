@@ -1,13 +1,123 @@
 //! Types and constants for wallet operations, following the practices that [ZIP 315] recommends.
 //!
 //! The consensus rules do not use these items. A wallet uses them to build and schedule its own
-//! transactions.
+//! transactions, and to choose the receivers of the addresses that it generates.
+//!
+//! Implement [`Parameters`] to choose the block heights at which each [`Epoch`] of wallet
+//! defaults applies. The network types of [`crate::consensus`] implement it.
 //!
 //! [ZIP 315]: https://zips.z.cash/zip-0315
 
 use core::ops::{Add, Sub};
 
-use crate::consensus::{BlockHeight, BranchId, NU7_POW_TARGET_SPACING_RATIO};
+use crate::consensus::{
+    self, BlockHeight, BranchId, MainNetwork, NU7_POW_TARGET_SPACING_RATIO, Network,
+    NetworkUpgrade, TestNetwork,
+};
+
+#[cfg(feature = "local-consensus")]
+use crate::local_consensus::LocalNetwork;
+
+/// A set of wallet defaults that applies over a range of block heights.
+///
+/// Each variant is named for the ZIP that introduced its defaults. A [`Parameters`]
+/// implementation chooses the heights at which each epoch applies. Those heights need not be the
+/// activation heights of network upgrades.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Epoch {
+    /// The epoch that began with the deployment of the Orchard protocol and of Unified Addresses
+    /// ([ZIP 252]). By default, a new Unified Address has a receiver for each item of the viewing
+    /// key.
+    ///
+    /// [ZIP 252]: https://zips.z.cash/zip-0252
+    Zip252,
+    /// The epoch in which new Unified Addresses omit the Sapling receiver by default, as
+    /// [ZIP 219] recommends.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    Zip219,
+}
+
+impl Epoch {
+    /// Returns whether a new Unified Address omits the Sapling receiver by default.
+    pub const fn omits_sapling_receiver(&self) -> bool {
+        match self {
+            Epoch::Zip252 => false,
+            Epoch::Zip219 => true,
+        }
+    }
+}
+
+/// The parameters that determine which wallet defaults apply at a block height.
+///
+/// This trait is independent of [`consensus::Parameters`], because wallet defaults can change
+/// without a change to the consensus rules. The implementations for the network types of this
+/// crate return no epoch below the activation height of NU5, [`Epoch::Zip252`] from that height,
+/// and [`Epoch::Zip219`] from the activation height of NU8.
+pub trait Parameters {
+    /// Returns the epoch whose wallet defaults apply at the given height.
+    ///
+    /// An implementation should not change the epoch of a height that the chain has already
+    /// reached. Under [ZIP 315], a wallet that recovers its accounts uses the epoch of an earlier
+    /// height to find the receivers that an address generated at that height had.
+    ///
+    /// - **Preconditions:** None.
+    /// - **Inputs:** `height` is the block height at which the wallet applies the defaults, such
+    ///   as the height at which it first gives out an address.
+    /// - **Outputs:** The epoch, or `None` if `height` is below the first epoch. Unified Addresses
+    ///   did not exist at such a height.
+    /// - **Side effects:** None.
+    ///
+    /// [ZIP 315]: https://zips.z.cash/zip-0315#wallet-recovery
+    fn epoch(&self, height: BlockHeight) -> Option<Epoch>;
+}
+
+impl<P: Parameters> Parameters for &P {
+    fn epoch(&self, height: BlockHeight) -> Option<Epoch> {
+        (*self).epoch(height)
+    }
+}
+
+/// Returns the epoch at `height` for a wallet on which each epoch begins at the activation height
+/// of the network upgrade that deployed the corresponding ZIP on `network`.
+fn epoch_from_activation_heights(
+    network: &impl consensus::Parameters,
+    height: BlockHeight,
+) -> Option<Epoch> {
+    if network.is_nu_active(NetworkUpgrade::Nu8, height) {
+        Some(Epoch::Zip219)
+    } else if network.is_nu_active(NetworkUpgrade::Nu5, height) {
+        Some(Epoch::Zip252)
+    } else {
+        None
+    }
+}
+
+impl Parameters for MainNetwork {
+    fn epoch(&self, height: BlockHeight) -> Option<Epoch> {
+        epoch_from_activation_heights(self, height)
+    }
+}
+
+impl Parameters for TestNetwork {
+    fn epoch(&self, height: BlockHeight) -> Option<Epoch> {
+        epoch_from_activation_heights(self, height)
+    }
+}
+
+impl Parameters for Network {
+    fn epoch(&self, height: BlockHeight) -> Option<Epoch> {
+        epoch_from_activation_heights(self, height)
+    }
+}
+
+#[cfg(feature = "local-consensus")]
+impl Parameters for LocalNetwork {
+    fn epoch(&self, height: BlockHeight) -> Option<Epoch> {
+        epoch_from_activation_heights(self, height)
+    }
+}
 
 /// The height of the next block, one above the chain tip, at which a transaction being constructed
 /// can first be mined.
@@ -129,10 +239,15 @@ pub fn default_tx_expiry_delta(consensus_branch_id: BranchId) -> u32 {
 
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
-    use proptest::strategy::Strategy;
+    use proptest::{prelude::Just, prop_oneof, strategy::Strategy};
 
-    use super::TargetHeight;
+    use super::{Epoch, TargetHeight};
     use crate::consensus::testing::arb_block_height;
+
+    /// An arbitrary [`Epoch`].
+    pub fn arb_epoch() -> impl Strategy<Value = Epoch> {
+        prop_oneof![Just(Epoch::Zip252), Just(Epoch::Zip219)]
+    }
 
     /// An arbitrary [`TargetHeight`], over the same range as [`arb_block_height`].
     pub fn arb_target_height() -> impl Strategy<Value = TargetHeight> {
@@ -142,8 +257,76 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::default_tx_expiry_delta;
-    use crate::consensus::BranchId;
+    use proptest::prelude::*;
+
+    use super::{Epoch, Parameters, default_tx_expiry_delta};
+    use crate::consensus::{
+        self, BlockHeight, BranchId, MAIN_NETWORK, Network, NetworkUpgrade, TEST_NETWORK,
+        testing::arb_block_height,
+    };
+
+    #[cfg(feature = "local-consensus")]
+    use crate::local_consensus::testing::arb_local_network;
+
+    /// Returns the epoch that the activation heights of `network` give for `height`.
+    fn exp_epoch(network: &impl consensus::Parameters, height: BlockHeight) -> Option<Epoch> {
+        let is_active = |upgrade| {
+            network
+                .activation_height(upgrade)
+                .is_some_and(|activation| activation <= height)
+        };
+        match (
+            is_active(NetworkUpgrade::Nu5),
+            is_active(NetworkUpgrade::Nu8),
+        ) {
+            (_, true) => Some(Epoch::Zip219),
+            (true, false) => Some(Epoch::Zip252),
+            (false, false) => None,
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_public_network_changes_epoch_at_nu5_and_at_nu8(height in arb_block_height()) {
+            let main_epoch = exp_epoch(&MAIN_NETWORK, height);
+            let test_epoch = exp_epoch(&TEST_NETWORK, height);
+
+            prop_assert_eq!(MAIN_NETWORK.epoch(height), main_epoch);
+            prop_assert_eq!(Network::MainNetwork.epoch(height), main_epoch);
+            prop_assert_eq!(TEST_NETWORK.epoch(height), test_epoch);
+            prop_assert_eq!(Network::TestNetwork.epoch(height), test_epoch);
+        }
+    }
+
+    #[test]
+    fn each_epoch_begins_at_the_activation_height_of_its_upgrade() {
+        for network in [Network::MainNetwork, Network::TestNetwork] {
+            for (upgrade, exp_before, exp_from) in [
+                (NetworkUpgrade::Nu5, None, Some(Epoch::Zip252)),
+                (
+                    NetworkUpgrade::Nu8,
+                    Some(Epoch::Zip252),
+                    Some(Epoch::Zip219),
+                ),
+            ] {
+                let activation = consensus::Parameters::activation_height(&network, upgrade)
+                    .expect("the upgrade has an activation height");
+                assert_eq!(network.epoch(activation - 1), exp_before);
+                assert_eq!(network.epoch(activation), exp_from);
+            }
+        }
+    }
+
+    #[cfg(feature = "local-consensus")]
+    proptest! {
+        #[test]
+        fn a_local_network_changes_epoch_only_at_upgrades_that_activate(
+            network in arb_local_network(),
+            height in arb_block_height(),
+        ) {
+            prop_assert_eq!(network.epoch(height), exp_epoch(&network, height));
+        }
+    }
 
     /// Each consensus branch gets the default expiry delta that [ZIP 203] or [ZIP 218] specifies
     /// for it.

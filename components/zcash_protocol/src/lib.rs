@@ -17,6 +17,8 @@
 //! - the value pool identifiers [`PoolType`], [`TransparentPool`] and [`ShieldedPool`];
 //! - transaction version constants and SLIP 44 coin types ([`constants`]);
 //! - the shielded action limits of [ZIP 218] ([`zip218`]);
+//! - the wallet defaults that follow [ZIP 315] ([`zip315`]): transaction expiry deltas, and
+//!   the epochs that determine the receivers of a new address;
 //! - the parameters for [ZIP 318] pool migrations ([`zip318`]).
 //!
 //! None of these items needs a cryptographic dependency.
@@ -35,6 +37,7 @@
 //! payment protocol crate (`zcash_transparent`, `sapling-crypto`, or `orchard`).
 //!
 //! [ZIP 218]: https://zips.z.cash/zip-0218
+//! [ZIP 315]: https://zips.z.cash/zip-0315
 //! [ZIP 318]: https://zips.z.cash/zip-0318
 //!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
