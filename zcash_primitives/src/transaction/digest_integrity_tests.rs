@@ -310,6 +310,84 @@ fn v7_digest_rejects_distinct_sapling_anchors_but_accepts_pruned_anchors() {
 }
 
 #[test]
+fn v4_preserves_distinct_sapling_anchors_only_in_the_v4_encoding() {
+    let bundle = test_sapling_bundle(&mut TestRunner::deterministic());
+    let distinct = sapling_bundle_with_distinct_spend_anchors(&bundle);
+    let branch = BranchId::Sapling;
+    let data = TransactionData::<Authorized>::from_parts(
+        TxVersion::V4,
+        branch,
+        0,
+        1.into(),
+        None,
+        None,
+        Some(distinct.clone()),
+        None,
+    )
+    .unwrap();
+
+    let tx = data.freeze().unwrap();
+    let mut encoded = vec![];
+    tx.write(&mut encoded).unwrap();
+    let parsed = Transaction::read(&encoded[..], branch).unwrap();
+    assert_eq!(parsed.txid(), tx.txid());
+    let spends = parsed.sapling_bundle().unwrap().shielded_spends();
+    assert!(
+        spends
+            .iter()
+            .map(|s| s.anchor())
+            .eq(distinct.shielded_spends().iter().map(|s| s.anchor()))
+    );
+
+    let exp_error = corez::io::ErrorKind::InvalidInput;
+    let mut output = vec![];
+    assert_eq!(tx.write_v5(&mut output).unwrap_err().kind(), exp_error);
+    assert_eq!(tx.write_v6(&mut output).unwrap_err().kind(), exp_error);
+    assert!(output.is_empty());
+}
+
+/// Versions 5 and 6 encode one `anchorSapling` for the bundle, as version 7 does.
+#[test]
+fn v5_and_v6_reject_distinct_sapling_anchors() {
+    let bundle = test_sapling_bundle(&mut TestRunner::deterministic());
+    let malformed = sapling_bundle_with_distinct_spend_anchors(&bundle);
+    for (version, branch) in [
+        (TxVersion::V5, BranchId::Nu6_3),
+        (TxVersion::V6, BranchId::Nu7),
+    ] {
+        let data = |bundle| {
+            TransactionData::<Authorized>::from_parts(
+                version,
+                branch,
+                0,
+                1.into(),
+                None,
+                None,
+                Some(bundle),
+                None,
+            )
+            .unwrap()
+        };
+
+        let expected = V7DigestError::InconsistentSaplingAnchors;
+        assert_eq!(
+            data(malformed.clone()).txid_digests(&()).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            data(malformed.clone()).freeze().unwrap_err().kind(),
+            corez::io::ErrorKind::InvalidInput
+        );
+
+        let tx = data(bundle.clone()).freeze().unwrap();
+        let mut encoded = vec![];
+        tx.write(&mut encoded).unwrap();
+        let parsed = Transaction::read(&encoded[..], branch).unwrap();
+        assert_eq!(parsed.txid(), tx.txid());
+    }
+}
+
+#[test]
 fn v7_digest_checks_branch_encoding_not_activation() {
     let mut data = v7_data_with_deltas(ValuePoolDeltas::empty(), None, None, None, None);
     data.consensus_branch_id = BranchId::Nu5;
