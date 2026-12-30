@@ -15,10 +15,15 @@
 //! key origins. A callback that shows or uses the body or the key origins checks them
 //! first, for example by parsing the transparent bundle.
 
-use crate::Pczt;
+use crate::{Pczt, validation::BranchPolicy};
 
 pub struct Signer {
     pczt: Pczt,
+    #[cfg_attr(
+        not(any(feature = "orchard", feature = "sapling", feature = "transparent")),
+        allow(dead_code)
+    )]
+    branch_policy: BranchPolicy,
 }
 
 impl Signer {
@@ -33,14 +38,43 @@ impl Signer {
     /// With `pq-key-request`, this removes every answer to a request for post-quantum
     /// public keys that the PCZT holds, because this signer did not write them.
     pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
-        pczt.validate_for_signer()?;
+        Self::with_branch_policy(pczt, BranchPolicy::RecognizedOnly)
+    }
+
+    /// Instantiates the low-level Signer role with the given PCZT, whether or not this
+    /// build recognizes the consensus branch ID of the PCZT.
+    ///
+    /// The Signer cannot know the rules of an unrecognized branch. It checks the PCZT
+    /// under the rules of the latest branch that this build recognizes, and those rules can
+    /// be wrong for the branch of the PCZT. Before signing, tell the user that the branch
+    /// is unrecognized, and ask the user to confirm.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: `pczt` is the PCZT to sign.
+    /// - Outputs: the Signer, or an error for a PCZT that [`Self::new`] rejects for a
+    ///   reason other than an unrecognized branch.
+    /// - Side effects: None. With `pq-key-request`, the Signer removes every answer to a
+    ///   request for post-quantum public keys that the PCZT holds.
+    #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+    pub fn new_allowing_unrecognized_branch(pczt: Pczt) -> Result<Self, crate::ValidationError> {
+        Self::with_branch_policy(pczt, BranchPolicy::AllowUnrecognized)
+    }
+
+    fn with_branch_policy(
+        pczt: Pczt,
+        branch_policy: BranchPolicy,
+    ) -> Result<Self, crate::ValidationError> {
+        pczt.validate_for_signer(branch_policy)?;
         #[cfg(feature = "pq-key-request")]
         let pczt = {
             let mut pczt = pczt;
             crate::pq_key_request::redact_responses(&mut pczt.global);
             pczt
         };
-        Ok(Self { pczt })
+        Ok(Self {
+            pczt,
+            branch_policy,
+        })
     }
 
     /// Exposes the capability to sign the Ironwood spends.
@@ -64,6 +98,7 @@ impl Signer {
     where
         F: FnOnce(&Pczt, &mut orchard::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
+        let branch_policy = self.branch_policy;
         let mut pczt = self.pczt;
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
@@ -82,9 +117,12 @@ impl Signer {
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.ironwood = crate::orchard::Bundle::serialize_from(parsed);
         restore_spend_fvks(&mut pczt.ironwood, &fvk_snapshot).map_err(Error::OrchardParse)?;
-        validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
+        validate_and_freeze(&mut pczt, branch_policy).map_err(Error::InvalidPczt)?;
 
-        Ok(Self { pczt })
+        Ok(Self {
+            pczt,
+            branch_policy,
+        })
     }
 
     /// Exposes the capability to sign the Orchard spends.
@@ -108,15 +146,17 @@ impl Signer {
     where
         F: FnOnce(&Pczt, &mut orchard::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
+        let branch_policy = self.branch_policy;
         let mut pczt = self.pczt;
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
         let anchor_requirement =
             crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);
 
-        let bundle_version = crate::orchard::orchard_bundle_version(&pczt.global).ok_or(
-            Error::OrchardParse(OrchardParseError::UnsupportedConsensusBranchId),
-        )?;
+        let bundle_version = crate::orchard::orchard_bundle_version(&pczt.global, branch_policy)
+            .ok_or(Error::OrchardParse(
+                OrchardParseError::UnsupportedConsensusBranchId,
+            ))?;
         let fvk_snapshot = snapshot_spend_fvks(&pczt.orchard);
         let mut parsed = pczt
             .orchard
@@ -129,9 +169,12 @@ impl Signer {
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.orchard = crate::orchard::Bundle::serialize_from(parsed);
         restore_spend_fvks(&mut pczt.orchard, &fvk_snapshot).map_err(Error::OrchardParse)?;
-        validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
+        validate_and_freeze(&mut pczt, branch_policy).map_err(Error::InvalidPczt)?;
 
-        Ok(Self { pczt })
+        Ok(Self {
+            pczt,
+            branch_policy,
+        })
     }
 
     /// Exposes the capability to sign the Sapling spends.
@@ -147,6 +190,7 @@ impl Signer {
     where
         F: FnOnce(&Pczt, &mut sapling::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
+        let branch_policy = self.branch_policy;
         let mut pczt = self.pczt;
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
@@ -163,9 +207,12 @@ impl Signer {
 
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.sapling = crate::sapling::Bundle::serialize_from(parsed);
-        validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
+        validate_and_freeze(&mut pczt, branch_policy).map_err(Error::InvalidPczt)?;
 
-        Ok(Self { pczt })
+        Ok(Self {
+            pczt,
+            branch_policy,
+        })
     }
 
     /// Exposes the capability to sign the transparent spends.
@@ -180,6 +227,7 @@ impl Signer {
             &mut u8,
         ) -> Result<(), E>,
     {
+        let branch_policy = self.branch_policy;
         let mut pczt = self.pczt;
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
@@ -194,9 +242,12 @@ impl Signer {
 
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.transparent = crate::transparent::Bundle::serialize_from(bundle);
-        validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
+        validate_and_freeze(&mut pczt, branch_policy).map_err(Error::InvalidPczt)?;
 
-        Ok(Self { pczt })
+        Ok(Self {
+            pczt,
+            branch_policy,
+        })
     }
 
     /// Answers the request for post-quantum public keys that the PCZT holds.
@@ -304,8 +355,11 @@ impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
 }
 
 #[cfg(any(feature = "orchard", feature = "sapling", feature = "transparent"))]
-fn validate_and_freeze(pczt: &mut Pczt) -> Result<(), crate::ValidationError> {
-    pczt.validate_for_signer()?;
+fn validate_and_freeze(
+    pczt: &mut Pczt,
+    branch_policy: BranchPolicy,
+) -> Result<(), crate::ValidationError> {
+    pczt.validate_for_signer(branch_policy)?;
     if pczt.global.is_v7() {
         pczt.global.freeze_modifications();
     }

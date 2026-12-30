@@ -1577,14 +1577,9 @@ impl<P, U> Builder<P, U> {
         {
             // Ironwood is available only when the target version carries an Ironwood bundle
             // and the consensus branch is one in which Ironwood is active.
-            let ironwood_branch = match self.consensus_branch_id {
-                BranchId::Nu6_3 => true,
-                BranchId::Nu7 => true,
-                BranchId::Nu8 => true,
-                #[cfg(zcash_unstable = "nutachyon")]
-                BranchId::NuTachyon => true,
-                _ => false,
-            };
+            let ironwood_branch =
+                bundle_version_for_branch(self.consensus_branch_id, orchard::ValuePool::Ironwood)
+                    .is_some();
             let ironwood_available = version.has_ironwood() && ironwood_branch;
             if !ironwood_available && self.ironwood_in_use() {
                 return Err(Error::TargetIncompatible(

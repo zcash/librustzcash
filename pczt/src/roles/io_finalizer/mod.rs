@@ -6,7 +6,10 @@
 use rand_core::{CryptoRng, Rng};
 use zcash_primitives::transaction::sighash::{SignableInput, V7SignatureContext};
 
-use crate::{ExtractError, ParsedPczt, Pczt, PcztSighashData, precompute_sighash_data};
+use crate::{
+    ExtractError, ParsedPczt, Pczt, PcztSighashData, precompute_sighash_data,
+    validation::BranchPolicy,
+};
 
 pub struct IoFinalizer {
     pczt: Pczt,
@@ -67,6 +70,7 @@ impl IoFinalizer {
             mut ironwood,
             tx_data,
         } = pczt.extract_tx_data(
+            BranchPolicy::RecognizedOnly,
             anchor_requirement,
             |t| {
                 t.extract_effects()

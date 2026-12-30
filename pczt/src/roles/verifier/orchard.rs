@@ -6,6 +6,7 @@ impl super::Verifier {
     where
         F: FnOnce(&orchard::pczt::Bundle) -> Result<(), OrchardError<E>>,
     {
+        let branch_policy = self.branch_policy;
         let Pczt {
             global,
             transparent,
@@ -17,7 +18,7 @@ impl super::Verifier {
 
         let parsed = orchard
             .into_parsed_with_version(
-                crate::orchard::orchard_bundle_version(&global)
+                crate::orchard::orchard_bundle_version(&global, branch_policy)
                     .ok_or(OrchardError::UnsupportedConsensusBranchId)?,
                 anchor_requirement,
             )
@@ -33,6 +34,7 @@ impl super::Verifier {
                 orchard: crate::orchard::Bundle::serialize_from(parsed),
                 ironwood,
             },
+            branch_policy,
         })
     }
 
@@ -41,6 +43,7 @@ impl super::Verifier {
     where
         F: FnOnce(&orchard::pczt::Bundle) -> Result<(), OrchardError<E>>,
     {
+        let branch_policy = self.branch_policy;
         let Pczt {
             global,
             transparent,
@@ -64,6 +67,7 @@ impl super::Verifier {
                 orchard,
                 ironwood: crate::orchard::Bundle::serialize_from(parsed),
             },
+            branch_policy,
         })
     }
 }

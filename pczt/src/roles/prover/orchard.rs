@@ -1,7 +1,7 @@
 use orchard::circuit::ProvingKey;
 use rand_core::{CryptoRng, Rng};
 
-use crate::{Pczt, common::AnchorRequirement};
+use crate::{Pczt, common::AnchorRequirement, validation::BranchPolicy};
 
 impl super::Prover {
     /// Creates the Orchard proof for this PCZT.
@@ -22,7 +22,7 @@ impl super::Prover {
 
         let mut parsed = orchard
             .into_parsed_with_version(
-                crate::orchard::orchard_bundle_version(&global)
+                crate::orchard::orchard_bundle_version(&global, BranchPolicy::RecognizedOnly)
                     .ok_or(OrchardError::UnsupportedConsensusBranchId)?,
                 AnchorRequirement::Required,
             )

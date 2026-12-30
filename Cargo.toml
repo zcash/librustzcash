@@ -232,4 +232,5 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(tokio_unstable)',
   'cfg(zcash_unstable, values("nutachyon"))',
   'cfg(live_network_tests)',
+  'cfg(zcash_unrecognized_consensus_branch, values("allow"))',
 ] }

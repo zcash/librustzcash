@@ -16,6 +16,28 @@ use zcash_protocol::{
 
 use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
 
+/// The consensus branch IDs that a role accepts in a PCZT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BranchPolicy {
+    /// Accepts only the IDs that [`BranchId::try_from`] recognizes.
+    RecognizedOnly,
+    /// Accepts every ID.
+    #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+    AllowUnrecognized,
+}
+
+impl BranchPolicy {
+    /// Returns the consensus branch with the given ID, or `None` if this policy does not
+    /// accept the ID.
+    pub(crate) fn branch(self, id: u32) -> Option<BranchId> {
+        match self {
+            Self::RecognizedOnly => BranchId::try_from(id).ok(),
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            Self::AllowUnrecognized => Some(BranchId::from_u32_allowing_unrecognized(id)),
+        }
+    }
+}
+
 /// Errors in the transaction-wide invariants of a PCZT.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -254,12 +276,16 @@ impl Pczt {
         Ok(())
     }
 
-    pub(crate) fn validate_for_signer(&self) -> Result<(), ValidationError> {
+    pub(crate) fn validate_for_signer(
+        &self,
+        branch_policy: BranchPolicy,
+    ) -> Result<(), ValidationError> {
         self.validate()?;
         self.validate_signer_keys()?;
         if self.global.is_v7() {
-            let branch = BranchId::try_from(self.global.consensus_branch_id)
-                .map_err(|_| ValidationError::InvalidV7Header)?;
+            let branch = branch_policy
+                .branch(self.global.consensus_branch_id)
+                .ok_or(ValidationError::InvalidV7Header)?;
             if self.global.version_group_id != V7_VERSION_GROUP_ID {
                 return Err(ValidationError::InvalidV7Header);
             }

@@ -6,6 +6,7 @@ impl super::Verifier {
     where
         F: FnOnce(&sapling::pczt::Bundle) -> Result<(), SaplingError<E>>,
     {
+        let branch_policy = self.branch_policy;
         let Pczt {
             global,
             transparent,
@@ -29,6 +30,7 @@ impl super::Verifier {
                 orchard,
                 ironwood,
             },
+            branch_policy,
         })
     }
 }

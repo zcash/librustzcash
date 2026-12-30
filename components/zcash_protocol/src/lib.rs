@@ -37,6 +37,15 @@
 //! [ZIP 218]: https://zips.z.cash/zip-0218
 //! [ZIP 318]: https://zips.z.cash/zip-0318
 //!
+//! ## Unrecognized consensus branches
+//!
+//! By default, [`consensus::BranchId`] represents only the consensus branches that this
+//! crate recognizes. The `rustc` flag
+//! `--cfg zcash_unrecognized_consensus_branch="allow"` adds the variant
+//! `BranchId::Unrecognized`, so that a signer can sign for a network upgrade that is newer
+//! than its build. The flag applies to every crate in a build. Do not set the flag for a
+//! program that uses [`consensus::BranchId`] to decide whether a transaction is valid.
+//!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
 #![cfg_attr(feature = "document-features", doc = document_features::document_features!())]
 //!

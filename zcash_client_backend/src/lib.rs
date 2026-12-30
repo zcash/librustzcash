@@ -129,6 +129,9 @@ mod task;
 #[cfg(feature = "tor-custom-provider")]
 pub mod tor;
 
+#[cfg(zcash_unrecognized_consensus_branch = "allow")]
+compile_error!("zcash_client_backend does not yet support unrecognized consensus branches");
+
 pub use decrypt::{DecryptedOutput, TransferType, decrypt_transaction};
 
 #[deprecated(note = "This module is deprecated; use `::zcash_keys::address` instead.")]

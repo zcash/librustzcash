@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use orchard::pczt::{Updater, UpdaterError};
 
-use crate::{Pczt, common::AnchorRequirement, orchard::ParseError};
+use crate::{Pczt, common::AnchorRequirement, orchard::ParseError, validation::BranchPolicy};
 
 /// Checks an Orchard-protocol bundle after an update closure has run on it.
 ///
@@ -62,7 +62,7 @@ impl super::Updater {
 
         let mut parsed = orchard
             .into_parsed_with_version(
-                crate::orchard::orchard_bundle_version(&global)
+                crate::orchard::orchard_bundle_version(&global, BranchPolicy::RecognizedOnly)
                     .ok_or(OrchardError::UnsupportedConsensusBranchId)?,
                 anchor_requirement,
             )
