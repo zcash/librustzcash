@@ -4242,7 +4242,7 @@ impl<K> Clone for Signing<'_, K> {
 impl<K> Copy for Signing<'_, K> {}
 
 /// An UNSIGNED migration transaction PCZT to route to an external (hardware or offline) signer, paired
-/// with the id that [`MigrationState::apply_signature`] uses to store the signed PCZT it returns as.
+/// with the id that [`MigrationState::apply_signature`] takes with the signed PCZT it returns as.
 ///
 /// Produced by [`build_preparation_unsigned`]. The `(id, pczt)` pairing MUST survive the
 /// round-trip to the signer, because `apply_signature` matches the returned signed PCZT back to
@@ -8549,7 +8549,9 @@ mod commit_tests {
                 .expect("the account signs")
                 .serialize()
                 .expect("the PCZT serializes");
-            assert!(state.apply_signature(id, signed));
+            state
+                .apply_signature(network.network_type(), id, signed)
+                .expect("the signature applies");
             assert_eq!(state.transactions[row].state, MigrationTxState::Signed);
         }
     }
@@ -9928,7 +9930,9 @@ mod commit_tests {
             let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
             let signed = sign_pczt(&mut rng, unsigned, network, &backend.ask)
                 .expect("the external signer signs");
-            assert!(state.apply_signature(id, signed.serialize().expect("serializes")));
+            state
+                .apply_signature(network, id, signed.serialize().expect("serializes"))
+                .expect("the signature applies");
         }
         let old = state.transactions[0].clone();
         assert_eq!(old.state, MigrationTxState::Signed);
@@ -9989,14 +9993,20 @@ mod commit_tests {
         // bytes that are not a PCZT, and the rebuilt transfer keeps waiting for its own.
         assert_eq!(old.id, rebuilt.id);
         let expired = old.pczt().expect("the transaction is built").to_vec();
-        assert!(!state.apply_signature(old.id, expired));
-        assert!(!state.apply_signature(old.id, Vec::new()));
+        let exp_refused = Err(crate::state::ApplySignatureError::WrongTransaction(old.id));
+        assert_eq!(state.apply_signature(network, old.id, expired), exp_refused);
+        assert_eq!(
+            state.apply_signature(network, old.id, Vec::new()),
+            exp_refused
+        );
         assert_eq!(state.transactions[0], rebuilt);
 
         // The externally produced signature completes it back to Signed.
         let signed =
             sign_pczt(&mut rng, parsed, network, &backend.ask).expect("the external signer signs");
-        assert!(state.apply_signature(old.id, signed.serialize().expect("serializes")));
+        state
+            .apply_signature(network, old.id, signed.serialize().expect("serializes"))
+            .expect("the signature applies");
         assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
     }
 
@@ -10647,7 +10657,9 @@ mod commit_tests {
                 let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
                 let signed = sign_pczt(&mut rng, unsigned, network, &ask)
                     .expect("the device signs the transaction");
-                assert!(state.apply_signature(id, signed.serialize().expect("serializes")));
+                state
+                    .apply_signature(network, id, signed.serialize().expect("serializes"))
+                    .expect("the signature applies");
             }
         }
         backend.replace_migration(&state).unwrap();
