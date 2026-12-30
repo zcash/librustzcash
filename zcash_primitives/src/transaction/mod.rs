@@ -1589,9 +1589,7 @@ impl<A: Authorization> TransactionData<A> {
         let version = self.version;
         if version == TxVersion::V7 {
             self.check_v7_representability()?;
-        } else if matches!(version, TxVersion::V5 | TxVersion::V6)
-            && self.has_inconsistent_sapling_anchors()
-        {
+        } else if self.has_inconsistent_sapling_anchors(version) {
             return Err(V7DigestError::InconsistentSaplingAnchors);
         }
         let header_digest = digester.digest_header(
@@ -1629,10 +1627,9 @@ impl<A: Authorization> TransactionData<A> {
     /// [ZIP 244]: https://zips.z.cash/zip-0244
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     ///
-    /// Returns an error if version 7 fields are structurally inconsistent with
-    /// their wire encoding, an effecting payload exceeds the per-entry size
-    /// limit, or a required retained effecting bundle digest is missing or is
-    /// not 32 bytes. See [`Self::digest`].
+    /// # Errors
+    /// Propagates errors from [`Self::digest`], including inconsistent
+    /// Sapling anchors in versions 5 through 7.
     pub fn txid_digests(
         &self,
         provider: &impl BundleDigestProvider,
@@ -2064,12 +2061,15 @@ impl TransactionData<Authorized> {
 }
 
 impl<A: Authorization> TransactionData<A> {
-    /// Returns whether two Sapling spends have different known anchors.
-    ///
-    /// Versions 5 to 7 encode a single bundle-wide anchor. Only known anchors
-    /// are compared: signing and effects-only states may omit authorization
-    /// data altogether.
-    fn has_inconsistent_sapling_anchors(&self) -> bool {
+    /// Returns whether the known Sapling anchors conflict with the requested body
+    /// encoding. Signing and effects-only states may omit anchors.
+    fn has_inconsistent_sapling_anchors(&self, body_version: TxVersion) -> bool {
+        match body_version {
+            // Earlier versions have no Sapling spends. Version 4 stores an anchor per spend.
+            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => return false,
+            TxVersion::V5 | TxVersion::V6 | TxVersion::V7 => {}
+        }
+
         self.sapling_bundle.as_ref().is_some_and(|bundle| {
             let mut anchors = bundle
                 .shielded_spends()
@@ -2131,7 +2131,7 @@ impl<A: Authorization> TransactionData<A> {
             bundle.effects().check_payload_size()?;
         }
 
-        if self.has_inconsistent_sapling_anchors() {
+        if self.has_inconsistent_sapling_anchors(TxVersion::V7) {
             return Err(V7DigestError::InconsistentSaplingAnchors);
         }
         bytes::check_v7_typed_effect_payload_sizes(self)
@@ -2190,10 +2190,7 @@ impl<A: Authorization> TransactionData<A> {
             ));
         }
 
-        // Version 4 encodes an anchor in each spend; versions 5 and 6 encode one.
-        if matches!(body_version, TxVersion::V5 | TxVersion::V6)
-            && self.has_inconsistent_sapling_anchors()
-        {
+        if self.has_inconsistent_sapling_anchors(body_version) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the transaction body version requires every Sapling spend to share one anchor",

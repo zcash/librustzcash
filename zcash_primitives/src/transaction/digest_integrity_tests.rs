@@ -309,6 +309,43 @@ fn v7_digest_rejects_distinct_sapling_anchors_but_accepts_pruned_anchors() {
     assert!(V7SighashData::from_transaction(&effects, &(), &context).is_ok());
 }
 
+#[test]
+fn v4_preserves_distinct_sapling_anchors_only_in_the_v4_encoding() {
+    let bundle = test_sapling_bundle(&mut TestRunner::deterministic());
+    let distinct = sapling_bundle_with_distinct_spend_anchors(&bundle);
+    let branch = BranchId::Sapling;
+    let data = TransactionData::<Authorized>::from_parts(
+        TxVersion::V4,
+        branch,
+        0,
+        1.into(),
+        None,
+        None,
+        Some(distinct.clone()),
+        None,
+    )
+    .unwrap();
+
+    let tx = data.freeze().unwrap();
+    let mut encoded = vec![];
+    tx.write(&mut encoded).unwrap();
+    let parsed = Transaction::read(&encoded[..], branch).unwrap();
+    assert_eq!(parsed.txid(), tx.txid());
+    let spends = parsed.sapling_bundle().unwrap().shielded_spends();
+    assert!(
+        spends
+            .iter()
+            .map(|s| s.anchor())
+            .eq(distinct.shielded_spends().iter().map(|s| s.anchor()))
+    );
+
+    let exp_error = corez::io::ErrorKind::InvalidInput;
+    let mut output = vec![];
+    assert_eq!(tx.write_v5(&mut output).unwrap_err().kind(), exp_error);
+    assert_eq!(tx.write_v6(&mut output).unwrap_err().kind(), exp_error);
+    assert!(output.is_empty());
+}
+
 /// Versions 5 and 6 encode one `anchorSapling` for the bundle, as version 7 does.
 #[test]
 fn v5_and_v6_reject_distinct_sapling_anchors() {
