@@ -5706,13 +5706,14 @@ pub(crate) fn trim_scan_queue_to(
     Ok(())
 }
 
-/// Returns a vector with the IDs of all accounts known to this wallet.
+/// Returns a vector with the IDs of all accounts known to this wallet, in the order in which the
+/// accounts were created.
 ///
 /// Note that this is called from db migration code.
 pub(crate) fn get_account_ids(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<AccountUuid>, rusqlite::Error> {
-    let mut stmt = conn.prepare("SELECT uuid FROM accounts")?;
+    let mut stmt = conn.prepare("SELECT uuid FROM accounts ORDER BY id")?;
     let mut rows = stmt.query([])?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
@@ -6996,7 +6997,7 @@ mod tests {
     };
 
     use proptest::{
-        prelude::{ProptestConfig, Strategy, TestCaseError},
+        prelude::{ProptestConfig, Strategy, TestCaseError, any},
         prop_assert, prop_assert_eq, proptest,
     };
     use rusqlite::{Connection, named_params};
@@ -7025,7 +7026,7 @@ mod tests {
     };
     use zcash_keys::keys::UnifiedAddressRequest;
     use zcash_primitives::{
-        block::BlockHash,
+        block::{BlockHash, testing::arb_block_hash},
         transaction::{Transaction, TransactionData, TxVersion, testing::arb_tx},
     };
     use zcash_protocol::{
@@ -8130,6 +8131,37 @@ mod tests {
 
         for acct_id in st.wallet().get_account_ids().unwrap() {
             assert_matches!(st.wallet().get_account(acct_id), Ok(Some(_)))
+        }
+    }
+
+    proptest! {
+        // Each case creates a wallet database.
+        #![proptest_config(ProptestConfig::with_cases(8))]
+
+        /// `get_account_ids` returns the accounts of a wallet in the order of their creation.
+        #[test]
+        fn get_account_ids_returns_creation_order(
+            seed in any::<[u8; 32]>(),
+            prior_hash in arb_block_hash(),
+            account_count in 2..=8usize,
+        ) {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .build();
+            let seed = SecretVec::new(seed.to_vec());
+            let birthday = AccountBirthday::from_sapling_activation(st.network(), prior_hash);
+            let mut exp_account_ids = vec![];
+            for _ in 0..account_count {
+                let (account_id, _) = st
+                    .wallet_mut()
+                    .create_account("", &seed, &birthday, None)
+                    .unwrap();
+                exp_account_ids.push(account_id);
+            }
+
+            let account_ids = st.wallet().get_account_ids().unwrap();
+
+            prop_assert_eq!(account_ids, exp_account_ids);
         }
     }
 
