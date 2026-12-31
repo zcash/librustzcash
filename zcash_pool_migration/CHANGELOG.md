@@ -7,6 +7,221 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [0.4.0-pre.0] - 2026-12-31
+
+### Added
+- `zcash_pool_migration::engine`:
+  - `build_planned_transaction` and `build_planned_transaction_unsigned`
+  - `BuildOutcome` and `BuildPlannedError`
+  - `BuiltTransaction::minted_outputs` and `MigrationTransaction::minted_outputs`
+  - `MigrationState::transaction`
+  - `MintedNoteObservation`
+- `zcash_pool_migration::pools::crossing`:
+  - `Crossing::{Nullifier, nullifier_to_bytes, nullifier_from_bytes}`
+  - `ExternallySignable`
+  - `Preparable`
+  - `SaplingToIronwood`
+  - `impl {PartialEq, Eq} for OrchardToIronwood`
+- `zcash_pool_migration::pools::sapling::{Sapling, SaplingNote}` (under the `orchard`
+  feature)
+- `zcash_pool_migration::preparation::{PreparationLimit, PreparationRules}`
+- `zcash_pool_migration::state::ApplySignatureError`
+- `zcash_pool_migration::wallet`:
+  - `WalletMigrationProver::new_sapling`
+  - `WalletProveError::ViewingKeyMismatch`
+  - `prover::{SourceProver, OrchardProver, SaplingProver}`
+  - `source::WalletSource`
+- `zcash_pool_migration::testing` (under the `test-dependencies` feature):
+  - `arb_preparation_limit`
+  - `arb_sapling_migration_state`
+  - `assert_limit_matches_shape`
+  - `build_signed_transfer`
+  - `minted_orchard_note` and `minted_sapling_note`
+  - `orchard_nullifier`
+  - `preparation_rules` and `preparation_rules_with_fee`
+
+### Changed
+- Migrated to `zcash_protocol 0.13.0-pre.0`, `zcash_primitives 0.33.0-pre.0`,
+  `zcash_keys 0.19.0-pre.0`, `pczt 0.12.0-pre.0`,
+  `zcash_client_backend 0.27.0-pre.0`, `sapling-crypto 0.10.1`.
+- MSRV is now 1.92.
+- The state of a migration is parameterized by its crossing, and holds nullifiers of
+  type `Crossing::Nullifier` instead of `[u8; 32]`. The following have an additional
+  type parameter `C: zcash_pool_migration::pools::crossing::Crossing`:
+  - `zcash_pool_migration::engine::{MigrationState, MigrationTransaction, ProveFailure}`
+  - `zcash_pool_migration::satisfiability::{StepSatisfiability, UnsatisfiableCause}`
+  - `zcash_pool_migration::satisfiability::classify_input_observations`
+
+  The methods of `PoolMigrationRead`, `PoolMigrationWrite` and `MigrationProver`, and
+  the functions that take one of these, use the state of its `Crossing`. Convert a
+  nullifier with `Crossing::nullifier_to_bytes` and `Crossing::nullifier_from_bytes`.
+- The planning, estimate, commit, build, rebuild and prove functions of
+  `zcash_pool_migration::engine` take the crossing from their backend or prover, and
+  no longer require `Crossing = OrchardToIronwood`. Calls for `OrchardToIronwood` need
+  no change on this account.
+  - The functions that plan, commit or build require a `Preparable` crossing.
+  - The functions that sign take a `&SourceSpendingKey<C>` of the crossing `C`, which
+    is `&orchard::keys::SpendingKey` for `OrchardToIronwood`.
+  - The functions that plan or build for an external signer require an
+    `ExternallySignable` crossing: `plan_migration_for_signer`,
+    `plan_migration_for_signer_with`, `plan_migration_sized_with`,
+    `estimate_migration_runs_for_signer`, `estimate_migration_runs_for_signer_with`,
+    `estimate_migration_runs_sized_with`, `build_preparation_unsigned` and
+    `rebuild_expired_transfer_unsigned`.
+- `zcash_pool_migration::wallet`:
+  - `WalletMigration<W, St>` takes its crossing from the store: it requires
+    `St: PoolMigrationRead`, and its `MigrationBackend::Crossing` is
+    `<St as PoolMigrationRead>::Crossing`. Its `MigrationBackend` and
+    `MigrationCrypto` implementations require the source pool of that crossing to
+    implement `source::WalletSource`.
+  - `WalletMigrationProver` has an additional type parameter
+    `S: prover::SourceProver`, which defaults to `OrchardProver`.
+    `WalletMigrationProver::new` still returns a prover of the Orchard to Ironwood
+    migration.
+  - `WalletProveError` has an additional type parameter: the nullifier type of the
+    source pool, which `UnknownSpentNote` holds.
+- A transaction whose spends cannot be signed at commit is now stored as
+  `MigrationTxState::Planned`, and is built once its dependencies are mined. In a
+  Sapling -> Ironwood migration, this is each transaction that spends a note of the
+  migration itself:
+  - `zcash_pool_migration::state::{AdvanceStep, StepKind, NextAction}` have a new
+    variant `Build`. `zcash_pool_migration::satisfiability::advance_migration` returns
+    `AdvanceStep::Build` for `Planned` transactions whose dependencies are mined,
+    ahead of `AdvanceStep::Prove`, and `MigrationState::transaction_statuses` reports
+    each of them ready with `NextAction::Build`. Act on it with
+    `engine::build_planned_transaction` (or its unsigned variant) for each named id,
+    and persist the state.
+  - `AdvanceStep::Rebuild` is also returned for a transfer that expired while
+    `Planned`, once the transaction that funds it is mined.
+  - `MigrationState::sync_wakeup_schedule` covers transfers in the `Planned` state.
+    Such a transfer is built and proved in the same wake-up.
+  - `zcash_pool_migration::engine::MigrationCrypto` has a new required method
+    `resolve_minted_note`, which reports whether the source-pool note at an output
+    position of a transaction is among the account's unspent notes.
+  - `zcash_pool_migration::engine::BuiltTransaction::from_parts` takes an additional
+    `minted_outputs: Vec<u32>` last argument, the output position of each note a
+    preparation transaction mints for a later transaction of the migration (empty for
+    a transfer).
+  - `MigrationState::truncate_to_height` takes the source pool's `BindingTime`
+    (`BindingTime::Plan` for Orchard) and returns the owners of the note locks to
+    release. With `BindingTime::InputsMined`, an unsent transaction that spends a note
+    whose producer was rolled back returns to `Planned`.
+- `zcash_pool_migration::engine::rebuild_expired_transfer` returns `BuildOutcome<()>`,
+  and `rebuild_expired_transfer_unsigned` returns `BuildOutcome<UnsignedMigrationTx>`,
+  instead of `()` and `UnsignedMigrationTx`. For an Orchard -> Ironwood migration the
+  outcome is always `BuildOutcome::Built`.
+- `zcash_pool_migration::engine::MigrationState::apply_signature` takes the network of
+  the migration as its first argument, and returns `Result<(), ApplySignatureError>`
+  instead of `bool`. With the `orchard` feature:
+  - It fails for a PCZT that is not the transaction as it was last built, such as the
+    signed copy of an expired transfer that has since been rebuilt. It previously
+    stored that PCZT.
+  - It requires a valid signature in the signed PCZT for each spend that the migration
+    left unsigned. It previously accepted any PCZT, signed or not.
+  - It stores the PCZT that the migration built with those signatures added, instead
+    of the PCZT that it is given.
+- `zcash_pool_migration::engine::MigrationTransaction::orchard_change` and
+  `zcash_pool_migration::state::TransactionStatus::orchard_change` have been renamed to
+  `source_change`: the value that the transaction returns to the source pool of its
+  migration as change. The value does not change for an Orchard -> Ironwood migration.
+- The planners take a `PreparationRules`, which holds the limit and the fee of a
+  preparation transaction, in place of the fee alone:
+  `denomination::{DenominationStrategy::plan, plan_denominations}`,
+  `preparation::{PreparationStrategy::plan, Portfolio::best_plan,
+  PreparationPlan::is_valid, plan_preparation, plan_preparation_with}`.
+- `zcash_pool_migration::pools::crossing::Crossing::PREPARATION_SHAPE` has moved to the
+  new `Preparable` trait. Code that is generic over a crossing and uses it must now
+  require `Preparable`, as must callers of
+  `zcash_pool_migration::testing::assert_preparation_laws`.
+- `zcash_pool_migration::engine::MigrationStatus` and
+  `zcash_pool_migration::satisfiability::UnsatisfiableKind` implement `FromStr` instead
+  of `TryFrom<&str>`. Replace `try_from(s)` with `from_str(s)` or `s.parse()`; the error
+  types are unchanged.
+- The strategies of `zcash_pool_migration::testing` generate typed nullifiers and the
+  state of an Orchard -> Ironwood migration: `arb_state_and_spend_nullifiers` returns
+  nullifiers of type `orchard::note::Nullifier` in place of `[u8; 32]`,
+  `arb_migration_transaction` returns a `MigrationTransaction<OrchardToIronwood>`, and
+  `arb_migration_state` returns a `MigrationState<OrchardToIronwood>`.
+- Heights in this crate's target-height convention (the height of the next
+  block, one above the chain tip) are now typed as
+  `zcash_protocol::zip315::TargetHeight` instead of `BlockHeight`. Chain
+  tips, anchor boundaries, expiry heights and mined heights remain
+  `BlockHeight`. A caller holding a chain tip `tip` passes
+  `TargetHeight::from(tip + 1)` where a target height is now required, and
+  converts a returned `TargetHeight` with `BlockHeight::from` where it needs a
+  `BlockHeight`. The affected items are:
+  - `zcash_pool_migration::scheduling`:
+    - `Schedule::broadcast_height(&self) -> BlockHeight` has been renamed to
+      `Schedule::scheduled_height(&self) -> TargetHeight`.
+    - `schedule_broadcast_heights(.., commit_height: BlockHeight, ..) -> Vec<BlockHeight>`
+      has been renamed to
+      `schedule_heights(.., commit_target: TargetHeight, ..) -> Vec<TargetHeight>`.
+    - `schedule_prep_broadcast_heights(.., start: BlockHeight, ..) -> Vec<BlockHeight>`
+      has been renamed to
+      `schedule_prep_heights(.., start: TargetHeight, ..) -> Vec<TargetHeight>`.
+    - `schedule(.., commit_height: BlockHeight, ..)` now takes
+      `commit_target: TargetHeight`.
+    - `schedule_sync_wakeups` now takes
+      `transfers: &[(T, BlockHeight, TargetHeight)]` in place of
+      `&[(T, BlockHeight, BlockHeight)]`; the third element is the transfer's
+      scheduled height.
+    - `expiry_height` is no longer a re-export of
+      `zcash_protocol::zip318::expiry_height`. It now takes
+      `(spacing: &BlockSpacing, scheduled_height: TargetHeight)` and returns the
+      same `BlockHeight` that `zip318::expiry_height` returns for that height.
+    - `earliest_broadcast_height(..) -> BlockHeight` has been renamed to
+      `earliest_scheduled_height(..) -> TargetHeight`, and its value is one
+      greater: it previously returned the first chain tip at which a candidate
+      anchor exists, and now returns the earliest target height at which a
+      transfer may be scheduled, one above that tip.
+    - `draw_anchor_boundary`'s fourth argument has changed from
+      `chain_tip_height: BlockHeight` to `target_height: TargetHeight`, and the
+      candidate set is evaluated at the chain tip one below it. A caller that
+      passed an observed chain tip `tip` passes `TargetHeight::from(tip + 1)`;
+      a caller drawing for a scheduled transaction passes its scheduled height.
+    - `redraw_anchor_boundary`'s third argument has changed from
+      `broadcast_height: BlockHeight` to `scheduled_height: TargetHeight`, and
+      the candidate set is evaluated at the chain tip one below it, rather than
+      at the given height itself.
+  - `zcash_pool_migration::engine`:
+    - `MigrationTransaction::scheduled_height` now returns `TargetHeight`, and
+      `MigrationTransaction::from_parts` takes `scheduled_height: TargetHeight`.
+    - `MigrationPlan::prep_schedule` now returns `&[Vec<TargetHeight>]`.
+    - `commit_preparation`, `commit_preparation_with_funding` and
+      `build_preparation_unsigned` now take `target_height: TargetHeight`.
+  - `zcash_pool_migration::satisfiability`:
+    - `DuenessTargets::new` and `DuenessTargets::at` now take `TargetHeight`
+      arguments, and `DuenessTargets::{scanned, effective}` return
+      `TargetHeight`.
+    - `Advance::next` now returns `Option<(TargetHeight, StepKind)>`.
+  - `zcash_pool_migration::state::TransactionStatus::scheduled_height` now
+    returns `TargetHeight`.
+  - `zcash_pool_migration::signing_rounds::PlannedTx::new` now takes
+    `scheduled_height: Option<TargetHeight>`, and
+    `PlannedTx::scheduled_height` returns `Option<TargetHeight>`.
+  - `zcash_pool_migration::build::{build_prep_tx, build_transfer_pczt}` now
+    take `target_height: TargetHeight` in place of `target_height: u32`.
+
+### Removed
+- `zcash_pool_migration::engine::CommitError::UnboundSpend`. A transaction whose spends
+  cannot be signed at commit is now stored as `MigrationTxState::Planned`.
+- `zcash_pool_migration::preparation::{FUNDING_OUTPUTS_PER_TX, CONSOLIDATION_INPUTS_PER_TX}`.
+  Use `PreparationLimit::max_funding_outputs` and `PreparationLimit::max_merged_inputs`
+  of `Preparable::PREPARATION_LIMIT`.
+
+### Fixed
+- `zcash_pool_migration::engine::plan_migration` and its variants no longer
+  schedule a preparation or transfer at the chain tip, a height that is already
+  mined; every scheduled height is now above it.
+- `zcash_pool_migration::engine::plan_migration` and its variants no longer
+  schedule a transfer whose only candidate anchor at its broadcast tip would be
+  the most recent boundary (an age-0 anchor, which ZIP 318 forbids). Every
+  transfer now has a candidate anchor at the tip it is broadcast from.
+- The anchor boundaries that `zcash_pool_migration::engine` draws for scheduled
+  transfers (at commit, at rebuild, and when the overdue shift redraws them)
+  are never age 0. Previously, when a transfer's scheduled height landed
+  exactly on an anchor boundary, the drawn anchor could be the most recent
+  boundary at the tip the transfer is broadcast from.
 ## [0.3.0] - 2026-12-16
 
 ### Added

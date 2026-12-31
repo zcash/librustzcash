@@ -10,6 +10,42 @@ workspace.
 
 ## [Unreleased]
 
+## [0.13.0-pre.0] - 2026-12-31
+
+### Added
+- `zcash_protocol`:
+  - `TransparentPool`
+  - `PoolType::{LEGACY_TRANSPARENT, ZIP273_TRANSPARENT}`
+  - `local_consensus::testing::one_upgrade_per_height`
+  - `testing::{arb_pool_type, arb_transparent_pool}` (under the
+    `test-dependencies` feature)
+- `zcash_protocol::zip315`:
+  - `Epoch`
+  - `Parameters`, with implementations for `&P`, `MainNetwork`, `TestNetwork`,
+    `Network`, and `LocalNetwork` (under the `local-consensus` feature)
+  - `TargetHeight`
+  - `testing::{arb_epoch, arb_target_height}` (under the `test-dependencies`
+    feature)
+- In builds with the `rustc` flag
+  `--cfg zcash_unrecognized_consensus_branch="allow"`:
+  - `zcash_protocol::consensus::BranchId::Unrecognized`
+  - `zcash_protocol::consensus::BranchId::from_u32_allowing_unrecognized`
+  - `zcash_protocol::consensus::UnrecognizedBranchId`
+  - `zcash_protocol::consensus::testing::arb_unrecognized_branch_id` (under the
+    `test-dependencies` feature)
+
+### Changed
+- MSRV is now 1.92.
+- `zcash_protocol::PoolType::Transparent` now holds a `TransparentPool`, which
+  distinguishes legacy transparent value from post-quantum transparent value.
+  Match `PoolType::Transparent(_)` where any transparent value is meant.
+- `zcash_protocol::consensus::{default_tx_expiry_delta,
+  OVERWINTER_DEFAULT_TX_EXPIRY_DELTA, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
+  NU7_DEFAULT_TX_EXPIRY_DELTA}` have moved to `zcash_protocol::zip315`.
+
+### Removed
+- `zcash_protocol::PoolType::TRANSPARENT`. Use `PoolType::LEGACY_TRANSPARENT`,
+  `PoolType::ZIP273_TRANSPARENT`, or the pattern `PoolType::Transparent(_)`.
 ## [0.12.1] - 2026-12-16
 
 ### Added

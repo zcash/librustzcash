@@ -10,6 +10,39 @@ workspace.
 
 ## [Unreleased]
 
+## [0.12.0-pre.0] - 2026-12-31
+
+### Added
+- `pczt::zip48::pq::PqPolicyError::WrongPolicyNetwork`
+- The `test-dependencies` feature, which exposes
+  `pczt::testing::{empty_pczt, arb_empty_pczt, empty_v7_pczt}`
+- In builds with the `rustc` flag
+  `--cfg zcash_unrecognized_consensus_branch="allow"`:
+  - `pczt::roles::signer::Signer::new_allowing_unrecognized_branch`
+  - `pczt::roles::low_level_signer::Signer::new_allowing_unrecognized_branch`
+  - `pczt::roles::verifier::Verifier::new_allowing_unrecognized_branch`
+
+### Changed
+- Migrated to `zcash_protocol 0.13.0-pre.0`, `zcash_address 0.16.0-pre.0`,
+  `zcash_primitives 0.33.0-pre.0`, `zcash_keys 0.19.0-pre.0`,
+  `sapling-crypto 0.10.1`.
+- MSRV is now 1.92.
+- `pczt::zip48::pq::{verify_pq_policy, verify_pq_policy_bundle}` check the
+  network of the policy against the wallet network and check for missing
+  cosigner origins across disjoint child ranges.
+- `pczt::Pczt::has_data_in_pool` reports the legacy transparent inputs and outputs
+  only for `PoolType::LEGACY_TRANSPARENT`, and the post-quantum inputs and outputs
+  only for `PoolType::ZIP273_TRANSPARENT`.
+
+### Fixed
+- The Prover, Updater, Verifier, Signer, low-level Signer, IO Finalizer, and
+  Transaction Extractor roles now accept a Sapling bundle that has outputs but no
+  spends and no anchor. These roles previously failed with `MissingAnchor` for such a
+  bundle. A Sapling bundle with spends and no anchor still fails with
+  `MissingAnchor`.
+- `Pczt::parse` now returns `None` from `pczt.sapling().anchor()` for a v1-encoded
+  Sapling bundle that has no spends and an all-zero anchor. It previously returned
+  `Some([0; 32])`.
 ## [0.11.0] - 2026-12-16
 
 ### Added

@@ -7,6 +7,10 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-31
+
+### Added
+- `zcash_encoding::VarInt::{read_u32, write_u32}`
 ## [0.6.0] - 2026-12-12
 
 ### Added

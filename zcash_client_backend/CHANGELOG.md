@@ -10,6 +10,113 @@ workspace.
 
 ## [Unreleased]
 
+## [0.27.0-pre.0] - 2026-12-31
+
+### Added
+- `zcash_client_backend::data_api`:
+  - `Zip48Cosigner` (under the `zip-48` feature)
+  - `scanning::ScanPriority::PriorityRecovery`
+- `zcash_client_backend::fees::ChangeValue::{legacy_transparent, zip273_pq_transparent}`
+- `zcash_client_backend::proto::proposal::ValuePool::Zip273PqTransparent`
+- `zcash_client_backend::tor::Error::MissingCryptoProvider`
+- `zcash_client_backend::wallet::WalletTransparentCoin::pool`
+- Features `tor-ring`, `tor-aws-lc-rs` and `tor-custom-provider`, which select the
+  `rustls` provider that `zcash_client_backend::tor::Client::create` installs when the
+  application has not installed one.
+- `zcash_client_backend::data_api::testing` (under the `test-dependencies` feature):
+  - `arb_received_note`
+  - `ironwood_active_network` and `nu8_network`
+  - `pool::{generated_notes_are_spent_by_their_nullifiers, z_to_t_account_detection}`
+
+### Changed
+- Migrated to `zcash_protocol 0.13.0-pre.0`, `zcash_address 0.16.0-pre.0`,
+  `zip321 0.12.0-pre.0`, `zcash_primitives 0.33.0-pre.0`, `zcash_keys 0.19.0-pre.0`,
+  `pczt 0.12.0-pre.0`, `sapling-crypto 0.10.1`, `arti-client 0.49`,
+  `fs-mistrust 0.16`, `tor-rtcompat 0.49`.
+- MSRV is now 1.92.
+- `zcash_client_backend::data_api::WalletRead` has new required methods:
+  - `get_default_address` and `get_last_generated_address`. Use them in place of
+    `get_last_generated_address_matching` to get an address that has the default
+    receivers of a given block height.
+  - `get_zip48_cosigner` (under the `zip-48` feature).
+- `zcash_client_backend::data_api::WalletWrite`:
+  - has a new required method `queue_recovery`;
+  - `import_account_zip48` (under the `zip-48` feature) takes a new
+    `cosigner: Option<&Zip48Cosigner>` argument, the key of the account that the
+    wallet holds. Pass `None` for an account that the wallet only watches.
+- Implementations of `zcash_client_backend::data_api::WalletWrite::import_account_ufvk`
+  must reject a supplied or retained account birthday later than the UFVK's
+  birthday height, when present. The import must be atomic.
+- The contract of `zcash_client_backend::data_api::WalletRead::get_last_generated_address_matching`
+  has changed for a `UnifiedAddressRequest::AllAvailableKeys` request in an epoch
+  that omits the Sapling receiver. The method also returns an address that has a
+  Sapling receiver, if the address has every receiver that the request requires.
+  Implementations must select such addresses, and callers can use
+  `UnifiedAddress::prune_to_request` to remove the Sapling receiver.
+- The contract of `zcash_client_backend::data_api::WalletWrite::get_address_for_index`
+  has changed for a `UnifiedAddressRequest::AllAvailableKeys` request at a
+  diversifier index at which the wallet exposed an address with the default
+  receivers of another epoch. The method now returns the address with the default
+  receivers of the requested epoch, in place of an error.
+- `zcash_client_backend::data_api::wallet::TargetHeight` is now a re-export of
+  `zcash_protocol::zip315::TargetHeight`.
+- `zcash_client_backend` distinguishes legacy and post-quantum transparent value:
+  - A proposal records `PoolType::ZIP273_TRANSPARENT` as the payment pool of a
+    payment to a post-quantum P2SH receiver, where it recorded the transparent pool.
+    `create_proposed_transactions` and `create_pczt_from_proposal` return
+    `ProposalError::PaymentPoolsMismatch` for a `PoolType::LEGACY_TRANSPARENT` payment
+    to an address that holds no P2PKH or P2SH receiver, and for a
+    `PoolType::ZIP273_TRANSPARENT` payment to an address that holds no post-quantum
+    P2SH receiver.
+  - The change strategies return `ChangeValue::zip273_pq_transparent` change for a
+    transaction that spends a post-quantum coin, and `fees::ChangeValue::output_pool`
+    returns `PoolType::ZIP273_TRANSPARENT` for that change.
+  - `proposal::Step::input_in_pool`, `proposal::Step::input_count_in_pool` and
+    `proposal::Proposal::input_count_in_pool` count the inputs that spend legacy coins
+    for `PoolType::LEGACY_TRANSPARENT`, and the inputs that spend post-quantum coins
+    for `PoolType::ZIP273_TRANSPARENT`.
+  - `data_api::error::Error::KeyNotAvailable` holds `PoolType::ZIP273_TRANSPARENT` when
+    the wallet cannot spend from a post-quantum P2SH address.
+  - The proposal protobuf encodes post-quantum transparent payment pools, inputs and
+    change as `ValuePool::Zip273PqTransparent`. Decoding a transparent input returns
+    `ProposalDecodingError::InputNotFound` if the wallet coin at the outpoint is of
+    the other kind.
+  - `data_api::wallet::extract_and_store_transaction_from_pczt` and
+    `data_api::ll::wallet::transparent_sent_output_recipient` report
+    `PoolType::ZIP273_TRANSPARENT` for external post-quantum payments.
+  - With the `transparent-inputs` feature, `data_api::ChangeReceivers::can_receive`
+    distinguishes legacy and post-quantum receivers. Use `ChangeReceivers::from_uivk`
+    to include post-quantum receivers.
+  - Proposal locks and `proposal::ProposalError::ChainDoubleSpend` identify
+    post-quantum inputs with `PoolType::ZIP273_TRANSPARENT`.
+- The `tor` feature now enables the `tor-aws-lc-rs` feature instead of the `ring`
+  provider of `rustls`:
+  - When the application has not installed a provider,
+    `zcash_client_backend::tor::Client::create` now installs the `aws-lc-rs` provider
+    instead of `ring`, and this crate links `aws-lc-rs` (and its native library
+    `aws-lc-sys`) instead of `ring`.
+  - To keep `ring`, enable `tor-ring` instead of `tor`. If both `tor-ring` and
+    `tor-aws-lc-rs` are enabled, `Client::create` installs `aws-lc-rs`.
+  - With `tor-custom-provider` alone, `Client::create` installs no provider and returns
+    `Error::MissingCryptoProvider` if the application has not installed one.
+- The Tor client now uses `rustls` for relay connections even when another dependency
+  enables the `native-tls` feature of `arti-client`. The `tor`, `tor-ring`,
+  `tor-aws-lc-rs` and `tor-custom-provider` features require `rustls` 0.23.48 or later.
+
+### Removed
+- `zcash_client_backend::fees::ChangeValue::transparent`. Use
+  `ChangeValue::legacy_transparent` or `ChangeValue::zip273_pq_transparent`. Change from
+  `ChangeValue::transparent` was paid to the post-quantum P2SH receiver of the account
+  if the transaction spent a post-quantum coin; change from
+  `ChangeValue::legacy_transparent` is always paid to a legacy address.
+
+### Fixed
+- `zcash_client_backend::data_api::wallet::extract_and_store_transaction_from_pczt`
+  accepts ZIP 333 change to the funding account when the transaction spends no
+  post-quantum inputs.
+- The nullifier that `zcash_client_backend::data_api::testing::TestState::generate_next_block`
+  returns for a Sapling note sent to `AddressType::Internal` is now the nullifier of
+  that note. It was derived with the external nullifier key.
 ## [0.26.0] - 2026-12-16
 
 ### Added
