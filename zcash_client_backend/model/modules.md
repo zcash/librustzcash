@@ -3836,6 +3836,22 @@ action, two of them with a change memo, for a split and with a ZIP 233 amount.
 - A rule with more grace actions than the padding of a bundle.
 - The checked mode fee at the boundary of the range with `balanceInModeUnder`.
 - An admissible candidate with `balanceInModeUnder`.
+#### [`InputSelection/Examples/ChangeModeBalanceCases.lean`](InputSelection/Examples/ChangeModeBalanceCases.lean)
+
+- Calls of `balanceInMode` for a change mode without a change output, with a shielded, a P2PKH and a
+  post-quantum successor and without a successor (`contextWith`, `noChangeThenPostQuantum`):
+  - A candidate that pays exactly.
+  - Surpluses that the wallet adds to the fee, and surpluses that it does not admit: where the fee
+    plus the surplus equals the auxiliary fee, also with the dust cutoff 0, where it is one zatoshi
+    less, at the dust cutoff of the successor (`standard`, `classThreshold`), and where the surplus
+    equals the cap.
+  - The fee argument (`fee`), and an auxiliary fee that is present (`aux`) or absent.
+  - Each error, and rule V2 for a payment in a closed value pool and for a spend in a value pool
+    that is not active.
+- Calls of `balanceInMode` for a split in Orchard, for a split in Sapling with the whole amount
+  beyond the least values in the first change output, for a P2SH change output and for a
+  post-quantum change output.
+
 - One more note in a source value pool.
 
 #### [`InputSelection/Examples/PaddingCases.lean`](InputSelection/Examples/PaddingCases.lean)
