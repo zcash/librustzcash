@@ -21,6 +21,10 @@ audited_as = "0.32.0-pre.0"
 version = "0.13.0-pre.0"
 audited_as = "0.12.1"
 
+[[unpublished.zip321]]
+version = "0.12.0-pre.0"
+audited_as = "0.11.0"
+
 [[publisher.addchain]]
 version = "0.3.0"
 when = "2026-02-26"
