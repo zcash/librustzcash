@@ -10,6 +10,11 @@ workspace.
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-31
+
+### Added
+- `zcash_transparent::builder::TransparentBuilder::set_input_sequence`
+- `zcash_transparent::bundle::pq::bonsai::SigningKey::mode`
 ## [0.13.1] - 2026-12-16
 
 ### Added

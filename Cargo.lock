@@ -8056,7 +8056,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_transparent"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "bip32",
  "corez",
