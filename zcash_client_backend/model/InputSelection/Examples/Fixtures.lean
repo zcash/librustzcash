@@ -175,15 +175,6 @@ def orchardChangeContext : RuleContext :=
     canReceiveChange := onlyPool .orchard
     changeModes := fun src => if src.OnlySource .orchard then [orchardOne] else [] }
 
-/-- The context `orchardChangeContext` with one change output in Orchard listed for every source
-summary with the source value pool Orchard, also beside another source class. Orchard is in the
-first stage of closure, so this context breaks the guarantee
-`RuleContext.ListedFirstStageOnlySource`. The examples of rule V2 use it for candidates with change
-in Orchard and inputs of another input class. -/
-def orchardSourceContext : RuleContext :=
-  { orchardChangeContext with
-    changeModes := fun src => if src.pools .orchard then [orchardOne] else [] }
-
 /-! ## Bundle styles, a partial size estimate and a layout context -/
 
 /-- The styles of the bundles from NU6.3: Sapling has separate spends and outputs, Orchard
@@ -504,6 +495,6 @@ def saplingPayment : Payouts :=
 /-- The forms of rule V2 for the candidate `c` in the change mode `m` under the context
 `ctx`: the right side of the equivalence of `ruleV2_iff_forms_of_ruleV3`. -/
 abbrev FormsHold (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
-  RuleV2Forms ctx.closures c.totals ctx.payouts m.destination (ctx.modeFee m c.counts)
+  RuleV2Forms ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.modeFee m c.counts)
 
 end InputSelection.Examples.Fixtures

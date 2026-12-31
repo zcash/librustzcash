@@ -1764,7 +1764,7 @@
       "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
     },
     {
-      "name": "The value pool of closedPoolDeposit: rule V2 fails in Orchard, note of 21 in Sapling",
+      "name": "The value pool of closedPoolDeposit: rule V2 fails first in Sapling, note of 21 in Sapling",
       "entry": "balanceInMode",
       "input": {
         "context": {
@@ -1830,7 +1830,7 @@
         "fee": 10,
         "auxiliaryFee": null
       },
-      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "orchard"}}
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
     },
     {
       "name": "The value pool of closedPoolDeposit: rule V2 fails in Sapling, note of 20 in Sapling",
@@ -1904,7 +1904,7 @@
       "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
     },
     {
-      "name": "The value pool of closedPoolDeposit: no failure of rule V2, note of 21 in Sapling",
+      "name": "The value pool of closedPoolDeposit: rule V2 fails in Sapling, note of 21 in Sapling",
       "entry": "balanceInMode",
       "input": {
         "context": {
@@ -1972,7 +1972,7 @@
         "fee": 10,
         "auxiliaryFee": null
       },
-      "expected": {"ok": {"changeValues": [31], "feePaid": 10}}
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
     },
     {
       "name": "Results: one change output under reject",

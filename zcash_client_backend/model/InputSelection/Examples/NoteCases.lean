@@ -13,13 +13,9 @@ totals of their most valuable notes; a sufficient selection in `fee5000Context` 
 valuable counterpart; the test of a search, and a spend count for which its converse direction fails
 without the bound on the spend counts; a selection with no note in a source value pool of the
 attempt; a spend count greater than the number of eligible notes, for which no selection exists; the
-all-notes candidate; and three examples for which the dominance of the most valuable notes has no
-conclusion: a change mode that is not a lower-bound mode, an admissible selection that is not
-sufficient, and eligible notes worth more than `MAX_MONEY` in all. Beside the first of these, a
-selection without a note in one source value pool of the attempt has a candidate for which the
-change mode is a lower-bound mode. These two examples use the context `orchardSourceContext`, which
-does not have the guarantees (`RuleContext.Guarantees`): it lists change in Orchard, in the first
-stage of closure, also beside another source class. No change strategy of the model has such a list.
+all-notes candidate; and two examples for which the dominance of the most valuable notes has no
+conclusion: an admissible selection that is not sufficient, and eligible notes worth more than
+`MAX_MONEY` in all.
 
 The root module `InputSelection` and the model modules import no example module.
 `lake build` checks every example module.
@@ -29,7 +25,7 @@ namespace InputSelection.Examples.NoteCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fee5000Context nu8Context nu8MemoContext orchardSourceContext ironwoodOne orchardOne nu8Layout
+  (fee5000Context nu8Context nu8MemoContext ironwoodOne nu8Layout
     countsOf noteCountsOf note)
 
 /-! ## Eligible notes in two value pools -/
@@ -299,85 +295,6 @@ example (a : MostValuableArrangement twoPoolNotes) :
     (a.mostValuable (NoteCounts.ofNotes twoPoolNotes.allNotes.notes)).candidate =
       twoPoolNotes.allNotes.candidate :=
   a.candidate_mostValuable_allNotes
-
-/-! ## A change mode that is not a lower-bound mode -/
-
-/-- Eligible notes over the floor 1,000 of an attempt with the source value pools Orchard
-and Ironwood: the note 50,000 at the position 0 in Orchard, and the notes 5,000 and 60,000
-at the positions 0 and 1 in Ironwood. -/
-def crossingNotes : EligibleNotes 1_000 :=
-  { attemptSources := PoolSet.ofBools false true true
-    notes := fun
-      | .sapling => []
-      | .orchard => [note 50_000 0]
-      | .ironwood => [note 5_000 0, note 60_000 1]
-    distinctPositions := by decide
-    floor_lt_value := by decide
-    notes_of_not_source := by decide }
-
-/-- The selection of the Orchard note and the Ironwood note 5,000. -/
-def crossingSelection : Selection crossingNotes :=
-  { notes := fun
-      | .sapling => []
-      | .orchard => [note 50_000 0]
-      | .ironwood => [note 5_000 0]
-    distinctPositions := by decide
-    mem_eligible := by decide }
-
-/-- The eligible notes `crossingNotes` ordered most valuable first. -/
-def crossingByValue : MostValuableArrangement crossingNotes :=
-  { notes := fun
-      | .sapling => []
-      | .orchard => [note 50_000 0]
-      | .ironwood => [note 60_000 1, note 5_000 0]
-    perm := by decide
-    mostValuableFirst := by decide }
-
-/-- In `orchardSourceContext`, the account can receive change only in Orchard, which is in the first
-stage of closure, and the change strategy lists change there also beside another source class. One
-change output in Orchard is not a lower-bound mode for the candidate of `crossingSelection`, because
-Ironwood is another source value pool. That candidate is sufficient. The most valuable notes with
-the same spend counts hold the Ironwood note 60,000. Its candidate is not sufficient: the input
-total 60,000 of Ironwood is not less than 50,000, the value that leaves the transaction apart from
-the payments in Orchard. -/
-example :
-    crossingNotes.totalValue ≤ MAX_MONEY ∧
-      ¬ LowerBoundMode orchardSourceContext crossingSelection.candidate orchardOne ∧
-      Sufficient orchardSourceContext crossingSelection.candidate orchardOne ∧
-      ¬ Sufficient orchardSourceContext
-        (crossingByValue.mostValuable (NoteCounts.ofNotes crossingSelection.notes)).candidate
-        orchardOne := by
-  decide
-
-/-- The selection of the Orchard note alone. -/
-def orchardOnlySelection : Selection crossingNotes :=
-  { notes := fun
-      | .orchard => [note 50_000 0]
-      | _ => []
-    distinctPositions := by decide
-    mem_eligible := by decide }
-
-/-- The attempt has the source value pools Orchard and Ironwood. The candidate of
-`orchardOnlySelection` has the spend count 0 in Ironwood, and its only source value pool is
-Orchard. One change output in Orchard is a lower-bound mode for that candidate. -/
-example :
-    crossingNotes.attemptSources .ironwood = true ∧
-      orchardOnlySelection.candidate.counts (.notes .ironwood) = 0 ∧
-      LowerBoundMode orchardSourceContext orchardOnlySelection.candidate orchardOne := by
-  decide
-
-/-- The restriction to lower-bound modes is needed. Without the hypothesis that the change
-mode is a lower-bound mode for the candidate of the selection, the sufficiency part of
-`MostValuableArrangement.dominance` is false. -/
-example :
-    ¬ ∀ (floor : Nat) (e : EligibleNotes floor) (ctx : RuleContext) (m : ChangeMode)
-      (s : Selection e) (a : MostValuableArrangement e),
-      e.totalValue ≤ MAX_MONEY → Sufficient ctx s.candidate m →
-        Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m := by
-  intro h
-  have hsuff := h 1_000 crossingNotes orchardSourceContext orchardOne crossingSelection
-    crossingByValue (by decide) (by decide)
-  exact absurd hsuff (by decide)
 
 /-! ## An admissible selection that is not sufficient -/
 

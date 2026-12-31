@@ -66,6 +66,13 @@ theorem CountsAgree.totals_pos_iff {c : Candidate} (h : c.CountsAgree) (k : Inpu
   have hk := h k
   omega
 
+/-- If the spend counts and the input totals of `c` agree, then the spend counts of the input
+classes other than `k` sum to 0 exactly when the input totals of these input classes sum to 0. -/
+theorem CountsAgree.sumClassesExcept_eq_zero_iff {c : Candidate} (h : c.CountsAgree)
+    (k : InputClass) : sumClassesExcept c.counts k = 0 ↔ sumClassesExcept c.totals k = 0 := by
+  rw [InputSelection.sumClassesExcept_eq_zero_iff, InputSelection.sumClassesExcept_eq_zero_iff]
+  exact forall_congr' fun j => forall_congr' fun _ => h j
+
 /-- A candidate of notes: a candidate with no input in an input class without a value pool. The
 argument `c` is the candidate. The proposition is that `c.counts k = 0` for every input class `k`
 with `k.pool? = none`. -/

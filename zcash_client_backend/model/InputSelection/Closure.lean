@@ -113,14 +113,18 @@ end Closure
 
 /-! ## What a transaction does in one value pool -/
 
-/-- What a transaction does in one value pool: the number and the value of its spends
-there, and the number and the value of its outputs there. An output here is a payment or
-a change output. A dummy output is not counted. -/
+/-- What a transaction does in one value pool: the number and the value of its spends there, the
+number of its inputs from outside the value pool, and the number and the value of its outputs there.
+An input from outside the value pool is a transparent input or a spend of a note of another value
+pool. An output here is a payment or a change output. Dummy spends and dummy outputs are not
+counted. -/
 structure PoolUsage where
   /-- The number of notes of the value pool that the transaction spends. -/
   spendCount : Nat
   /-- The total value of the notes of the value pool that the transaction spends. -/
   spendValue : Nat
+  /-- The number of inputs of the transaction from outside the value pool. -/
+  outsideCount : Nat
   /-- The number of outputs that the transaction creates in the value pool. -/
   outputCount : Nat
   /-- The total value of the outputs that the transaction creates in the value pool. -/
@@ -135,18 +139,20 @@ def PoolUsage.Consistent (u : PoolUsage) : Prop :=
 
 namespace Closure
 
-/-- The rule of a closure state, for what a transaction does in one value pool. The
-argument `u` gives the spends and the outputs of the transaction in the value pool. The
-rule is:
+/-- The rule of a closure state, for what a transaction does in one value pool. The argument `u`
+gives the spends and the outputs of the transaction in the value pool, and the number of its inputs
+from outside the value pool. The rule is:
 
 * open: no condition;
-* first stage of closure: the outputs are worth zero, or the outputs are worth strictly
-  less than the spends;
+* first stage of closure: the outputs are worth zero, or strictly less than the spends; and the
+  number of outputs is zero, or the number of inputs from outside the value pool is zero. An output
+  of the value zero counts as an output;
 * second stage of closure: the number of outputs is zero;
 * not active: the number of spends is zero and the number of outputs is zero. -/
 def Rule : Closure → PoolUsage → Prop
   | notClosed, _ => True
-  | firstStage, u => u.outputValue = 0 ∨ u.outputValue < u.spendValue
+  | firstStage, u =>
+    (u.outputValue = 0 ∨ u.outputValue < u.spendValue) ∧ (u.outputCount = 0 ∨ u.outsideCount = 0)
   | secondStage, u => u.outputCount = 0
   | notActive, u => u.spendCount = 0 ∧ u.outputCount = 0
 
@@ -155,7 +161,8 @@ closure state, so `decide` can evaluate it. -/
 instance instDecidableRule : (c : Closure) → (u : PoolUsage) → Decidable (Rule c u)
   | notClosed, _ => instDecidableTrue
   | firstStage, u =>
-    inferInstanceAs (Decidable (u.outputValue = 0 ∨ u.outputValue < u.spendValue))
+    inferInstanceAs (Decidable ((u.outputValue = 0 ∨ u.outputValue < u.spendValue) ∧
+      (u.outputCount = 0 ∨ u.outsideCount = 0)))
   | secondStage, u => inferInstanceAs (Decidable (u.outputCount = 0))
   | notActive, u => inferInstanceAs (Decidable (u.spendCount = 0 ∧ u.outputCount = 0))
 
@@ -175,7 +182,7 @@ theorem rule_secondStage_of_notActive {u : PoolUsage} (h : notActive.Rule u) :
 the rule of the first stage of closure holds for `u`. -/
 theorem rule_firstStage_of_secondStage {u : PoolUsage} (hcons : u.Consistent)
     (h : secondStage.Rule u) : firstStage.Rule u :=
-  Or.inl (hcons h)
+  ⟨Or.inl (hcons h), Or.inl h⟩
 
 /-- The rule of a closure state implies the rule of every less strict closure state. Let
 `u` be consistent. If the rule of a closure state `b` holds for `u`, then the rule of
@@ -202,10 +209,10 @@ theorem rule_of_le {a b : Closure} {u : PoolUsage} (hle : a ≤ b) (hcons : u.Co
     | notActive => exact h
     | _ => exact absurd hle (by decide)
 
-/-- If the rule of a closure state `c` holds for `u`, and `v` is at most the value of
-the outputs of `u`, then the rule of `c` holds for `u` with the value of the outputs
-replaced by `v`. The numbers of spends and outputs and the value of the spends are the
-same. -/
+/-- If the rule of a closure state `c` holds for `u`, and `v` is at most the value of the outputs of
+`u`, then the rule of `c` holds for `u` with the value of the outputs replaced by `v`. The other
+numbers of `u` are the same: those of the spends, of the inputs from outside the value pool and of
+the outputs, and the value of the spends. -/
 theorem rule_of_outputValue_le {c : Closure} {u : PoolUsage} {v : Nat} (h : c.Rule u)
     (hle : v ≤ u.outputValue) : c.Rule { u with outputValue := v } := by
   cases c with

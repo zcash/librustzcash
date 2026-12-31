@@ -9,10 +9,12 @@ conditions hold: the change goes to a value pool in the first stage of closure, 
 pool is in the set (`LowerBoundModeOn`). A change mode is a lower-bound mode for a candidate when it
 is a lower-bound mode on the source value pools of the candidate (`LowerBoundMode`, with its form in
 terms of the spend counts `lowerBoundMode_iff`). In a lower-bound mode, rule V2 has two cases for a
-value pool in the first stage of closure. For such a value pool that does not receive the change,
-the condition of rule V2 is a lower bound on the input total of that value pool. For such a value
-pool to which the change goes, with its notes as the only source class, the condition does not
-depend on the input totals, when rule V0 holds and the spend counts and the input totals agree.
+value pool in the first stage of closure. For such a value pool that does not receive the change and
+holds a payment, rule V2 fails for all input totals when the candidate has an input from outside
+that value pool. Without such an input, the condition of rule V2 is a lower bound on the input total
+of that value pool. For such a value pool to which the change goes, with its notes as the only
+source class, the condition does not depend on the input totals, when rule V0 holds and the spend
+counts and the input totals agree.
 
 The module holds these theorems:
 
@@ -34,9 +36,7 @@ of `c` in the same input class. Four properties are also hypotheses of the theor
 those that it needs. The spend counts and the input totals of `c` agree. The spend counts and the
 input totals of `c'` agree, so each input class with the spend count 0 has the input total 0 in
 `c'`. The sum of the input totals of `c'` is at most `MAX_MONEY`. In every input class without a
-value pool, the input total of `c'` is the input total of `c`: with more value in a transparent
-input class, rule V2 can fail in a value pool in the first stage of closure to which the change
-goes.
+value pool, the input total of `c'` is the input total of `c`.
 
 The model represents a candidate by its spend counts and its input totals, without notes.
 The facts about the most valuable notes that these theorems take as hypotheses are proved
@@ -80,16 +80,13 @@ lower-bound mode for every candidate. Let `ctx.Guarantees` hold, and let rule V3
 value pool are the only source class of `c`. The definition also covers a context without the
 guarantees, in which rule V3 can hold for change in a source value pool in the first stage of
 closure although `c` has another source value pool. The change mode `m` is then not a lower-bound
-mode for `c`. A transparent input class is not a source value pool: in such a context, a lower-bound
-mode can have rule V2 in its third form beside a transparent input. For a candidate of notes
-(`Candidate.NotesOnly`) whose spend counts and input totals agree, a change mode `m` with a change
-output is not a lower-bound mode for `c` exactly when rule V2 has its third form for `c` in `m`. The
-definition also covers change modes that rule V3 excludes. If the change goes to a value pool in the
-first stage of closure that is not a source value pool, and another value pool is a source value
-pool, then `m` is not a lower-bound mode. Transparent change goes to no value pool, so a change mode
-with transparent change is a lower-bound mode for every candidate. A change mode without a change
-output is a lower-bound mode for no candidate: the wallet admits no greater surplus than the cap, so
-more value can make a candidate inadmissible. -/
+mode for `c`, and rule V2 fails for `c` in `m`. The definition also covers change modes that rule V3
+excludes. If the change goes to a value pool in the first stage of closure that is not a source
+value pool, and another value pool is a source value pool, then `m` is not a lower-bound mode.
+Transparent change goes to no value pool, so a change mode with transparent change is a lower-bound
+mode for every candidate. A change mode without a change output is a lower-bound mode for no
+candidate: the wallet admits no greater surplus than the cap, so more value can make a candidate
+inadmissible. -/
 def LowerBoundMode (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
   LowerBoundModeOn ctx.closures c.sources m
 
@@ -245,14 +242,16 @@ theorem ruleV1Holds_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Cha
 
 /-! ## Rule V2 with more value -/
 
-/-- Form 1 is a lower bound on one input total. Let `x` be a value pool in the first stage of
-closure, and let the change not go to `x`. If rule V2 holds for `x` with the spend counts `n`, the
-input totals `t` and the surplus `r`, and `t (.notes x) ≤ t' (.notes x)`, then rule V2 holds for `x`
-with the spend counts `n'`, the input totals `t'` and the surplus `r'`. The spend counts, the
-surplus and the other input totals are arbitrary. -/
+/-- Form 1 with more value. Let `x` be a value pool in the first stage of closure, and let the
+change not go to `x`. Let the spend counts `n'` have no input from outside `x` if the spend counts
+`n` have none, and let `t (.notes x) ≤ t' (.notes x)`. If rule V2 holds for `x` with the spend
+counts `n`, the input totals `t` and the surplus `r`, then rule V2 holds for `x` with the spend
+counts `n'`, the input totals `t'` and the surplus `r'`. The surplus and the other input totals are
+arbitrary. -/
 theorem ruleV2At_form1_of_totals_le {closures : PoolClosures} {n n' : SpendCounts}
     {t t' : InputTotals} {po : Payouts} {dest : ChangeDestination} {r r' : Nat} {x : Pool}
     (hx : closures x = .firstStage) (hdest : changePool dest ≠ some x)
+    (houtside : sumClassesExcept n (.notes x) = 0 → sumClassesExcept n' (.notes x) = 0)
     (ht : t (.notes x) ≤ t' (.notes x))
     (h : RuleV2At closures n t po dest r x) : RuleV2At closures n' t' po dest r' x := by
   rw [ruleV2At_form1_iff hx hdest] at h ⊢
@@ -311,9 +310,10 @@ theorem ruleV2Holds_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Cha
       by_cases hpos : 0 < c.totals (.notes y)
       · have hpos' : 0 < c'.totals (.notes y) :=
           Nat.lt_of_lt_of_le hpos (hle.totals_le (.notes y))
-        have hlt := (ruleV2At_forms2and3_iff hstate hd hpos hbal).mp hy
-        rw [ruleV2At_forms2and3_iff hstate hd hpos' hbal', sumClassesExcept_congr hrest]
-        exact hlt
+        have hform := (ruleV2At_form2_iff hstate hd hpos (fun k => (hagree k).mp) hbal).mp hy
+        rw [hc] at hform
+        rw [hc] at hbal'
+        exact (ruleV2At_form2_iff hstate hd hpos' (fun k => (hagree' k).mp) hbal').mpr hform
       · have hcy : c.counts (.notes y) = 0 := (hagree (.notes y)).mpr (by omega)
         have htot : c'.totals = c.totals := by
           funext z
@@ -328,7 +328,8 @@ theorem ruleV2Holds_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Cha
           rw [htot, ← hc]
         rw [hsurplus, htot, ← hc]
         exact hy
-    · exact ruleV2At_form1_of_totals_le hstate hd (hle.totals_le (.notes y)) hy
+    · exact ruleV2At_form1_of_totals_le hstate hd (fun h => by rw [← hc]; exact h)
+        (hle.totals_le (.notes y)) hy
   · refine ruleV2At_of_ne_firstStage hstate (fun hn => ?_) hy
     rw [← hc]
     exact hn

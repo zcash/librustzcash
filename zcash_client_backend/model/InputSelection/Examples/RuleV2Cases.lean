@@ -51,20 +51,22 @@ example : sumClasses ironwoodTotals = zeroPaymentInSapling.total + 10_000 + 0 �
     sumClasses ironwoodTotals = zeroPaymentInOrchard.total + 10_000 + 0 := by
   decide
 
-/-- A payment of the value zero in Sapling, which is in the second stage of closure,
-makes rule V2 fail. The same payment in Orchard, which is in the first stage of closure
-and from which the transaction spends nothing, does not make rule V2 fail. The change is
-in Ironwood in both cases. -/
+/-- A payment of the value zero in Sapling, which is in the second stage of closure, makes rule V2
+fail. The same payment in Orchard, which is in the first stage of closure, makes rule V2 fail when
+the only input is a note of Ironwood, an input from outside Orchard. It does not make rule V2 fail
+when the only input is a note of Orchard. The change is in Ironwood in every case. -/
 example :
     ¬ RuleV2 saplingSecondStage (countsOf 0 0 1) ironwoodTotals zeroPaymentInSapling
         (some (ShieldedChange.one .ironwood)) 0 ∧
-      RuleV2 saplingSecondStage (countsOf 0 0 1) ironwoodTotals zeroPaymentInOrchard
+      ¬ RuleV2 saplingSecondStage (countsOf 0 0 1) ironwoodTotals zeroPaymentInOrchard
+        (some (ShieldedChange.one .ironwood)) 0 ∧
+      RuleV2 saplingSecondStage (countsOf 0 1 0) (countsOf 0 50_000 0) zeroPaymentInOrchard
         (some (ShieldedChange.one .ironwood)) 0 := by
   decide
 
-/-- A transaction that spends one note of 55,000 from Sapling, which is in the second
-stage of closure, with a payment of 40,000 in Ironwood, the fee 10,000, and the change
-in Ironwood, which is open. The surplus is 5,000, and rule V2 holds. -/
+/-- One spend of 55,000 in Sapling, which is in the second stage of closure, with a payment of
+40,000 in Ironwood, the fee 10,000, and the change in Ironwood, which is open. The surplus is 5,000,
+and rule V2 holds. -/
 example :
     let t : InputTotals := InputClass.ofPools (fun
       | .sapling => 55_000
@@ -74,9 +76,9 @@ example :
         (some (ShieldedChange.one .ironwood)) 5_000 := by
   decide
 
-/-- A change output in Sapling, which is in the second stage of closure, makes rule V2
-fail, also when the surplus is 0. The transaction spends one note of 50,000 from
-Sapling, pays 40,000 in Ironwood with the fee 10,000, and has its change in Sapling. -/
+/-- A change output in Sapling, which is in the second stage of closure, makes rule V2 fail, also
+when the surplus is 0. The transaction has one spend of 50,000 in Sapling, a payment of 40,000 in
+Ironwood, the fee 10,000, and its change in Sapling. -/
 example :
     sumClasses saplingTotals = ironwoodPayment.total + 10_000 + 0 ∧
       ¬ RuleV2 saplingSecondStage (countsOf 1 0 0) saplingTotals ironwoodPayment
@@ -85,36 +87,36 @@ example :
 
 /-! ## A value pool that is not active -/
 
-/-- From NU5 until NU6.3, a transaction that spends one note of 50,000 from Sapling, pays
-40,000 in Sapling with the fee 10,000, and has its change in Sapling satisfies rule V2.
-Ironwood, which is not active, has no spend and no output. -/
+/-- From NU5 until NU6.3, rule V2 holds for a transaction with one spend of 50,000 in Sapling, a
+payment of 40,000 in Sapling, the fee 10,000, and its change in Sapling. Ironwood, which is not
+active, has no spend and no output. -/
 example :
     sumClasses saplingTotals = saplingPayment.total + 10_000 + 0 ∧
       RuleV2 fromNU5UntilNU6_3 (countsOf 1 0 0) saplingTotals saplingPayment
         (some (ShieldedChange.one .sapling)) 0 := by
   decide
 
-/-- From NU5 until NU6.3, a spend from Ironwood, which is not active, makes rule V2 fail.
-The transaction spends one note of 50,000 from Ironwood, pays 40,000 in Sapling with the
-fee 10,000, and has its change in Sapling. -/
+/-- From NU5 until NU6.3, a spend from Ironwood, which is not active, makes rule V2 fail. The
+transaction has one spend of 50,000 in Ironwood, a payment of 40,000 in Sapling, the fee 10,000, and
+its change in Sapling. -/
 example :
     sumClasses ironwoodTotals = saplingPayment.total + 10_000 + 0 ∧
       ¬ RuleV2 fromNU5UntilNU6_3 (countsOf 0 0 1) ironwoodTotals saplingPayment
         (some (ShieldedChange.one .sapling)) 0 := by
   decide
 
-/-- From NU5 until NU6.3, a payment in Ironwood alone makes rule V2 fail. The
-transaction spends one note of 50,000 from Sapling, pays 40,000 in Ironwood with the fee
-10,000, and has its change in Sapling. -/
+/-- From NU5 until NU6.3, a payment in Ironwood alone makes rule V2 fail. The transaction has one
+spend of 50,000 in Sapling, a payment of 40,000 in Ironwood, the fee 10,000, and its change in
+Sapling. -/
 example :
     sumClasses saplingTotals = ironwoodPayment.total + 10_000 + 0 ∧
       ¬ RuleV2 fromNU5UntilNU6_3 (countsOf 1 0 0) saplingTotals ironwoodPayment
         (some (ShieldedChange.one .sapling)) 0 := by
   decide
 
-/-- From NU5 until NU6.3, a change output in Ironwood alone makes rule V2 fail. The
-transaction spends one note of 50,000 from Sapling, pays 40,000 in Sapling with the fee
-10,000, and has its change in Ironwood. -/
+/-- From NU5 until NU6.3, a change output in Ironwood alone makes rule V2 fail. The transaction has
+one spend of 50,000 in Sapling, a payment of 40,000 in Sapling, the fee 10,000, and its change in
+Ironwood. -/
 example :
     sumClasses saplingTotals = saplingPayment.total + 10_000 + 0 ∧
       ¬ RuleV2 fromNU5UntilNU6_3 (countsOf 1 0 0) saplingTotals saplingPayment
@@ -132,25 +134,34 @@ def saplingPayment30k : Payouts :=
     ephemeralOutput := none
     zip233Amount := 0 }
 
-/-- Form 1 holds with a positive payment. From NU8, Sapling is in the first stage of
-closure. The transaction spends one note of 50,000 from Sapling, pays 30,000 in Sapling
-with the fee 10,000, and has its change in Ironwood. The surplus is 10,000, and the
-payments 30,000 in Sapling are worth less than the input total 50,000 of Sapling. -/
+/-- Form 1 holds with a positive payment. From NU8, Sapling is in the first stage of closure. The
+transaction has one spend of 50,000 in Sapling, a payment of 30,000 in Sapling, the fee 10,000, and
+its change in Ironwood. The surplus is 10,000, and the payments 30,000 in Sapling are worth less
+than the input total 50,000 of Sapling. -/
 example :
     sumClasses saplingTotals = saplingPayment30k.total + 10_000 + 10_000 ∧
       RuleV2 fromNU8 (countsOf 1 0 0) saplingTotals saplingPayment30k
         (some (ShieldedChange.one .ironwood)) 10_000 := by
   decide
 
-/-- Form 1 does not hold for a value pool that is not a source and holds a positive
-payment. From NU8, Sapling is in the first stage of closure. The transaction spends one
-note of 50,000 from Ironwood and none from Sapling, pays 40,000 in Sapling with the fee
-10,000, and has its change in Ironwood. The surplus is 0. -/
+/-- Form 1 does not hold for a value pool that is not a source and holds a positive payment. From
+NU8, Sapling is in the first stage of closure. The transaction has one spend of 50,000 in Ironwood,
+none in Sapling, a payment of 40,000 in Sapling, the fee 10,000, and its change in Ironwood. The
+surplus is 0. -/
 example :
     sumClasses ironwoodTotals = saplingPayment.total + 10_000 + 0 ∧
       ¬ RuleV2At fromNU8 (countsOf 0 0 1) ironwoodTotals saplingPayment
         (some (ShieldedChange.one .ironwood)) 0 .sapling := by
   decide
+
+/-- Form 1 for a value pool that is not a source, by `ruleV2At_form1_not_source_iff`: with one note
+of Ironwood and change in Ironwood, rule V2 holds at Sapling exactly when the request has no payment
+in Sapling. A payment of the value zero is a payment. -/
+example (po : Payouts) (r : Nat) :
+    RuleV2At fromNU8 (countsOf 0 0 1) ironwoodTotals po (some (ShieldedChange.one .ironwood)) r
+      .sapling ↔ po.paymentCount .sapling = 0 :=
+  (ruleV2At_form1_not_source_iff rfl (by decide) rfl).trans
+    (or_iff_left fun h => absurd h.1 (by decide))
 
 /-! ## A payment in Sapling from NU8 -/
 
@@ -173,19 +184,18 @@ def saplingPayment100k : Payouts :=
 example : sumClasses saplingPaymentTotals = saplingPayment100k.total + 10_000 + 10_000 := by
   decide
 
-/-- Rule V2 does not hold with the change in Ironwood. Sapling is in form 1, and the
-input total 99,000 of Sapling is not greater than the payments 100,000 in Sapling. -/
+/-- Rule V2 does not hold with the change in Ironwood. Sapling is in form 1 and holds a payment, and
+the note of Ironwood is an input from outside Sapling. Also, the input total 99,000 of Sapling is
+not greater than the payments 100,000 in Sapling. -/
 example : ¬ RuleV2 fromNU8 (countsOf 1 0 1) saplingPaymentTotals saplingPayment100k
     (some (ShieldedChange.one .ironwood)) 10_000 := by
   decide
 
-/-- Rule V2 does not hold with the change in Sapling. Sapling is in form 3, and the input
-total 21,000 of Ironwood is not less than `saplingPayment100k.outflowExcept 10_000 .sapling`,
-which is 10,000. -/
+/-- Rule V2 does not hold with the change in Sapling. Sapling is in form 2, and the note of Ironwood
+is an input from outside Sapling. -/
 example : ¬ RuleV2 fromNU8 (countsOf 1 0 1) saplingPaymentTotals saplingPayment100k
       (some (ShieldedChange.one .sapling)) 10_000 ∧
-    ¬ sumClassesExcept saplingPaymentTotals (.notes .sapling)
-      < saplingPayment100k.outflowExcept 10_000 .sapling := by
+    sumClassesExcept (countsOf 1 0 1) (.notes .sapling) = 1 := by
   decide
 
 /-- Without a shielded change output, rule V2 holds under the states from NU6.3 and does
@@ -217,85 +227,81 @@ example :
         (some (ShieldedChange.one .orchard)) 9_000 .orchard := by
   decide
 
-/-! ## Form 3 from NU8 -/
+/-- Form 2 for one note of Orchard, by `ruleV2At_form2_iff`: with a payment in Ironwood, change in
+Orchard and no other input, rule V2 holds at Orchard for every positive value of the note that
+covers the payment and the fee 10,000. -/
+example (value r : Nat) (hvalue : 0 < value)
+    (hbalance : sumClasses (countsOf 0 value 0) = ironwoodPayment.total + 10_000 + r) :
+    RuleV2At fromNU8 (countsOf 0 1 0) (countsOf 0 value 0) ironwoodPayment
+      (some (ShieldedChange.one .orchard)) r .orchard :=
+  (ruleV2At_form2_iff rfl rfl hvalue (InputClass.of_notes_of_transparent
+    (fun x h => by cases x <;> first | rfl | exact absurd h (by decide)) fun _ _ => rfl)
+    hbalance).mpr (by decide)
 
-/-- Input totals: Sapling 0, Orchard 50,000, Ironwood 5,000. -/
-def form3HoldsTotals : InputTotals := InputClass.ofPools (fun
-  | .sapling => 0
-  | .orchard => 50_000
-  | .ironwood => 5_000) 0
+/-! ## An input from outside a value pool in the first stage of closure -/
 
-/-- With the fee 10,000, the surplus is 5,000. -/
-example : sumClasses form3HoldsTotals = ironwoodPayment.total + 10_000 + 5_000 := by decide
-
-/-- Form 3 holds for Orchard. The input total 5,000 of Ironwood is less than
-`ironwoodPayment.outflowExcept 10_000 .orchard`, which is 50,000, and rule V2 holds with
-the change in Orchard. -/
+/-- A note of Ironwood beside change in Orchard makes rule V2 fail from NU8, whatever the notes are
+worth. The payouts are one payment of 40,000 in Ironwood, and the fee is 10,000. With a note of
+55,000 in Orchard alone, the surplus is 5,000, and rule V2 holds. With a note of 50,000 in Orchard
+and one of 5,000 in Ironwood, the surplus is the same, and rule V2 does not hold, although the
+change is worth less than the note of Orchard. With a note of 1 in Ironwood beside the note of
+55,000, the surplus is 5,001, and rule V2 does not hold. -/
 example :
-    sumClassesExcept form3HoldsTotals (.notes
-        .orchard) < ironwoodPayment.outflowExcept 10_000 .orchard ∧
-      RuleV2 fromNU8 (countsOf 0 1 1) form3HoldsTotals ironwoodPayment
-        (some (ShieldedChange.one .orchard)) 5_000 := by
+    RuleV2 fromNU8 (countsOf 0 1 0) (countsOf 0 55_000 0) ironwoodPayment
+        (some (ShieldedChange.one .orchard)) 5_000 ∧
+      ¬ RuleV2 fromNU8 (countsOf 0 1 1) (countsOf 0 50_000 5_000) ironwoodPayment
+        (some (ShieldedChange.one .orchard)) 5_000 ∧
+      ¬ RuleV2 fromNU8 (countsOf 0 1 1) (countsOf 0 55_000 1) ironwoodPayment
+        (some (ShieldedChange.one .orchard)) 5_001 := by
   decide
 
-/-- Input totals: Sapling 0, Orchard 50,000, Ironwood 60,000. -/
-def form3FailsTotals : InputTotals := InputClass.ofPools (fun
-  | .sapling => 0
-  | .orchard => 50_000
-  | .ironwood => 60_000) 0
+/-- The same for all input totals `t` and every surplus `r`, by `not_ruleV2At_of_outputCountIn_pos`:
+with one note in Orchard and one in Ironwood, and change in Orchard, rule V2 fails for Orchard. -/
+example (t : InputTotals) (r : Nat) :
+    ¬ RuleV2At fromNU8 (countsOf 0 1 1) t ironwoodPayment (some (ShieldedChange.one .orchard)) r
+      .orchard :=
+  not_ruleV2At_of_outputCountIn_pos rfl (by decide) (by decide) t r
 
-/-- With the fee 10,000, the surplus is 60,000. -/
-example : sumClasses form3FailsTotals = ironwoodPayment.total + 10_000 + 60_000 := by decide
-
-/-- Form 3 does not hold for Orchard. The input total 60,000 of Ironwood is not less than
-`ironwoodPayment.outflowExcept 10_000 .orchard`, which is 50,000. The spend counts, the
-input total of Orchard, the payouts and the fee are the same as in the example with
-`form3HoldsTotals`; only the input total of Ironwood differs. -/
+/-- A transparent input of any class is an input from outside Orchard. Beside one, rule V2 fails for
+a note of 55,000 in Orchard with change in Orchard, and with a payment of the value zero in Orchard
+and change in Ironwood. Without an output in Orchard, rule V2 holds. The transparent input is worth
+0 here, so that the surplus 5,000 does not depend on it. Rule V2 does not depend on the value of the
+input. -/
 example :
-    ¬ sumClassesExcept form3FailsTotals (.notes
-        .orchard) < ironwoodPayment.outflowExcept 10_000 .orchard ∧
-      ¬ RuleV2 fromNU8 (countsOf 0 1 1) form3FailsTotals ironwoodPayment
-        (some (ShieldedChange.one .orchard)) 60_000 := by
+    ∀ k ∈ TransparentClass.all,
+      let counts := (countsOf 0 1 0).addOne (.transparent k)
+      ¬ RuleV2 fromNU8 counts (countsOf 0 55_000 0) ironwoodPayment
+          (some (ShieldedChange.one .orchard)) 5_000 ∧
+        ¬ RuleV2 fromNU8 counts (countsOf 0 55_000 0) zeroPaymentInOrchard
+          (some (ShieldedChange.one .ironwood)) 5_000 ∧
+        RuleV2 fromNU8 counts (countsOf 0 55_000 0) ironwoodPayment
+          (some (ShieldedChange.one .ironwood)) 5_000 := by
   decide
 
-/-! ## The hypothesis `0 < t (.notes x)` of forms 2 and 3 -/
+/-! ## The hypotheses of form 2 -/
 
-/-- Without the hypothesis `0 < t (.notes x)`, the equivalence of `ruleV2At_forms2and3_iff` fails.
-In this example the change goes to Orchard, which has the input total 0. The input total
-of Ironwood is 50,000, and the surplus is 0. Rule V2 holds for Orchard, but the input
-total 50,000 of Ironwood is not less than `ironwoodPayment.outflowExcept 10_000 .orchard`,
-which is 50,000. -/
+/-- Without the hypothesis `0 < t (.notes x)`, the equivalence of `ruleV2At_form2_iff` fails. The
+transaction has no input, no payout, the fee 0 and the surplus 0, and its change goes to Orchard.
+The change is worth 0 and the transaction has no input from outside Orchard, so rule V2 holds for
+Orchard. But no value leaves the transaction. -/
 example :
-    sumClasses ironwoodTotals = ironwoodPayment.total + 10_000 + 0 ∧
-      RuleV2At fromNU8 (countsOf 0 0 1) ironwoodTotals ironwoodPayment
+    sumClasses (countsOf 0 0 0) = noPayouts.total + 0 + 0 ∧
+      RuleV2At fromNU8 (countsOf 0 0 0) (countsOf 0 0 0) noPayouts
         (some (ShieldedChange.one .orchard)) 0 .orchard ∧
-      ¬ sumClassesExcept ironwoodTotals (.notes .orchard)
-        < ironwoodPayment.outflowExcept 10_000 .orchard := by
+      ¬ 0 < noPayouts.outflowExcept 0 .orchard := by
   decide
 
-/-! ## One added zatoshi in another value pool -/
-
-/-- One more zatoshi in another source value pool changes the result of rule V2. The
-value pool of the shielded change is Orchard. Orchard is in the first stage of closure
-and is a source value pool with the positive input total 50,000. Ironwood is the other
-source value pool, and the added zatoshi is in Ironwood. The spend counts and the fee
-10,000 are the same in both cases. With Ironwood 49,999, the surplus is 49,999, and
-rule V2 holds. With Ironwood 50,000, the surplus is 50,000, and rule V2 does not hold. -/
+/-- Without the hypothesis that an input class with the spend count 0 has the input total 0, the
+equivalence of `ruleV2At_form2_iff` fails. The transaction has one spend, in Orchard, and the input
+totals 50,000 in Orchard and 50,000 in Ironwood. It has no input from outside Orchard, and the
+payment of 40,000 and the fee 10,000 leave it. But the change of 50,000 in Orchard is not less than
+the input total of Orchard, so rule V2 does not hold for Orchard. -/
 example :
-    let before : InputTotals := InputClass.ofPools (fun
-      | .orchard => 50_000
-      | .ironwood => 49_999
-      | _ => 0) 0
-    let after : InputTotals := InputClass.ofPools (fun
-      | .orchard => 50_000
-      | .ironwood => 50_000
-      | _ => 0) 0
-    sumClasses before = ironwoodPayment.total + 10_000 + 49_999 ∧
-      RuleV2 fromNU8 (countsOf 0 1 1) before ironwoodPayment
-        (some (ShieldedChange.one .orchard)) 49_999 ∧
-      sumClasses after = ironwoodPayment.total + 10_000 + 50_000 ∧
-      ¬ RuleV2 fromNU8 (countsOf 0 1 1) after ironwoodPayment
-        (some (ShieldedChange.one .orchard)) 50_000 := by
+    sumClasses (countsOf 0 50_000 50_000) = ironwoodPayment.total + 10_000 + 50_000 ∧
+      ¬ RuleV2At fromNU8 (countsOf 0 1 0) (countsOf 0 50_000 50_000) ironwoodPayment
+        (some (ShieldedChange.one .orchard)) 50_000 .orchard ∧
+      sumClassesExcept (countsOf 0 1 0) (.notes .orchard) = 0 ∧
+      0 < ironwoodPayment.outflowExcept 10_000 .orchard := by
   decide
 
 end InputSelection.Examples.RuleV2Cases

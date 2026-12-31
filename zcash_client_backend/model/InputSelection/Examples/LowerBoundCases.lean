@@ -1,26 +1,17 @@
 import InputSelection.LowerBoundFacts
 import InputSelection.Examples.Fixtures
-import InputSelection.Examples.TransparentFixtures
 
 /-!
 # Examples for lower-bound modes and candidates with more value
 
 Candidates with more value in a context with the closure states from NU8 and a fee rule; form 2 with
-more value in the only source value pool, and form 3 with more value in another source value pool,
-in contexts in which the account can receive change only in Orchard; form 2 for one note in Orchard
-(`LowerBoundMode.sumClassesExcept_totals_eq_zero`); one counterexample for each hypothesis of
-`sufficient_of_totals_le`, among them the lower-bound mode, each of the two conditions of
-`Candidate.TotalsLe`, and the same input totals in every input class without a value pool, with more
-value in a transparent input class; one more note in a source value pool under the ZIP 317 rule and
-under a fixed rule, also a note worth exactly the floor; one counterexample each for the fee rule
-and for the range in `sufficient_of_addNote`; one more note in a mode that is not a lower-bound
-mode; and an admissible candidate that is not admissible with more value.
-
-The context `orchardSourceContext` does not have the guarantees (`RuleContext.Guarantees`): it lists
-change in Orchard, in the first stage of closure, also beside another source class. No change
-strategy of the model has such a list. The examples with change in Orchard beside an input of
-another input class use this context: those of form 3, of more value in a transparent input class,
-and of a mode that is not a lower-bound mode.
+more value in the only source value pool, in a context in which the account can receive change only
+in Orchard; form 2 for one note in Orchard (`LowerBoundMode.sumClassesExcept_totals_eq_zero`);
+counterexamples for hypotheses of `sufficient_of_totals_le`, among them each of the two conditions
+of `Candidate.TotalsLe`; one more note in a source value pool under the ZIP 317 rule and under a
+fixed rule, also a note worth exactly the floor; one counterexample each for the fee rule and for
+the range in `sufficient_of_addNote`; one more note in the value pool of the change, in the first
+stage of closure; and an admissible candidate that is not admissible with more value.
 
 With the closure states from NU8, Sapling and Orchard are in the first stage of closure,
 and Ironwood is open. The root module `InputSelection` and the model modules import no
@@ -31,9 +22,8 @@ namespace InputSelection.Examples.LowerBoundCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (nu8Context nu8MemoContext orchardChangeContext orchardSourceContext oneNote twoNotes ironwoodOne
-    orchardOne fee5000Context ironwoodCandidate nu8Layout countsOf)
-open InputSelection.Examples.TransparentFixtures (p2pkh)
+  (nu8Context nu8MemoContext orchardChangeContext oneNote twoNotes ironwoodOne orchardOne
+    fee5000Context ironwoodCandidate nu8Layout countsOf)
 
 /-! ## More value under a fee rule -/
 
@@ -98,36 +88,7 @@ example : sumClassesExcept (oneNote .orchard 60_000).totals (.notes .orchard) = 
   LowerBoundMode.sumClassesExcept_totals_eq_zero (ctx := orchardChangeContext) (m := orchardOne)
     (by decide) (by decide) (by decide) rfl rfl
 
-/-- Form 3 with more value in another source value pool, in `orchardSourceContext`, a context
-without the guarantees that lists change in Orchard also beside another source class. A note of
-50,000 in Orchard and a note of 5,000 in Ironwood have the surplus 5,000, and the candidate is
-sufficient. One change output in Orchard is not a lower-bound mode for it, because Ironwood is
-another source value pool. With 60,000 in Ironwood instead of 5,000, the input total of Ironwood is
-not less than 50,000, the value that leaves the transaction apart from the payments in Orchard, and
-the candidate is not sufficient. -/
-example :
-    let c := twoNotes .orchard 50_000 .ironwood 5_000
-    let c' := twoNotes .orchard 50_000 .ironwood 60_000
-    ¬ LowerBoundMode orchardSourceContext c orchardOne ∧
-      Sufficient orchardSourceContext c orchardOne ∧
-      ¬ Sufficient orchardSourceContext c' orchardOne := by
-  decide
-
-/-- The restriction to lower-bound modes is needed. Without the hypothesis that `m` is a
-lower-bound mode for `c`, the statement of `sufficient_of_totals_le` is false: the two
-candidates of the example above satisfy every other hypothesis. -/
-example :
-    ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
-      c.CountsAgree → c.TotalsLe c' → c'.CountsAgree →
-      (∀ k, k.pool? = none → c'.totals k = c.totals k) →
-      sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
-  intro h
-  have hsuff := h orchardSourceContext (twoNotes .orchard 50_000 .ironwood 5_000)
-    (twoNotes .orchard 50_000 .ironwood 60_000) orchardOne (by decide) ⟨rfl, by decide⟩
-    (by decide) (by decide) (by decide) (by decide)
-  exact absurd hsuff (by decide)
-
-/-! ## Each hypothesis of `sufficient_of_totals_le` is needed -/
+/-! ## Hypotheses of `sufficient_of_totals_le` that are needed -/
 
 /-- The sum of the input totals of the second candidate must be at most `MAX_MONEY`. In
 `nu8Context`, a note of 10 in Sapling and a note of `MAX_MONEY - 10` in Ironwood are
@@ -154,10 +115,10 @@ def orchardCountsWithIronwoodTotal : Candidate :=
 
 /-- The spend counts and the input totals of the second candidate must agree. In
 `orchardChangeContext`, one note of 60,000 in Orchard is sufficient. The candidate
-`orchardCountsWithIronwoodTotal` has the same spend counts, and also the input total 60,000
-in Ironwood, which is not a source value pool. That input total is not less than 50,000,
-the value that leaves the transaction apart from the payments in Orchard, so rule V2 fails
-for Orchard. Every other hypothesis of `sufficient_of_totals_le` holds. -/
+`orchardCountsWithIronwoodTotal` has the same spend counts, and also the input total 60,000 in
+Ironwood, which is not a source value pool. Its surplus is 70,000, so the change output in Orchard
+is worth more than the input total 60,000 of Orchard, and rule V2 fails for Orchard. Every other
+hypothesis of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' →
@@ -167,36 +128,6 @@ example :
   have hsuff := h orchardChangeContext (oneNote .orchard 60_000) orchardCountsWithIronwoodTotal
     orchardOne (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
   exact absurd hsuff (by decide)
-
-/-- One note worth `v` in Orchard and one transparent input worth `w` in the legacy class
-`p2pkh`. -/
-def orchardAndLegacy (v w : Nat) : Candidate :=
-  { counts := fun k => if k = .notes .orchard ∨ k = .transparent p2pkh then 1 else 0
-    totals := fun k =>
-      if k = .notes .orchard then v else if k = .transparent p2pkh then w else 0 }
-
-/-- In every input class without a value pool, the second candidate must have the input totals of
-the first. In `orchardSourceContext`, the change goes to Orchard, which is in the first stage of
-closure. One note of 60,000 in Orchard with a transparent input of 40,000 is sufficient: the
-transparent input total 40,000 is less than 50,000, the payment of 40,000 in Ironwood plus the mode
-fee 10,000. With a transparent input of 50,000 in the same class, the spend counts are the same and
-no input total is less, and rule V2 fails for Orchard. Every other hypothesis of
-`sufficient_of_totals_le` holds. The layout holds the number of inputs of each transparent input
-class. Under a ZIP 317 rule, the wallet computes the mode fee `LayoutContext.modeFeeUnder` from the
-layout, these numbers included; under the fixed rule, the mode fee is one constant. In its search,
-the wallet builds candidates of notes and of the outputs of a set of transparent outputs. For a
-request without a transparent source class, the spend count and the input total are 0 at every
-transparent input class. `orchardSourceContext.modeFee` is the constant 10,000, so the
-counterexample does not depend on the layout. -/
-example :
-    ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
-      c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' → c'.CountsAgree →
-      sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
-  intro h
-  have hsuff := h orchardSourceContext (orchardAndLegacy 60_000 40_000)
-    (orchardAndLegacy 60_000 50_000) orchardOne (by decide) (by decide) ⟨rfl, by decide⟩
-    (by decide) (by decide) (by decide)
-  exact absurd hsuff.admissible.v2 (by decide)
 
 /-- The two candidates must have the same spend counts. In `fee5000Context`, two Ironwood
 notes worth 60,000 are sufficient. Five Ironwood notes worth 62,000 have larger input
@@ -380,41 +311,20 @@ example :
     (ironwoodCandidate_addsNote 2 MAX_MONEY 6_000) (by decide) (by decide) (by decide)
   exact absurd hsuff.admissible.inRange (by decide)
 
-/-! ## One more note in a mode that is not a lower-bound mode -/
+/-! ## One more note in the value pool of the change, in the first stage of closure -/
 
-/-- The context `orchardSourceContext` with the mode fee under the fixed rule with the fee 10,000.
+/-- The context `orchardChangeContext` with the mode fee under the fixed rule with the fee 10,000.
 -/
 def orchardFixedContext : RuleContext :=
-  orchardSourceContext.withModeFee nu8Layout (.fixed 10_000)
+  orchardChangeContext.withModeFee nu8Layout (.fixed 10_000)
 
-/-- A note of 50,000 in Orchard and a note of 5,000 in Ironwood. -/
-def orchardAndIronwood : Candidate :=
-  { counts := countsOf 0 1 1, totals := countsOf 0 50_000 5_000 }
-
-/-- `orchardAndIronwood` with one more note of 50,000 in Ironwood. -/
-def moreIronwood : Candidate :=
-  { counts := countsOf 0 1 2, totals := countsOf 0 50_000 55_000 }
-
-/-- `orchardAndIronwood` with one more note of 50,000 in Orchard. -/
-def moreOrchard : Candidate :=
-  { counts := countsOf 0 2 1, totals := countsOf 0 100_000 5_000 }
-
-/-- In `orchardFixedContext`, one change output in Orchard is not a lower-bound mode for
-`orchardAndIronwood`, which is sufficient. With one more note in Ironwood, the input total
-55,000 of Ironwood is not less than 50,000, and the candidate is not sufficient. With one
-more note in Orchard, the value pool of the change, the candidate stays sufficient. -/
-example :
-    ¬ LowerBoundMode orchardFixedContext orchardAndIronwood orchardOne ∧
-      Sufficient orchardFixedContext orchardAndIronwood orchardOne ∧
-      ¬ Sufficient orchardFixedContext moreIronwood orchardOne ∧
-      Sufficient orchardFixedContext moreOrchard orchardOne := by
-  decide
-
-/-- The same candidates. With the note in Orchard, the larger candidate is sufficient by
-`sufficient_of_addNote_of_changePool`. -/
-example : Sufficient orchardFixedContext moreOrchard orchardOne :=
-  sufficient_of_addNote_of_changePool (c := orchardAndIronwood) (x := .orchard) (v := 50_000)
-    (orchardSourceContext.withModeFee_hasModeFee nu8Layout (.fixed 10_000)) (by decide)
+/-- In `orchardFixedContext`, a note of 60,000 in Orchard is sufficient with change in Orchard,
+which is in the first stage of closure. With one more note of 50,000 in Orchard, the candidate is
+sufficient by `sufficient_of_addNote_of_changePool`. -/
+example : Sufficient orchardFixedContext
+    { counts := countsOf 0 2 0, totals := countsOf 0 110_000 0 } orchardOne :=
+  sufficient_of_addNote_of_changePool (c := oneNote .orchard 60_000) (x := .orchard) (v := 50_000)
+    (orchardChangeContext.withModeFee_hasModeFee nu8Layout (.fixed 10_000)) (by decide)
     ⟨by decide, rfl, by decide⟩
     (by decide) (by decide) (by decide) (by decide) (by decide)
 

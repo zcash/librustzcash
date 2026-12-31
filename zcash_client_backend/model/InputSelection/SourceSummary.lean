@@ -27,7 +27,9 @@ The module defines the source summary of the notes of a set of value pools
   candidate of notes (`Candidate.transparent_sourceSummary_eq_false_iff`);
 * the facts of the source summary of a candidate agree (`Candidate.factsAgree_sourceSummary`);
 * the notes of a value pool are the only source class of the source summary of a candidate exactly
-  when the candidate has inputs of that class and of no other (`Candidate.onlySource_iff`).
+  when the candidate has inputs of that class and of no other (`Candidate.onlySource_iff`). The sum
+  of the spend counts of the other input classes is then 0
+  (`Candidate.sumClassesExcept_counts_eq_zero_of_onlySource`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -205,6 +207,12 @@ theorem onlySource_iff (c : Candidate) (x : Pool) :
     · intro hy
       rw [hy]
       exact hpos
+
+/-- When the notes of the value pool `x` are the only source class of the candidate `c`, the
+transaction has no input from outside `x`: `sumClassesExcept c.counts (.notes x) = 0`. -/
+theorem sumClassesExcept_counts_eq_zero_of_onlySource {c : Candidate} {x : Pool}
+    (h : c.sourceSummary.OnlySource x) : sumClassesExcept c.counts (.notes x) = 0 :=
+  sumClassesExcept_eq_zero ((c.onlySource_iff x).mp h).2
 
 /-- The source summary of a candidate of notes: if `c.NotesOnly` holds, then `c.sourceSummary` is
 the source summary of the notes of the source value pools of `c`,

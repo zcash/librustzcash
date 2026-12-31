@@ -23,11 +23,7 @@ family of the most valuable notes returns `none`, although the selection with tw
 is sufficient and within the limits.
 
 A family under the standard ZIP 317 rule with the marginal fee 5,000, in which one more note raises
-the mode fee. A family whose checked mode fee is absent at its only count. A family in a change mode
-that is not a lower-bound mode: a sufficient member, a member with a greater count that is not
-sufficient, and a binary search that returns no count. Its context `crossingContext` does not have
-the guarantees (`RuleContext.Guarantees`): it lists change in Orchard, in the first stage of
-closure, also beside another source class. No change strategy of the model has such a list.
+the mode fee. A family whose checked mode fee is absent at its only count.
 
 The root module `InputSelection` and the model modules import no example module.
 `lake build` checks every example module.
@@ -38,8 +34,8 @@ namespace InputSelection.Examples.FamilyCases
 open InputSelection
 open InputSelection.LeastCount (KeptUpward least probes)
 open InputSelection.Examples.Fixtures
-  (nu8Context orchardSourceContext fee5000Context nu8Layout stylesFromNU6_3 fromNU6_3
-    partialContext_validEstimate ironwoodOne orchardOne noteCountsOf note thirdRule fixedRule
+  (nu8Context fee5000Context nu8Layout stylesFromNU6_3 fromNU6_3
+    partialContext_validEstimate ironwoodOne noteCountsOf note thirdRule fixedRule
     defaultLimits)
 
 /-! ## The binary search on small ranges -/
@@ -469,76 +465,5 @@ example :
       thirdFamily.probe nu8Layout thirdRule thirdContext ironwoodOne 1 = false ∧
       thirdFamily.leastCount nu8Layout thirdRule thirdContext ironwoodOne 1 = none := by
   decide
-
-/-! ## A change mode that is not a lower-bound mode -/
-
-/-- The fixed rule with the fee 5,000. Its floor is 0. -/
-def fixed5000Rule : FeeRule := .fixed 5_000
-
-/-- Eligible notes over the floor 0 of `fixed5000Rule`, of an attempt with the source value
-pools Orchard and Ironwood. Orchard has the note 50,000 at the position 0. Ironwood has the
-notes 5,000 at the position 0, 60,000 at 1 and 7,000 at 2. -/
-def crossingNotes : EligibleNotes fixed5000Rule.floor :=
-  { attemptSources := PoolSet.ofBools false true true
-    notes := fun
-      | .sapling => []
-      | .orchard => [note 50_000 0]
-      | .ironwood => [note 5_000 0, note 60_000 1, note 7_000 2]
-    distinctPositions := by decide
-    floor_lt_value := by decide
-    notes_of_not_source := by decide }
-
-/-- The selection of the Orchard note. -/
-def orchardNote : Selection crossingNotes :=
-  { notes := fun
-      | .orchard => [note 50_000 0]
-      | _ => []
-    distinctPositions := by decide
-    mem_eligible := by decide }
-
-/-- The family with the Orchard note as the notes of the earlier value pools, Ironwood as the
-last value pool, and the Ironwood notes in the order of their positions. -/
-def crossingFamily : Family crossingNotes :=
-  { earlier := orchardNote
-    last := .ironwood
-    order := crossingNotes.notes .ironwood
-    distinctPositions := by decide
-    mem_eligible := by decide }
-
-/-- The context `orchardSourceContext` with the mode fee under `fixed5000Rule`. The account can
-receive change only in Orchard, which is in the first stage of closure, and the change strategy
-lists change there also beside another source class. -/
-def crossingContext : RuleContext := orchardSourceContext.withModeFee nu8Layout fixed5000Rule
-
-/-- One change output in Orchard is not a lower-bound mode for the members, because Ironwood is
-another source value pool. The member with the count 1 holds the Orchard note and the Ironwood
-note 5,000, has the surplus 10,000 and is sufficient. The members with the counts 2 and 3 hold
-65,000 and 72,000 in Ironwood, at least the 45,000 that leave the transaction apart from the
-payments in Orchard, so rule V2 fails for Orchard. The binary search on `1 … 3` evaluates the
-probe at 2 and at 3, and returns `none`, although the member with the count 1 is sufficient. -/
-example :
-    ¬ LowerBoundMode crossingContext (crossingFamily.member 1).candidate orchardOne ∧
-      crossingContext.surplus (crossingFamily.member 1).candidate orchardOne = 10_000 ∧
-      Sufficient crossingContext (crossingFamily.member 1).candidate orchardOne ∧
-      ¬ Sufficient crossingContext (crossingFamily.member 2).candidate orchardOne ∧
-      ¬ Sufficient crossingContext (crossingFamily.member 3).candidate orchardOne ∧
-      probes (crossingFamily.probe nu8Layout fixed5000Rule crossingContext orchardOne) 1 3 =
-        [2, 3] ∧
-      crossingFamily.leastCount nu8Layout fixed5000Rule crossingContext orchardOne 3 = none := by
-  decide
-
-/-- The restriction to lower-bound modes is needed. Without the hypothesis that the change mode
-is a lower-bound mode for the member, the statement of `Family.sufficient_member_of_le` is
-false. -/
-example :
-    ¬ ∀ (ctx : RuleContext) (lctx : LayoutContext) (rule : FeeRule)
-      (e : EligibleNotes rule.floor) (F : Family e) (m : ChangeMode) (a b : Nat),
-      ctx.HasModeFee lctx rule → e.totalValue ≤ MAX_MONEY → 1 ≤ a → a ≤ b →
-        Sufficient ctx (F.member a).candidate m → Sufficient ctx (F.member b).candidate m := by
-  intro h
-  have hsuff := h crossingContext nu8Layout fixed5000Rule crossingNotes crossingFamily
-    orchardOne 1 2 (RuleContext.withModeFee_hasModeFee _ _ _) (by decide) (by decide)
-    (by decide) (by decide)
-  exact absurd hsuff (by decide)
 
 end InputSelection.Examples.FamilyCases

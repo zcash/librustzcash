@@ -146,8 +146,12 @@ input totals is at most `MAX_MONEY` and the balance equation holds.
 
 ### [`InputSelection/RuleV2.lean`](InputSelection/RuleV2.lean)
 
-Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`), the forms of rule V2 (`RuleV2Forms`), and the
-theorems about rule V2.
+- Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`).
+- The failure of rule V2 for an output in a value pool in the first stage of closure beside an input
+  from outside that value pool (`not_ruleV2At_of_outputCountIn_pos`).
+- The two forms of rule V2 (`ruleV2At_form1_iff`, `ruleV2At_form2_iff`, `RuleV2Forms`,
+  `ruleV2_iff_forms`).
+- The other theorems about rule V2.
 
 ### [`InputSelection/ChangeOutputs.lean`](InputSelection/ChangeOutputs.lean)
 
@@ -209,7 +213,8 @@ and, without a change memo, `ruleV1Admits_iff_of_not_hasMemo`.
     (`Candidate.factsAgree_sourceSummary`).
   - The notes of a value pool as the only source class (`SourceSummary.OnlySource`, with
     `SourceSummary.OnlySource.pools_eq_true` and `SourceSummary.onlySource_ofPools_single`), in
-    terms of the spend counts of a candidate (`Candidate.onlySource_iff`).
+    terms of the spend counts of a candidate (`Candidate.onlySource_iff`), and with no input from
+    outside the value pool (`Candidate.sumClassesExcept_counts_eq_zero_of_onlySource`).
   - The source summary of the notes of a set of value pools (`SourceSummary.ofPools`), and that of a
     candidate (`Candidate.sourceSummary`, `Candidate.pools_sourceSummary`).
 - Candidates with the same source classes, with the same spend counts, and with one more spend in a
@@ -313,7 +318,8 @@ condition under which the wallet adds a positive surplus to the fee (`SurplusToF
   pool in the first stage of closure (`ruleV2_of_changePool_ne_firstStage`).
 - Under the guarantees of the context, for such a candidate whose spend counts and input totals
   agree and that passes rule V0, the condition for rule V2 when the change goes to a value pool in
-  the first stage of closure (`ruleV2Holds_iff_of_changePool_firstStage`).
+  the first stage of closure (`ruleV2Holds_iff_of_changePool_firstStage`), whose notes are then the
+  only source class of the candidate (`ruleV3_firstStage_onlySource`).
 
 ### [`InputSelection/AdmissibleFacts.lean`](InputSelection/AdmissibleFacts.lean)
 
@@ -3355,7 +3361,8 @@ functions for an all-funds request share (`AllFundsRequest.choiceOutcome`,
   the value pools (`sumPools_add`).
 - Sums over the input classes (`sumClasses`, `sumClassesExcept`) with their lemmas
   (`sumClasses_eq_add_sumClassesExcept`, `le_sumClasses`, `sumClasses_le_sumClasses`,
-  `sumClassesExcept_congr`, `sumClassesExcept_eq_zero`, `sumClasses_eq_add_of_eq_add`).
+  `sumClassesExcept_congr`, `sumClassesExcept_eq_zero`, `sumClassesExcept_eq_zero_iff`,
+  `sumClasses_eq_add_of_eq_add`).
 - Spend counts with one value for each input class (`SpendCounts`), with more spends in one input
   class (`SpendCounts.addMany`, `SpendCounts.addMany_self`, `SpendCounts.addMany_of_ne`,
   `SpendCounts.addMany_zero`, `SpendCounts.addMany_le_addMany`) and with one more
@@ -3588,8 +3595,7 @@ mismatch (`mismatchStatus`) and for an error (`errorStatus`).
   - Change modes.
   - Spend counts and candidates.
   - The contexts `nu8Context`, `nu8MemoContext`, which is `nu8Context` with a change memo,
-    `orchardChangeContext`, `orchardSourceContext`, which lists change in the first stage of closure
-    beside another source class and does not have the guarantees, and `fee5000Context`.
+    `orchardChangeContext` and `fee5000Context`.
   - The styles of the bundles from NU5 until NU6.3 and from NU6.3 (`stylesUntilNU6_3`,
     `stylesFromNU6_3`), a partial size estimate after the formula of the wallet with the transparent
     input bytes, and the layout contexts `partialContext` and `nu8Layout`.
@@ -3826,7 +3832,9 @@ and of the state "not active".
 
 #### [`InputSelection/Examples/RuleV2Cases.lean`](InputSelection/Examples/RuleV2Cases.lean)
 
-Examples of transactions for which rule V2 holds or does not hold.
+Examples of transactions for which rule V2 holds or does not hold, among them each form, an input
+from outside a value pool in the first stage of closure of every input class, and the hypotheses of
+form 2.
 
 #### [`InputSelection/Examples/RuleV1Cases.lean`](InputSelection/Examples/RuleV1Cases.lean)
 
@@ -3837,7 +3845,8 @@ change thresholds, results for splits, and an example of rule V1 after rule V2.
 
 Candidates on both sides of rules V3, V0, V2 and V1, admissible and sufficient candidates, and two
 contexts with change only in a value pool in the first stage of closure, one with the guarantees and
-one without them.
+one without them (`orchardSourceContext`), in which rule V2 fails for an input from outside that
+value pool.
 
 #### [`InputSelection/Examples/GuaranteeCases.lean`](InputSelection/Examples/GuaranteeCases.lean)
 
@@ -3849,9 +3858,9 @@ one without them.
 #### [`InputSelection/Examples/BalanceCases.lean`](InputSelection/Examples/BalanceCases.lean)
 
 Calls of `balanceInMode` that return each error, calls in which two tests fail, the amounts that the
-errors carry at the boundary of the range, the value pool of the error `closedPoolDeposit`, also
-with a greater input total of that value pool, and results for one change output under each dust
-action, two of them with a change memo, for a split and with a ZIP 233 amount.
+errors carry at the boundary of the range, the value pool of the error `closedPoolDeposit`, which is
+the same with a greater input total of that value pool, and results for one change output under each
+dust action, two of them with a change memo, for a split and with a ZIP 233 amount.
 
 #### [`InputSelection/Examples/ChangeModeBalanceCases.lean`](InputSelection/Examples/ChangeModeBalanceCases.lean)
 
@@ -3977,15 +3986,13 @@ actions in Ironwood, which is not active, and which fails the check of the requi
 #### [`InputSelection/Examples/LowerBoundCases.lean`](InputSelection/Examples/LowerBoundCases.lean)
 
 - Candidates with more value under the ZIP 317 rule with the closure states from NU8.
-- Form 2 with more value in the only source value pool, and, in a context without the guarantees,
-  form 3 with more value in another source value pool.
+- Form 2 with more value in the only source value pool.
 - Form 2 for one note with the input totals 0 outside the notes of its value pool.
-- One counterexample for each hypothesis of `sufficient_of_totals_le`, among them more value in a
-  transparent input class.
+- Counterexamples for hypotheses of `sufficient_of_totals_le`.
 - One more note in a source value pool under the ZIP 317 rule and under a fixed rule, also a note
   worth exactly the floor.
 - One counterexample each for the fee rule and for the range in `sufficient_of_addNote`.
-- One more note in a mode that is not a lower-bound mode, in a context without the guarantees.
+- One more note in the value pool of the change, in the first stage of closure.
 - An admissible candidate that is not admissible with more value.
 
 #### [`InputSelection/Examples/NoteCases.lean`](InputSelection/Examples/NoteCases.lean)
@@ -4003,9 +4010,8 @@ actions in Ironwood, which is not active, and which fails the check of the requi
 - A selection with no note in a source value pool of the attempt.
 - A spend count greater than the number of eligible notes.
 - The all-notes candidate.
-- One counterexample each for a change mode that is not a lower-bound mode, in a context without the
-  guarantees, for an admissible selection that is not sufficient, and for eligible notes worth more
-  than `MAX_MONEY` in all.
+- One counterexample each for an admissible selection that is not sufficient, and for eligible notes
+  worth more than `MAX_MONEY` in all.
 
 #### [`InputSelection/Examples/SelectionCases.lean`](InputSelection/Examples/SelectionCases.lean)
 
@@ -4039,9 +4045,6 @@ actions in Ironwood, which is not active, and which fails the check of the requi
 - A range that excludes the witness.
 - A family under the standard ZIP 317 rule in which one more note raises the mode fee.
 - A family whose checked mode fee is absent at its only count.
-- A family in a change mode that is not a lower-bound mode, in a context without the guarantees,
-  with a sufficient member, a member with a greater count that is not sufficient, and a binary
-  search that returns no count.
 
 #### [`InputSelection/Examples/SearchStepCases.lean`](InputSelection/Examples/SearchStepCases.lean)
 
@@ -4446,8 +4449,6 @@ sufficient count of the family by value with the outputs and without them.
   ends the search before the wallet evaluates a member that would pass, with the record kept, in a
   fixed context with the guarantees and for an attempt of the list (`halfSearch`,
   `halfSearch_guarantees`, `bigLists`, `bigMember`).
-- A change mode that is not a lower-bound mode, with a sufficient selection within the limits and no
-  result, in a fixed context without the guarantees (`nonLowerBoundSearch`, `nonLowerBoundLists`).
 - The search within any attempt for one and for two source value pools.
 
 #### [`InputSelection/Examples/OutOfRangeCases.lean`](InputSelection/Examples/OutOfRangeCases.lean)
@@ -4726,9 +4727,8 @@ sufficient count of the family by value with the outputs and without them.
 #### [`InputSelection/Examples/ProposalCases.lean`](InputSelection/Examples/ProposalCases.lean)
 
 - Fixed contexts with the guarantees (`maxNoteSearch`, `limitTwoSearch`, `orderSearch`, each with
-  its guarantees) and one without them (`closedOrchardSearch`), change modes with splits
-  (`saplingSplit`, `splitTwo`, `splitThree`, `splitFiveThousand`, `orchardSplit`), and written-out
-  note lists (`hundredLists`, `maxNoteLists`, `smallLists`).
+  its guarantees), change modes with splits (`saplingSplit`, `splitTwo`, `splitThree`,
+  `splitFiveThousand`), and written-out note lists (`hundredLists`, `maxNoteLists`, `smallLists`).
 - With the values `splitOutputs`, `splitOf`, `closedSourcesSearch`, `hundredOrchardLists`,
   `orchardAttempt` and `orchardSplitEleven` of the module `SplitFixtures`:
   - Lists that are lists with splits and lists that are not.
@@ -4742,9 +4742,6 @@ sufficient count of the family by value with the outputs and without them.
     satisfy the hypothesis on listing.
   - The change modes with one change output in another order, over which the choice ends with the
     error of the fee rule.
-  - For one candidate, a split in Orchard in the first stage of closure, whose change goes to
-    another value pool than the change of the evaluation, in the fixed context without the
-    guarantees.
   - A full request with Sapling and Orchard in the first stage of closure whose result has one
     change output in Orchard, its only source value pool, and whose unswept proposal has two
     (`hundredOrchardCandidate`), with `SearchContext.chooseChangeMode_passes_split` and

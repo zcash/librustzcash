@@ -18,10 +18,7 @@ are:
 * `halfSearch`: the context of `twoModeSearch` with a ZIP 317 rule with the marginal fee
   450,000,000,000,000 and 2 grace actions, a limit of 3 on the Sapling bundle, and change in Orchard
   and then change in Sapling for every attempt other than the attempt in the value pool of the
-  payments; it has the guarantees;
-* `nonLowerBoundSearch`: the closure states from NU6.3, one transparent payment of 100,000, the
-  fixed fee 10,000, and change in Orchard alone, which is in the first stage of closure. Its change
-  strategy lists that change also beside another source class, so it does not have the guarantees.
+  payments; it has the guarantees.
 
 The examples of the module:
 
@@ -35,8 +32,6 @@ The examples of the module:
 * an attempt with three source value pools and two earlier counts;
 * an error of the fee rule in a search for a least count, which ends the search before the wallet
   evaluates a member that would pass;
-* a change mode that is not a lower-bound mode, with a sufficient selection within the limits and no
-  result;
 * the search within any attempt, for one and for two source value pools.
 
 Lean checks every search of the module by `decide` on the written-out lists. The root module
@@ -48,7 +43,7 @@ namespace InputSelection.Examples.SeveralSourceCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fromNU5UntilNU6_3 fromNU6_3 rejectSettings allPools onlyPool ironwoodOne orchardOne saplingOne
+  (fromNU5UntilNU6_3 fromNU6_3 rejectSettings allPools ironwoodOne orchardOne saplingOne
     nu8Layout partialContext partialEstimate stylesUntilNU6_3 defaultLimits zat note
     countsOf noteCountsOf ironwoodAttempt unlockedLists notesOf)
 
@@ -426,53 +421,6 @@ example (records : Records SurplusRecord) :
     decide
   rw [SearchContext.severalSourceSearch_eq, hcand, herr]
   rfl
-
-/-! ## A change mode that is not a lower-bound mode -/
-
-/-- The fixed context `transparentSearch` with one transparent payment of 100,000, the account able
-to receive change in Orchard alone, the default limits, and a change strategy that lists one change
-output in Orchard when Orchard is a source value pool, and no change mode otherwise. Under the
-closure states from NU6.3, Orchard is in the first stage of closure. -/
-def nonLowerBoundSearch : SearchContext :=
-  { transparentSearch with
-    payouts :=
-      { payments := fun _ => [],
-        transparentPayments := [{ value := 100_000, size := p2pkhOutputSize }],
-        ephemeralOutput := none, zip233Amount := 0 }
-    canReceiveChange := onlyPool .orchard
-    limits := defaultLimits
-    listedModes := fun _ src => if src.pools .orchard then [orchardOne] else [] }
-
-/-- The fixed context `nonLowerBoundSearch` does not have the guarantees: its change strategy lists
-change in Orchard, in the first stage of closure, also beside another source class. -/
-example : ¬ nonLowerBoundSearch.Guarantees := fun h =>
-  absurd (h.rules .general).listedFirstStageOnlySource (by decide)
-
-/-- Two Sapling notes of 100,000 and one Orchard note of 30,000. -/
-def nonLowerBoundLists : SearchLists :=
-  unlockedLists (notesOf [note 100_000 0, note 100_000 1] [note 30_000 0] [])
-    (notesOf [note 100_000 0, note 100_000 1] [note 30_000 0] [])
-
-/-- A listed change mode that is not a lower-bound mode, in a fixed context without the guarantees.
-Change in Orchard is listed and has one change output, and it is not a lower-bound mode for the
-attempt in Sapling and Orchard. One Sapling note with the Orchard note is sufficient and within the
-limits with change in Orchard: the change 20,000 is less than the 30,000 that the transaction spends
-from Orchard. The wallet runs no search for a least count, and the all-notes candidate fails rule
-V2: its change 120,000 exceeds 30,000. The search has no result. -/
-example :
-    orchardOne ∈ nonLowerBoundSearch.listedModes saplingOrchard.kind saplingOrchard.sourceSummary ∧
-      ¬ orchardOne.IsSplit ∧
-      ¬ nonLowerBoundSearch.LowerBoundModeFor saplingOrchard orchardOne ∧
-      nonLowerBoundSearch.searchedModes saplingOrchard = [] ∧
-      Sufficient (nonLowerBoundSearch.attemptContext saplingOrchard)
-        (Candidate.ofNotes (notesOf [note 100_000 0] [note 30_000 0] [])) orchardOne ∧
-      nonLowerBoundSearch.PassesLimitTest saplingOrchard
-        (Candidate.ofNotes (notesOf [note 100_000 0] [note 30_000 0] [])) orchardOne ∧
-      (nonLowerBoundSearch.severalSourceCandidates nonLowerBoundLists saplingOrchard
-        .orchard).map noteCounts = [(2, 1, 0)] ∧
-      (nonLowerBoundSearch.severalSourceSearch nonLowerBoundLists saplingOrchard .orchard
-        .empty).outcome = .noResult := by
-  decide
 
 /-! ## The search within any attempt -/
 

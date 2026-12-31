@@ -110,7 +110,8 @@ spend](#function-for-the-inputs-that-one-transaction-can-spend) ·
 **G** [Grace actions](#grace-actions) · [Guarantees of the context](#guarantees-of-the-context) ·
 [Guarantees of the fixed context](#guarantees-of-the-fixed-context)
 
-**I** [Input class](#input-class) · [Input total](#input-total) ·
+**I** [Input class](#input-class) ·
+[Input from outside a value pool](#input-from-outside-a-value-pool) · [Input total](#input-total) ·
 [Inputs of `balanceInMode`](#inputs-of-balanceinmode) ·
 [Inputs of one input class](#inputs-of-one-input-class) ·
 [Inputs that do not qualify](#inputs-that-do-not-qualify)
@@ -294,8 +295,16 @@ A closure state with no condition on a transaction in the value pool. The constr
 
 ### First stage of closure
 
-A closure state in which the outputs of a transaction in the value pool must be worth zero, or
-strictly less than the spends of the transaction in the value pool.
+A closure state with two conditions on a transaction. The outputs of the transaction in the value
+pool are worth zero, or strictly less than the spends of the transaction in the value pool. And a
+transaction with an output in the value pool, also one of the value zero, has no input from outside
+the value pool.
+
+### Input from outside a value pool
+
+A transparent input, or a spend of a note of another value pool. The number of the inputs of a
+candidate from outside the value pool `x` is the sum of its spend counts in the input classes other
+than the notes of `x` (`PoolUsage.outsideCount`, `RuleV2.usageIn`). Dummy spends are not counted.
 
 ### Second stage of closure
 
@@ -663,16 +672,25 @@ Rule V2 for a candidate in a change mode, with the surplus of the candidate
 ### Forms of rule V2
 
 For every value pool in the first stage of closure, the condition of form 1 if the change does not
-go to the value pool, and the inequality of forms 2 and 3 if the change goes to the value pool
-(`RuleV2Forms`). Under the hypotheses of `ruleV2_iff_forms`, rule V2 holds exactly when the forms
-hold. Under the guarantees of the context, a closed value pool holds no payment.
+go to the value pool, and the condition of form 2 if the change goes to the value pool
+(`RuleV2Forms`). The condition of form 1 holds without a payment in the value pool. With a payment
+there, it holds when the transaction has no input from outside the value pool, and the payments
+there are worth 0 or less than the spends there. The condition of form 2 is that the transaction has
+no input from outside the value pool, and that the value that leaves the transaction apart from the
+payments in the value pool is positive. Under the hypotheses of `ruleV2_iff_forms`, rule V2 holds
+exactly when the forms hold. Under the guarantees of the context, a closed value pool holds no
+payment.
 
 Let every source value pool of a candidate be usable, and let rule V3 hold. Then rule V2 holds at
 every value pool to which the change does not go (`ruleV2At_of_changePool_ne`). Let the change go to
-a value pool in the first stage of closure. Let the spend counts and the input totals of the
-candidate agree, and let rule V0 hold. Then rule V2 holds exactly when the input totals of the input
-classes other than the notes of that value pool sum to less than the payouts with the ZIP 233
-amount, plus the mode fee (`ruleV2Holds_iff_of_changePool_firstStage`).
+a value pool in the first stage of closure. The notes of that value pool are then the only source
+class of the candidate (`ruleV3_firstStage_onlySource`). Let the spend counts and the input totals
+of the candidate agree, and let rule V0 hold. Then rule V2 holds exactly when the payouts with the
+ZIP 233 amount, plus the mode fee, are more than 0 (`ruleV2Holds_iff_of_changePool_firstStage`).
+
+Without the guarantees, rule V2 fails for every candidate with a payment or a change output in a
+value pool in the first stage of closure and an input from outside that value pool, whatever the
+input totals are (`not_ruleV2At_of_outputCountIn_pos`).
 
 ### Admissible
 
@@ -1150,7 +1168,7 @@ notes of that value pool are the only source class.
 
 The definition also covers a context without the guarantees, in which rule V3 can hold for change in
 a source value pool in the first stage of closure although the candidate has another source value
-pool. Rule V2 then has its third form, and the change mode is not a lower-bound mode.
+pool. Rule V2 then fails, and the change mode is not a lower-bound mode.
 
 The definition also covers change modes that rule V3 excludes. A change mode whose change goes to a
 value pool in the first stage of closure that is not a source value pool is not a lower-bound mode
@@ -1159,10 +1177,11 @@ change mode with transparent change is always a lower-bound mode.
 
 A change mode without a change output is never a lower-bound mode. In a lower-bound mode, rule V2
 has two cases for a value pool in the first stage of closure. For such a value pool that does not
-receive the change, the condition of rule V2 is a lower bound on the input total of that value pool.
-For such a value pool to which the change goes, with its notes as the only source class, the
-condition does not depend on the input totals, when rule V0 holds and the spend counts and the input
-totals agree.
+receive the change and holds a payment, rule V2 fails for all input totals when the candidate has an
+input from outside that value pool. Without such an input, the condition of rule V2 is a lower bound
+on the input total of that value pool. For such a value pool to which the change goes, with its
+notes as the only source class, the condition does not depend on the input totals, when rule V0
+holds and the spend counts and the input totals agree.
 
 ### Candidate with more value
 
@@ -1173,9 +1192,7 @@ that it needs. The spend counts and the input totals of `c` agree.
 
 The spend counts and the input totals of `c'` agree, so `c'` has the input total 0 in each input
 class with the spend count 0. The sum of the input totals of `c'` is at most `MAX_MONEY`. In every
-input class without a value pool, `c'` has the input total of `c`: with more value in a transparent
-input class, rule V2 can fail in a value pool in the first stage of closure to which the change
-goes.
+input class without a value pool, `c'` has the input total of `c`.
 
 The properties of `c'` alone do not exclude a candidate `c` with a spend of the value 0, so the
 agreement of `c` is a separate hypothesis. In a lower-bound mode, if `c` is sufficient, then `c'` is
@@ -1298,10 +1315,10 @@ is sufficient in `m` exactly when the candidate of the most valuable notes for `
 (`MostValuableArrangement.exists_sufficient_iff`). Without that bound the converse direction is
 false, because the most valuable notes for `n` then hold fewer notes.
 
-The dominance can fail in a change mode that is not a lower-bound mode, for an admissible candidate
-that is not sufficient, and when the eligible notes and these outputs are worth more than
-`MAX_MONEY` in all. It need not fail there: when only one selection has the note counts `n`, the
-candidate of the most valuable notes is the candidate of that selection.
+The dominance can fail for an admissible candidate that is not sufficient, and when the eligible
+notes and these outputs are worth more than `MAX_MONEY` in all. It need not fail there: when only
+one selection has the note counts `n`, the candidate of the most valuable notes is the candidate of
+that selection.
 
 ### One more note
 

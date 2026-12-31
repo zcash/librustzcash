@@ -24,8 +24,8 @@ open InputSelection
 open InputSelection.Examples.PoolSetFixtures (notIronwood)
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 rejectSettings onlyPool ironwoodOne orchardOne saplingOne ironwoodSplit oneNote
-    twoNotes nu8Context nu8MemoContext orchardChangeContext orchardSourceContext countsOf
-    saplingPayment FormsHold)
+    twoNotes nu8Context nu8MemoContext orchardChangeContext countsOf saplingPayment
+    FormsHold)
 
 /-! ## A context with the closure states from NU8 -/
 
@@ -92,10 +92,18 @@ example :
 
 /-! ## Rule V2 alone fails -/
 
+/-- The context `orchardChangeContext` with one change output in Orchard listed for every source
+summary with the source value pool Orchard, also beside another source class. Orchard is in the
+first stage of closure, so this context breaks the guarantee
+`RuleContext.ListedFirstStageOnlySource`. The examples use it for candidates with change in Orchard
+and an input from outside Orchard, for which rule V2 fails. -/
+def orchardSourceContext : RuleContext :=
+  { orchardChangeContext with
+    changeModes := fun src => if src.pools .orchard then [orchardOne] else [] }
+
 /-- Rule V2 alone fails. In `orchardSourceContext`, the change goes to Orchard, which is in the
 first stage of closure. With a note of 20,000 in Orchard and a note of 50,000 in Ironwood, the
-surplus is 20,000. The input total 50,000 of Ironwood is not less than the payment of 40,000 plus
-the mode fee 10,000. -/
+surplus is 20,000. The note of Ironwood is an input from outside Orchard. -/
 example :
     let c := twoNotes .orchard 20_000 .ironwood 50_000
     RuleV3 orchardSourceContext c orchardOne ∧
@@ -262,59 +270,51 @@ example :
       ¬ RuleV3 orchardChangeContext (oneNote .ironwood 60_000) orchardOne := by
   decide
 
-/-- Form 3 holds in `orchardSourceContext`. With a note of 50,000 in Orchard and a note of 5,000 in
-Ironwood, the surplus is 5,000. The input total 5,000 of Ironwood is less than the value 50,000 that
-leaves the transaction apart from the payments in Orchard. The candidate is sufficient. -/
+/-- An input from outside Orchard in `orchardSourceContext`. With a note of 50,000 in Orchard and a
+note of 5,000 in Ironwood, the surplus is 5,000, and with one of 60,000 in Ironwood, it is 60,000.
+Rules V3 and V0 hold for both candidates. The change goes to Orchard, and the note of Ironwood is an
+input from outside Orchard. So the condition of form 2 does not hold, and rule V2 fails, for both
+values of that note. -/
 example :
-    let c := twoNotes .orchard 50_000 .ironwood 5_000
-    orchardSourceContext.surplus c orchardOne = 5_000 ∧
-      FormsHold orchardSourceContext c orchardOne ∧
-      Sufficient orchardSourceContext c orchardOne := by
+    ∀ value ∈ [5_000, 60_000],
+      let c := twoNotes .orchard 50_000 .ironwood value
+      orchardSourceContext.surplus c orchardOne = value ∧
+        RuleV3 orchardSourceContext c orchardOne ∧
+        RuleV0 orchardSourceContext c orchardOne ∧
+        ¬ FormsHold orchardSourceContext c orchardOne ∧
+        ¬ orchardSourceContext.RuleV2Holds c orchardOne := by
   decide
 
-/-- Form 3 fails in `orchardSourceContext`. With a note of 50,000 in Orchard and a note of 60,000 in
-Ironwood, the surplus is 60,000. Rules V3 and V0 hold. The input total 60,000 of Ironwood is not
-less than 50,000, so the forms do not hold, and rule V2 fails. -/
-example :
-    let c := twoNotes .orchard 50_000 .ironwood 60_000
-    RuleV3 orchardSourceContext c orchardOne ∧
-      RuleV0 orchardSourceContext c orchardOne ∧
-      ¬ FormsHold orchardSourceContext c orchardOne ∧
-      ¬ orchardSourceContext.RuleV2Holds c orchardOne := by
-  decide
-
-/-- The same candidate. The failure of rule V2 follows by `ruleV2_iff_forms` from the failure of
-form 3. The hypotheses of that theorem hold for this candidate, although `orchardSourceContext` does
-not have the guarantees of `ruleV2_iff_forms_of_ruleV3`. -/
-example :
-    ¬ Admissible orchardSourceContext (twoNotes .orchard 50_000 .ironwood 60_000)
-      orchardOne := by
-  intro h
-  have hforms :=
-    (ruleV2_iff_forms (ruleV0_balance h.v0) (by decide) (by decide) (by decide)).mp
-      h.v2 .orchard rfl
-  obtain ⟨_, hchange⟩ := hforms
-  exact absurd (hchange rfl) (by decide)
+/-- The failure of rule V2 for such a candidate, for every value of the two notes, by
+`not_ruleV2At_of_outputCountIn_pos`: the change output is in Orchard, and the note of Ironwood is an
+input from outside Orchard. -/
+example (v w : Nat) :
+    ¬ Admissible orchardSourceContext (twoNotes .orchard v .ironwood w) orchardOne := fun h =>
+  not_ruleV2At_of_outputCountIn_pos (x := .orchard) rfl (by decide)
+    (show 0 < sumClassesExcept (twoNotes .orchard 0 .ironwood 0).counts _ by decide) _ _
+    (h.v2 .orchard)
 
 /-! ## The hypotheses about the candidate in `ruleV2_iff_forms_of_ruleV3` -/
 
 /-- Without the agreement of the spend counts and the input totals, the equivalence of
 `ruleV2_iff_forms_of_ruleV3` fails. The candidate has one spend in Orchard and no other spend, with
-the input total 0 in Orchard and 50,000 in Ironwood. The notes of Orchard are its only source class,
-so rule V3 holds for one change output in Orchard. The surplus is 0. The change output in Orchard is
-worth 0, so rule V2 holds. The input total 50,000 of Ironwood is not less than 50,000, so the forms
-do not hold. -/
+the input total 30,000 in Orchard and 50,000 in Ironwood. The notes of Orchard are its only source
+class, so rule V3 holds for one change output in Orchard. The surplus is 30,000. The candidate has
+no input from outside Orchard, and the payment of 40,000 plus the mode fee 10,000 leave the
+transaction, so the forms hold. The change output of 30,000 is not worth less than the input total
+of Orchard, so rule V2 does not hold. -/
 example :
     let c : Candidate :=
       { counts := countsOf 0 1 0
         totals := InputClass.ofPools (fun
+          | .orchard => 30_000
           | .ironwood => 50_000
           | _ => 0) 0 }
     orchardChangeContext.Guarantees ∧ ¬ c.CountsAgree ∧
       orchardChangeContext.SourcesUsable c ∧
       RuleV3 orchardChangeContext c orchardOne ∧ RuleV0 orchardChangeContext c orchardOne ∧
-      orchardChangeContext.RuleV2Holds c orchardOne ∧
-      ¬ FormsHold orchardChangeContext c orchardOne := by
+      ¬ orchardChangeContext.RuleV2Holds c orchardOne ∧
+      FormsHold orchardChangeContext c orchardOne := by
   decide
 
 /-- The context with the closure states from NU5 until NU6.3, in which Ironwood is not

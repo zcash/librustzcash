@@ -36,6 +36,15 @@ theorem ruleV2Holds_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule 
   have hF : ctx.modeFee m c.counts ≤ ctx.modeFee m c'.counts := by
     rw [hadd.counts_eq]
     exact hfee.modeFee_le_addOne m c.counts (.notes x)
+  have houtside : ∀ y, sumClassesExcept c.counts (.notes y) = 0 →
+      sumClassesExcept c'.counts (.notes y) = 0 := by
+    intro y h
+    refine sumClassesExcept_eq_zero fun j hj => ?_
+    have hzero := (sumClassesExcept_eq_zero_iff ..).mp h j hj
+    rw [hadd.counts_eq, SpendCounts.addOne_of_ne fun hjx => ?_]
+    · exact hzero
+    · rw [hjx] at hzero
+      omega
   intro y
   have hy : RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination
       (ctx.surplus c m) y := hv2 y
@@ -49,19 +58,16 @@ theorem ruleV2Holds_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule 
         exact (hagree.totals_pos_iff (.notes x)).mpr hpos
       have hsource' : 0 < c'.totals (.notes y) := Nat.lt_of_lt_of_le hsource
           (hadd.totals_le (.notes y))
-      have hrest : ∀ j, j ≠ .notes y → c'.totals j = c.totals j := by
-        intro j hj
-        apply hadd.total_of_ne j
-        rw [hxy]
-        exact hj
-      have hlt := (ruleV2At_forms2and3_iff hstate hd hsource hbal).mp hy
+      have hagree' := hadd.countsAgree_of_counts_pos hagree hpos
+      obtain ⟨hzero, hlt⟩ :=
+        (ruleV2At_form2_iff hstate hd hsource (fun k => (hagree k).mp) hbal).mp hy
       have hmono : ctx.payouts.outflowExcept (ctx.modeFee m c.counts) y ≤
           ctx.payouts.outflowExcept (ctx.modeFee m c'.counts) y := by
         unfold Payouts.outflowExcept
         omega
-      rw [ruleV2At_forms2and3_iff hstate hd hsource' hbal', sumClassesExcept_congr hrest]
-      omega
-    · exact ruleV2At_form1_of_totals_le hstate hd (hadd.totals_le (.notes y)) hy
+      exact (ruleV2At_form2_iff hstate hd hsource' (fun k => (hagree' k).mp) hbal').mpr
+        ⟨houtside y hzero, Nat.lt_of_lt_of_le hlt hmono⟩
+    · exact ruleV2At_form1_of_totals_le hstate hd (houtside y) (hadd.totals_le (.notes y)) hy
   · refine ruleV2At_of_ne_firstStage hstate (fun hn => ?_) hy
     have hyx : y ≠ x := by
       intro hyx
@@ -111,16 +117,16 @@ Conclusion: if `c` is sufficient in `m`, then `c'` is sufficient in `m`. The cha
 `m` is a lower-bound mode for `c'` too (`lowerBoundMode_iff_of_counts_eq_addOne`).
 
 Under the fee rule, two facts about the mode fee hold. First, the mode fee of `c'` is at least the
-mode fee of `c` (`RuleContext.HasModeFee.modeFee_le_addOne`). Forms 2 and 3 share the inequality
-`sumClassesExcept t (.notes x) < po.outflowExcept fee x` (`ruleV2At_forms2and3_iff`). When the
-change goes to `x` and `x` is in the first stage of closure, the left side of the inequality is the
-same for `c` and for `c'`, and the right side for `c'` is at least the right side for `c` by the
-first fact, so rule V2 holds for `c'` in `x`. Second, the mode fee of `c'` is at most the mode fee
-of `c` plus the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). With `rule.floor ≤ v`, the
-surplus of `c'` is then at least the surplus of `c` (`surplus_le_of_addInput`): the surplus does not
-fall. When the note is worth more than the floor, the surplus of `c'` is greater than the surplus of
-`c` (`surplus_lt_of_addInput`). Rule V0, rule V1 and the change threshold hold for `c'` by the
-second fact. -/
+mode fee of `c` (`RuleContext.HasModeFee.modeFee_le_addOne`). Form 2 of rule V2 has the condition
+`0 < po.outflowExcept fee x` (`ruleV2At_form2_iff`). When the change goes to `x` and `x` is in the
+first stage of closure, neither `c` nor `c'` has an input from outside `x`, and the value on the
+right side for `c'` is at least that for `c` by the first fact, so rule V2 holds for `c'` in `x`.
+Second, the mode fee of `c'` is at most the mode fee of `c` plus the floor
+(`LayoutContext.modeFeeUnder_addOne_le_of_pos`). With `rule.floor ≤ v`, the surplus of `c'` is then
+at least the surplus of `c` (`surplus_le_of_addInput`): the surplus does not fall. When the note is
+worth more than the floor, the surplus of `c'` is greater than the surplus of `c`
+(`surplus_lt_of_addInput`). Rule V0, rule V1 and the change threshold hold for `c'` by the second
+fact. -/
 theorem sufficient_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {c c' : Candidate} {m : ChangeMode} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
     (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hadd : c.AddsInput c' (.notes x) v)

@@ -81,8 +81,12 @@ theorem Selection.not_ruleV2At_of_allNotes {ctx : RuleContext} {lctx : LayoutCon
       (fun k hk _ => Selection.totals_eq_of_pool?_eq_none _ _ hk) j
     have hyx : y ≠ x := fun h => hy (congrArg InputClass.notes h)
     rw [hzero s y hyx, hzero E.allNotes y hyx]
-  rw [ruleV2At_forms2and3_iff hx hdest (hpos E.allNotes hnotes) (ruleV0_balance hv0A)] at hA
-  rw [ruleV2At_forms2and3_iff hx hdest (hpos s (hsome x hsx)) (ruleV0_balance hv0)]
+  rw [ruleV2At_form2_iff hx hdest (hpos E.allNotes hnotes)
+    (fun k => (E.allNotes.countsAgree_candidate k).mp) (ruleV0_balance hv0A),
+    E.allNotes.countsAgree_candidate.sumClassesExcept_eq_zero_iff] at hA
+  rw [ruleV2At_form2_iff hx hdest (hpos s (hsome x hsx))
+    (fun k => (s.countsAgree_candidate k).mp) (ruleV0_balance hv0),
+    s.countsAgree_candidate.sumClassesExcept_eq_zero_iff]
   have hfeeLe : ctx.modeFee m s.candidate.counts ≤ ctx.modeFee m E.allNotes.candidate.counts := by
     rw [hfee.modeFee_eq, hfee.modeFee_eq]
     exact LayoutContext.modeFeeUnder_le_of_counts_le (Candidate.ofNotes_counts_le s.counts_le _)
@@ -170,9 +174,9 @@ theorem closedPoolDeposit_facts_of_mem_allNotesCalls (hagree : lists.AgreesWith 
       firstStage := hfirst
       changePoolEq := hdest
       kindEq := fun hg => ?_
-      outflowLe := fun hg => Nat.le_of_not_lt fun hlt =>
+      outflowLe := fun hg => Nat.le_trans (Nat.le_of_not_lt fun hlt =>
         hfail ((ruleV2Holds_iff_of_changePool_firstStage (hg.rules e.attempt.kind) hagreeC husable
-          hv3 hv0 (hfirst hg) (hdest hg)).mpr hlt x)
+          hv3 hv0 (hfirst hg) (hdest hg)).mpr hlt x)) (Nat.zero_le _)
       selections := fun hg honly s hsome hv0s => ?_ }
   · cases hk : e.attempt.kind with
     | general => rfl

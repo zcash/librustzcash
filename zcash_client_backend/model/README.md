@@ -175,7 +175,7 @@ definitions in the table. A reader can leave the proofs out.
 | 2 | [`Candidate.lean`](InputSelection/Candidate.lean) | `Candidate`, `Candidate.CountsAgree`, `Candidate.TotalsLe` | the two fields of `Candidate`: spend counts and input totals |
 | 3 | [`Mode.lean`](InputSelection/Mode.lean) | `ChangeMode`, `Successor` | the constructors of `ChangeMode`, then `ChangeMode.IsSplit` |
 | 4 | [`RuleContext.lean`](InputSelection/RuleContext.lean) | `RuleContext`, `RuleContext.Guarantees` | the fields of `RuleContext`, among them the closure states, the payouts and the settings of rule V1 |
-| 5 | [`RuleV2.lean`](InputSelection/RuleV2.lean) | `RuleV2At`, `RuleV2`, `RuleV2Forms` | `RuleV2At`: the rule of the closure state in one value pool |
+| 5 | [`RuleV2.lean`](InputSelection/RuleV2.lean) | `RuleV2At`, `RuleV2`, `RuleV2Forms` | `RuleV2At`: the rule of the closure state in one value pool. The two forms for a value pool in the first stage of closure are `ruleV2At_form1_iff` and `ruleV2At_form2_iff` |
 | 6 | [`RuleV1.lean`](InputSelection/RuleV1.lean) | `DustAction`, `ChangeSettings`, `ruleV1` | `ruleV1_one_eq`: the table of the rule for one shielded change output. The rule for transparent change is in [`TransparentRuleV1.lean`](InputSelection/TransparentRuleV1.lean) |
 | 7 | [`Admissible.lean`](InputSelection/Admissible.lean) | `Admissible`, `Sufficient` | `Admissible`: all rules together. Rules V0 and V3 are in [`Surplus.lean`](InputSelection/Surplus.lean) |
 | 8 | [`Balance.lean`](InputSelection/Balance.lean) | `balanceInMode`, `ModeError`, `TransactionBalance` | the doc comment of `balanceInMode`: the tests in their order, with the error of each |

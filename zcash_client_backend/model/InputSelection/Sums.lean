@@ -97,6 +97,15 @@ theorem sumClassesExcept_eq_zero {f : InputClass → Nat} {k : InputClass}
     (h : ∀ j, j ≠ k → f j = 0) : sumClassesExcept f k = 0 :=
   ListSum.sum_map_ite_eq_zero h InputClass.all
 
+/-- The sum of `f` over the input classes other than `k` is 0 exactly when `f j = 0` for every input
+class `j` other than `k`. -/
+theorem sumClassesExcept_eq_zero_iff (f : InputClass → Nat) (k : InputClass) :
+    sumClassesExcept f k = 0 ↔ ∀ j, j ≠ k → f j = 0 := by
+  refine ⟨fun h j hj => ?_, sumClassesExcept_eq_zero⟩
+  have hle := le_sumClasses (fun j => if j = k then 0 else f j) j
+  rw [ite_eq_right hj] at hle
+  exact Nat.eq_zero_of_le_zero (Nat.le_trans hle (Nat.le_of_eq h))
+
 /-- If `g` equals `f` at every input class other than `k`, and `g k = f k + v`, then the sum of
 `g` over all input classes is the sum of `f` over all input classes plus `v`. -/
 theorem sumClasses_eq_add_of_eq_add {f g : InputClass → Nat} {k : InputClass} {v : Nat}

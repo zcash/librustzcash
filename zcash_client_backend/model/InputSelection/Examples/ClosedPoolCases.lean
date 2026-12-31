@@ -94,10 +94,9 @@ def freeOrchardContext : RuleContext :=
   { orchardChangeContext with payouts := noPayouts, modeFee := fun _ _ => 0 }
 
 /-- Change in Orchard, in the first stage of closure, by `ruleV2Holds_iff_of_changePool_firstStage`.
-The candidate has one note of 60,000 in Orchard and no other input, so the input totals of the other
-input classes sum to 0. In `orchardChangeContext`, rule V2 holds, because 0 is less than the payment
-of 40,000 plus the mode fee 10,000. In `freeOrchardContext`, the payouts and the mode fee are worth
-0 together, and rule V2 fails. -/
+The candidate has one note of 60,000 in Orchard and no other input. In `orchardChangeContext`, rule
+V2 holds, because 0 is less than the payment of 40,000 plus the mode fee 10,000. In
+`freeOrchardContext`, the payouts and the mode fee are worth 0 together, and rule V2 fails. -/
 example :
     orchardChangeContext.RuleV2Holds (oneNote .orchard 60_000) orchardOne ∧
       ¬ freeOrchardContext.RuleV2Holds (oneNote .orchard 60_000) orchardOne :=
@@ -181,14 +180,16 @@ example :
 
 /-- The result for the payment of 1. The function for a request returns a result with one change
 output of 19,999 in Ironwood. By `SearchContext.runRequest_result_closureRules` for that result, the
-rule of the first stage of closure holds for the note of 20,000 that the transaction spends in
-Ironwood and for that change output, and the request has no payment in Ironwood. -/
+rule of the first stage of closure holds for the note of 20,000 that the wallet spends in Ironwood,
+no input from outside Ironwood, and that change output, and the request has no payment in Ironwood.
+-/
 example :
     ((closedChangeSearch 1).runRequest (oneIronwood 20_000)).map SearchRun.outcome =
         .ok (.result generalIronwood (notesOf [] [] [note 20_000 0]) ironwoodOne
           { changeValues := [zat 19_999], feePaid := zat 0 }) ∧
       Closure.firstStage.Rule
-        { spendCount := 1, spendValue := 20_000, outputCount := 1, outputValue := 19_999 } ∧
+        { spendCount := 1, spendValue := 20_000, outsideCount := 0, outputCount := 1
+          outputValue := 19_999 } ∧
       (closedChangeSearch 1).payouts.paymentCount .ironwood = 0 := by
   have ho : ((closedChangeSearch 1).runRequest (oneIronwood 20_000)).map SearchRun.outcome =
       .ok (.result generalIronwood (notesOf [] [] [note 20_000 0]) ironwoodOne

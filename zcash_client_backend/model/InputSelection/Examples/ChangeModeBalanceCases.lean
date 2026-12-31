@@ -308,9 +308,10 @@ example :
 
 /-- Rule V2 fails in Sapling, which is in the first stage of closure, by a payment of 20,000 there.
 The candidate has 20,000 in Sapling and 50,000 in Ironwood, and pays the two payments and the fee
-exactly. The payment in Sapling is not less than the input total of Sapling. With 20,001 in Sapling
-and 49,999 in Ironwood, the result is a balance. A request with these payouts does not pass the
-checks of a request (`RuleContext.NoClosedPoolPayment`). -/
+exactly. The note of Ironwood is an input from outside Sapling. With 20,001 in Sapling and 49,999 in
+Ironwood, the payment in Sapling is worth less than the input total of Sapling, and the error is the
+same. A request with these payouts does not pass the checks of a request
+(`RuleContext.NoClosedPoolPayment`). -/
 example :
     let ctx := { contextWith (standard .reject) noChangeThenIronwood with
       payouts := { nu8Context.payouts with
@@ -322,7 +323,7 @@ example :
         .error (.closedPoolDeposit .sapling) ∧
       balanceInMode ctx noChangeThenIronwood (saplingAndIronwood (zat 20_001) (zat 49_999)) fee
           aux =
-        .ok { changeValues := [], feePaid := zat 10_000 } := by
+        .error (.closedPoolDeposit .sapling) := by
   decide
 
 /-- Rule V2 fails in Ironwood, which is not active, by a spend there. The closure states are those

@@ -35,15 +35,31 @@ example : PoolClosures.stricter fromNU6_3 fromNU8 = fromNU8 := by decide
 spend worth 5. -/
 example :
     Closure.firstStage.Rule
-      { spendCount := 1, spendValue := 5, outputCount := 1, outputValue := 4 } := by
+      { spendCount := 1, spendValue := 5, outsideCount := 0
+        outputCount := 1, outputValue := 4 } := by
   decide
 
-/-- For one output and one spend of equal positive value, the outputs are worth at most
-the spends, which is the condition of ZIP 219, but the rule of the first stage of
+/-- With an input from outside the value pool, the rule of the first stage of closure does not hold
+for an output, whatever its value is: not for one worth 4 against one spend worth 5, and not for one
+of the value zero. The rule holds for a spend without an output. -/
+example :
+    (¬ Closure.firstStage.Rule
+        { spendCount := 1, spendValue := 5, outsideCount := 1
+          outputCount := 1, outputValue := 4 }) ∧
+      (¬ Closure.firstStage.Rule
+        { spendCount := 1, spendValue := 5, outsideCount := 1
+          outputCount := 1, outputValue := 0 }) ∧
+      Closure.firstStage.Rule
+        { spendCount := 1, spendValue := 5, outsideCount := 1
+          outputCount := 0, outputValue := 0 } := by
+  decide
+
+/-- For one output and one spend of equal positive value and no input from outside, the outputs are
+worth at most the spends, which is the condition of ZIP 219, but the rule of the first stage of
 closure does not hold. -/
 example :
     let u : PoolUsage :=
-      { spendCount := 1, spendValue := 5, outputCount := 1, outputValue := 5 }
+      { spendCount := 1, spendValue := 5, outsideCount := 0, outputCount := 1, outputValue := 5 }
     u.outputValue ≤ u.spendValue ∧ ¬ Closure.firstStage.Rule u := by
   decide
 
@@ -51,27 +67,33 @@ example :
 spend and one output of the value zero. -/
 example :
     Closure.firstStage.Rule
-        { spendCount := 0, spendValue := 0, outputCount := 0, outputValue := 0 } ∧
+        { spendCount := 0, spendValue := 0, outsideCount := 0
+          outputCount := 0, outputValue := 0 } ∧
       Closure.firstStage.Rule
-        { spendCount := 0, spendValue := 0, outputCount := 1, outputValue := 0 } := by
+        { spendCount := 0, spendValue := 0, outsideCount := 0
+          outputCount := 1, outputValue := 0 } := by
   decide
 
 /-- The rule of the second stage of closure does not hold for one output of the value
 zero, and holds for a spend with no output. -/
 example :
     ¬ Closure.secondStage.Rule
-        { spendCount := 0, spendValue := 0, outputCount := 1, outputValue := 0 } ∧
+        { spendCount := 0, spendValue := 0, outsideCount := 0
+          outputCount := 1, outputValue := 0 } ∧
       Closure.secondStage.Rule
-        { spendCount := 1, spendValue := 5_000, outputCount := 0, outputValue := 0 } := by
+        { spendCount := 1, spendValue := 5_000, outsideCount := 0
+          outputCount := 0, outputValue := 0 } := by
   decide
 
 /-- The rule of the state "not active" holds for no spend and no output, and does not
 hold for one spend with no output. -/
 example :
     Closure.notActive.Rule
-        { spendCount := 0, spendValue := 0, outputCount := 0, outputValue := 0 } ∧
+        { spendCount := 0, spendValue := 0, outsideCount := 0
+          outputCount := 0, outputValue := 0 } ∧
       ¬ Closure.notActive.Rule
-        { spendCount := 1, spendValue := 5_000, outputCount := 0, outputValue := 0 } := by
+        { spendCount := 1, spendValue := 5_000, outsideCount := 0
+          outputCount := 0, outputValue := 0 } := by
   decide
 
 end InputSelection.Examples.ClosureStates

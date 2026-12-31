@@ -3183,7 +3183,7 @@
       "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
     },
     {
-      "name": "ChangeModeBalanceCases, no change output, rule V2: payment in Sapling less than its input total",
+      "name": "ChangeModeBalanceCases, no change output, rule V2: payment in Sapling less than its input total, beside an Ironwood note",
       "entry": "balanceInMode",
       "input": {
         "context": {
@@ -3254,7 +3254,7 @@
         "fee": 10000,
         "auxiliaryFee": 15000
       },
-      "expected": {"ok": {"changeValues": [], "feePaid": 10000}}
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
     },
     {
       "name": "ChangeModeBalanceCases, no change output, rule V2: spend in Ironwood, which is not active",

@@ -77,9 +77,9 @@ theorem runRequest_result_sound {r : SearchRun} {a : Attempt} {notes : Pool → 
 is the attempt, `c` is the candidate, `m` is the change mode, and `b` is the balance. The structure
 holds five facts, for the change destination of `m` and the change that `b` returns:
 
-* for every value pool `x`, the rule of the closure state of `x` holds for the spends of `c` in `x`
-  and the outputs of the transaction in `x`: the payments in `x`, and the change outputs, worth the
-  change of `b`, when the change goes to `x`;
+* for every value pool `x`, the rule of the closure state of `x` holds for the spends of `c` in `x`,
+  the inputs of `c` from outside `x`, and the outputs of the transaction in `x`: the payments in
+  `x`, and the change outputs, worth the change of `b`, when the change goes to `x`;
 * in every value pool in the first stage of closure, the request has no payment;
 * in every value pool in the second stage of closure, the request has no payment and the change
   does not go there;
@@ -92,6 +92,7 @@ structure ClosureRuleFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m
   rules : ∀ x, (sc.closures x).Rule
     { spendCount := c.counts (.notes x)
       spendValue := c.totals (.notes x)
+      outsideCount := sumClassesExcept c.counts (.notes x)
       outputCount := sc.payouts.outputCountIn m.destination x
       outputValue :=
         sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x }
@@ -104,7 +105,7 @@ structure ClosureRuleFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m
   notActive : ∀ x, sc.closures x = .notActive →
     c.counts (.notes x) = 0 ∧ sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x
   /-- The forms of rule V2 hold. -/
-  forms : RuleV2Forms sc.closures c.totals sc.payouts m.destination
+  forms : RuleV2Forms sc.closures c.counts c.totals sc.payouts m.destination
     ((sc.attemptContext a).modeFee m c.counts)
 
 /-- The closure rules for a call that returns a balance. Let the fixed context have the guarantees,
@@ -198,8 +199,8 @@ Conclusion, for the candidate `Candidate.ofNotes notes a.outputs`, the change de
 the change that the balance `b` returns:
 
 * for every value pool `x`, the rule of the closure state of `x` holds for the spends of the
-  candidate in `x` and the outputs of the transaction in `x`: the payments in `x`, and the change
-  outputs, worth the change of `b`, when the change goes to `x`;
+  candidate in `x`, its inputs from outside `x`, and the outputs of the transaction in `x`: the
+  payments in `x`, and the change outputs, worth the change of `b`, when the change goes to `x`;
 * in every value pool in the first stage of closure, the request has no payment;
 * in every value pool in the second stage of closure, the request has no payment and the change does
   not go there;
@@ -213,6 +214,7 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
     (∀ x, (sc.closures x).Rule
       { spendCount := (Candidate.ofNotes notes a.outputs).counts (.notes x)
         spendValue := (Candidate.ofNotes notes a.outputs).totals (.notes x)
+        outsideCount := sumClassesExcept (Candidate.ofNotes notes a.outputs).counts (.notes x)
         outputCount := sc.payouts.outputCountIn m.destination x
         outputValue :=
           sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x }) ∧
@@ -222,7 +224,8 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
     (∀ x, sc.closures x = .notActive →
       (Candidate.ofNotes notes a.outputs).counts (.notes x) = 0 ∧ sc.payouts.paymentCount x = 0 ∧
         changePool m.destination ≠ some x) ∧
-    RuleV2Forms sc.closures (Candidate.ofNotes notes a.outputs).totals sc.payouts m.destination
+    RuleV2Forms sc.closures (Candidate.ofNotes notes a.outputs).counts
+      (Candidate.ofNotes notes a.outputs).totals sc.payouts m.destination
       ((sc.attemptContext a).modeFee m (Candidate.ofNotes notes a.outputs).counts) := by
   obtain ⟨_, _, ha, hsound, _⟩ := runRequest_result_sound hagree h hr
   have hf := ProposalSound.closureRules hg ha hsound

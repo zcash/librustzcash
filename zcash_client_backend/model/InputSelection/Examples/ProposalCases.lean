@@ -9,8 +9,7 @@ Most examples use the fixed context `requestSearch` of the module `Fixtures`: ev
 one payment of 40,000 in Ironwood, the dust action `reject` with the policy dust threshold 5,000,
 the division in equal parts, the fixed fee 10,000, the default limits, and one change output in
 Ironwood for every attempt. It has the guarantees. The fixed contexts of this module change some of
-its values or of the values of `evalSearch` of the module `Fixtures`. Each but `closedOrchardSearch`
-has the guarantees (`maxNoteSearch_guarantees`, `limitTwoSearch_guarantees`,
+its values. Each has the guarantees (`maxNoteSearch_guarantees`, `limitTwoSearch_guarantees`,
 `orderSearch_guarantees`). The full request with a split in the first stage of closure uses the
 fixed context `closedSourcesSearch` of the module `SplitFixtures`, which has the guarantees too.
 `decide` evaluates the function for a request, the evaluation of a candidate and the choice of the
@@ -37,10 +36,6 @@ The examples of the module:
 * the change modes with one change output in another order than the list of the attempt, over which
   the choice ends with the error of the fee rule for the candidate of a passing evaluation
   (`orderSearch`);
-* for one candidate in one attempt, a split in a value pool in the first stage of closure whose
-  change mode with one change output fails rule V2, so that the change of the choice goes to another
-  value pool than the change of the evaluation, in a fixed context without the guarantees
-  (`closedOrchardSearch`);
 * a full request with Sapling and Orchard in the first stage of closure, whose result has one change
   output in Orchard, the only source value pool, and whose unswept proposal has two
   (`closedSourcesSearch`), with the theorems `SearchContext.chooseChangeMode_passes_split` and
@@ -57,7 +52,7 @@ namespace InputSelection.Examples.ProposalCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood
-    ironwoodAttempt evalSearch partialContext_validEstimate stylesFromNU6_3 defaultLimits)
+    ironwoodAttempt partialContext_validEstimate stylesFromNU6_3 defaultLimits)
 open InputSelection.Examples.SplitFixtures
   (splitOutputs splitOf closedSourcesSearch hundredOrchardLists orchardAttempt orchardSplitEleven)
 
@@ -294,63 +289,6 @@ example :
       ¬ ListWithSplits [ironwoodOne, saplingOne] [saplingOne, ironwoodOne] ∧
       orderSearch.chooseChangeMode ironwoodAttempt maxNoteCandidate [saplingOne, ironwoodOne] =
         .error .feeUnavailable := by
-  decide
-
-/-! ## A split in another value pool of the change -/
-
-/-- Two change outputs in Orchard with the least values 10,000 and 10,000. -/
-def orchardSplit : ChangeMode := splitOf .orchard [10_000, 10_000]
-
-/-- The fixed context `evalSearch` of the module `Fixtures`, with Orchard in the first stage of
-closure and the standard ZIP 317 rule with the marginal fee 5,000, and a change strategy that lists
-one change output in Orchard and then one in Ironwood for every attempt of the kind `general` with
-Orchard as a source value pool. For every other attempt it lists one change output in Ironwood. -/
-def closedOrchardSearch : SearchContext :=
-  { evalSearch with
-    listedModes := fun k src => match k with
-      | .paymentPool => [ironwoodOne]
-      | .general => if src.pools .orchard then [orchardOne, ironwoodOne] else [ironwoodOne] }
-
-/-- The fixed context `closedOrchardSearch` does not have the guarantees: its change strategy lists
-change in Orchard, in the first stage of closure, also beside another source class. -/
-example : ¬ closedOrchardSearch.Guarantees := fun h =>
-  absurd (h.rules .general).listedFirstStageOnlySource (by decide)
-
-/-- The attempt of the kind `general` with the source value pools Orchard and Ironwood and the
-unlocked lock class alone. -/
-def orchardIronwood : Attempt :=
-  { sources := PoolSet.ofBools false true true
-    locks := { preferred := .unlocked, both := false }
-    kind := .general }
-
-/-- The candidate of an Orchard note of 30,000 and an Ironwood note of 60,000. -/
-def orchardIronwoodCandidate : Candidate :=
-  Candidate.ofNotes (notesOf [] [note 30_000 0] [note 60_000 1])
-
-/-- A split in another value pool of the change, for one candidate. With one change output in
-Orchard, the transaction has four logical actions and the fee 20,000. Rule V2 fails for Orchard: the
-Ironwood input total 60,000 is not less than the payment 40,000 plus the fee 20,000. The evaluation
-passes with one change output in Ironwood. With two change outputs in Orchard, the transaction has
-five logical actions and the fee 25,000, and rule V2 holds for Orchard: 60,000 is less than 65,000.
-The choice returns the split in Orchard. So the change of the choice goes to Orchard, and the change
-of the evaluation goes to Ironwood. The Orchard outputs of 25,000 are less than the Orchard input
-total of 30,000.
-
-The example compares an evaluation and a choice for one candidate in one attempt. It is not a result
-of the search over the attempts: with these two notes alone, the attempt in the value pool of the
-payments already has a result in Ironwood. The fixture lists Orchard, a value pool in the first
-stage of closure, beside the source value pool Ironwood. No fixed context with the guarantees has
-such a list. -/
-example :
-    (closedOrchardSearch.evaluate orchardIronwood orchardIronwoodCandidate .empty).outcome =
-        .passes ironwoodOne { changeValues := [zat 30_000], feePaid := zat 20_000 } ∧
-      closedOrchardSearch.balanceCall orchardIronwood orchardIronwoodCandidate orchardOne =
-        .fails (.closedPoolDeposit .orchard) ∧
-      ListWithSplits [orchardOne, ironwoodOne] [orchardSplit, orchardOne, ironwoodOne] ∧
-      closedOrchardSearch.chooseChangeMode orchardIronwood orchardIronwoodCandidate
-          [orchardSplit, orchardOne, ironwoodOne] =
-        .passes orchardSplit
-          { changeValues := [zat 12_500, zat 12_500], feePaid := zat 25_000 } := by
   decide
 
 /-! ## A full request with a split in the first stage of closure -/
