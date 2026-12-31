@@ -275,7 +275,9 @@ example :
           resultBalance threePlan).notes).counts).shielded .sapling =
       (sweepSearch.layout.layout (sweepSearch.attemptContext payIronwood) ironwoodOne
         (Candidate.ofNotes resultNotes).counts).shielded .sapling :=
-  (SearchContext.sweep_layoutHolds (by decide)).shielded_eq (by decide)
+  (SearchContext.sweep_layoutHolds (sc := sweepSearch) (splitsOf := noSplits) (a := payIronwood)
+    (notes := resultNotes) (mu := ironwoodOne) (bu := resultBalance) (plan := threePlan)
+    (by decide)).shielded_eq (by decide) (by decide)
 
 /-- The change outside the managed value pool, by `SweepPlan.LayoutHolds.changePool_eq_some_iff`
 and `SweepPlan.LayoutHolds.changeCountIn_eq`: in the proposal of the sweep of `otherPlan`, the

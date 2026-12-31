@@ -133,26 +133,26 @@ theorem counts_mul_classSize_le_sizeEstimate {lctx : LayoutContext}
 
 /-! ### The size estimate does not fall when the counts grow -/
 
-/-- The size estimate does not fall when the spend counts or the number of change outputs
-grow. Let the size estimate satisfy `EstimateMonotone`, let `counts k ≤ counts' k` for
-every input class `k`, and let `a.count ≤ b.count`. Then the size estimate of the layout
-with the change outputs `a` in `y` and the spend counts `counts` is at most that with the
+/-- The size estimate does not fall when the spend counts or the number of change outputs grow and
+the source classes stay the same. Let the size estimate satisfy `EstimateMonotone`, let
+`LeSameSources counts counts'` hold, and let `a.count ≤ b.count`. Then the size estimate of the
+layout with the change outputs `a` in `y` and the spend counts `counts` is at most that with the
 change outputs `b` in `y` and the spend counts `counts'`. -/
 theorem sizeEstimate_layout_le {lctx : LayoutContext} {counts counts' : SpendCounts}
     {a b : ChangeOutputs} (hmono : lctx.EstimateMonotone)
-    (hcounts : ∀ k, counts k ≤ counts' k) (hab : a.count ≤ b.count) (ctx : RuleContext)
+    (hcounts : LeSameSources counts counts') (hab : a.count ≤ b.count) (ctx : RuleContext)
     (y : Pool) :
     lctx.sizeEstimate (lctx.layout ctx (.shielded y a) counts) ≤
       lctx.sizeEstimate (lctx.layout ctx (.shielded y b) counts') :=
   hmono _ _ (layout_numbersLe hcounts hab lctx ctx y)
 
-/-- In a fixed change mode, the size estimate does not fall when the spend counts grow. Let
-the size estimate satisfy `EstimateMonotone`. If `counts k ≤ counts' k` for every input
-class `k`, then the size estimate of the layout with `counts` is at most that with
-`counts'`. -/
+/-- In a fixed change mode, the size estimate does not fall when the spend counts grow and the
+source classes stay the same. Let the size estimate satisfy `EstimateMonotone`. If
+`LeSameSources counts counts'` holds, then the size estimate of the layout with `counts` is at most
+that with `counts'`. -/
 theorem sizeEstimate_layout_le_of_counts_le {lctx : LayoutContext}
     {counts counts' : SpendCounts} (hmono : lctx.EstimateMonotone)
-    (hcounts : ∀ k, counts k ≤ counts' k) (ctx : RuleContext) (m : ChangeMode) :
+    (hcounts : LeSameSources counts counts') (ctx : RuleContext) (m : ChangeMode) :
     lctx.sizeEstimate (lctx.layout ctx m counts) ≤
       lctx.sizeEstimate (lctx.layout ctx m counts') :=
   hmono _ _ (layout_numbersLe_of_counts_le hcounts lctx ctx m)
@@ -167,7 +167,7 @@ theorem sizeEstimate_layout_le_of_count_le {lctx : LayoutContext} {a b : ChangeO
     (y : Pool) (counts : SpendCounts) :
     lctx.sizeEstimate (lctx.layout ctx (.shielded y a) counts) ≤
       lctx.sizeEstimate (lctx.layout ctx (.shielded y b) counts) :=
-  sizeEstimate_layout_le hmono (fun _ => Nat.le_refl _) hab ctx y
+  sizeEstimate_layout_le hmono (.refl counts) hab ctx y
 
 end LayoutContext
 

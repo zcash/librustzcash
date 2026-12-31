@@ -102,9 +102,9 @@ example :
         (.transparent otherCoinbase)) = true := by
   decide
 
-/-- Smaller spend counts are within the limits of the request when greater ones are, by
-`AllFundsRequest.withinLimits_of_le`. -/
-example (counts counts' : SpendCounts) (hle : ∀ k, counts k ≤ counts' k)
+/-- Smaller spend counts with the same source classes are within the limits of the request when
+greater ones are, by `AllFundsRequest.withinLimits_of_le`. -/
+example (counts counts' : SpendCounts) (hle : LeSameSources counts counts')
     (hmono : (shieldCoinbase 1).context.layout.EstimateMonotone)
     (h : (shieldCoinbase 1).withinLimits counts' = true) :
     (shieldCoinbase 1).withinLimits counts = true :=

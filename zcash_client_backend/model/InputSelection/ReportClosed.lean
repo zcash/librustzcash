@@ -9,9 +9,9 @@ the value pool from the first entry of the all-notes calls whose result is the e
 
 * Rule V2 for a selection, in a rule context with the mode fee under a fee rule. Let `x` be a value
   pool in the first stage of closure, and let the change go to `x`. Let the payouts with the ZIP 233
-  amount, plus the mode fee of the candidate of all eligible notes of an attempt, be 0. Then rule V2
-  fails at `x` for every selection of the eligible notes with a note in `x`
-  (`Selection.not_ruleV2At_of_outflow_eq_zero`).
+  amount, plus the mode fee of the candidate of all eligible notes of an attempt with the source
+  value pool `x`, be 0. Then rule V2 fails at `x` for every selection of the eligible notes with a
+  note in each source value pool of the attempt (`Selection.not_ruleV2At_of_outflow_eq_zero`).
 * An entry with the error `ModeError.closedPoolDeposit` at `x`, for lists that agree with the view
   and pass the test of the range: the candidate of all eligible notes of its attempt passes rule V0
   in its change mode, and rule V2 fails at `x` and holds at every value pool before `x`
@@ -42,8 +42,9 @@ namespace InputSelection
 
 Hypotheses: `ctx` has the mode fee under `rule`; the value pool `x` is in the first stage of
 closure; the change of `m` goes to `x`; `E` holds the eligible notes of an attempt over the floor
-`floor`; the payouts with the ZIP 233 amount, plus the mode fee in `m` of the candidate of all
-eligible notes, are 0; and the selection `s` of `E` holds a note in `x`.
+`floor`, and `x` is a source value pool of the attempt; the payouts with the ZIP 233 amount, plus
+the mode fee in `m` of the candidate of all eligible notes, are 0; and the selection `s` of `E`
+holds a note in each source value pool of the attempt.
 
 Conclusion: rule V2 at the surplus fails at `x` for the candidate of `s` in `m`. -/
 theorem Selection.not_ruleV2At_of_outflow_eq_zero {ctx : RuleContext} {lctx : LayoutContext}
@@ -51,18 +52,20 @@ theorem Selection.not_ruleV2At_of_outflow_eq_zero {ctx : RuleContext} {lctx : La
     (hfee : ctx.HasModeFee lctx rule) (hx : ctx.closures x = .firstStage)
     (hdest : changePool m.destination = some x)
     (hzero : ctx.payouts.total + ctx.modeFee m E.allNotes.candidate.counts = 0)
-    {s : Selection E} (hnote : s.notes x ≠ []) :
+    {s : Selection E} (hsome : ∀ y, E.attemptSources y = true → s.notes y ≠ [])
+    (hsrc : E.attemptSources x = true) :
     ¬ RuleV2At ctx.closures s.candidate.counts s.candidate.totals ctx.payouts m.destination
       (ctx.surplus s.candidate m) x := by
   have hfeeLe : ctx.modeFee m s.candidate.counts ≤ ctx.modeFee m E.allNotes.candidate.counts := by
     rw [hfee.modeFee_eq, hfee.modeFee_eq]
-    exact LayoutContext.modeFeeUnder_le_of_counts_le (Candidate.ofNotes_counts_le s.counts_le _)
-      lctx rule ctx m
+    exact LayoutContext.modeFeeUnder_le_of_counts_le (s.leSameSources_allNotes hsome) lctx rule ctx
+      m
   have hv0 : RuleV0 ctx s.candidate m := by
     unfold RuleV0
     omega
   rw [ruleV2At_form2_iff hx hdest ((s.countsAgree_candidate.totals_pos_iff (.notes x)).mpr
-    (List.length_pos_iff.mpr hnote)) (fun k => (s.countsAgree_candidate k).mp) (ruleV0_balance hv0)]
+    (List.length_pos_iff.mpr (hsome x hsrc))) (fun k => (s.countsAgree_candidate k).mp)
+    (ruleV0_balance hv0)]
   have hle := ctx.payouts.outflowExcept_le_total_add_fee (ctx.modeFee m s.candidate.counts) x
   omega
 
@@ -150,6 +153,11 @@ theorem closedPoolDeposit_facts_of_mem_allNotesCalls (hagree : lists.AgreesWith 
     Nat.eq_zero_of_not_pos fun hpos =>
       hfail ((ruleV2Holds_iff_of_changePool_firstStage (hg.rules e.attempt.kind) hagreeC husable
         hv3 hv0 (hfirst hg) (hdest hg)).mpr hpos x)
+  have hsources : sc.Guarantees → e.attempt.sources = PoolSet.single x := fun hg =>
+    hsrc.symm.trans (honly hg).1
+  have hsingle : sc.Guarantees → ∀ y, e.attempt.sources y = true ↔ y = x := fun hg y => by
+    rw [hsources hg]
+    exact PoolSet.single_eq_true_iff x y
   refine
     { ruleV0 := hv0
       notRuleV2 := hfail
@@ -158,11 +166,12 @@ theorem closedPoolDeposit_facts_of_mem_allNotesCalls (hagree : lists.AgreesWith 
       changePoolEq := hdest
       kindEq := fun hg => ?_
       onlySource := honly
-      sourcesEq := fun hg => hsrc.symm.trans (honly hg).1
+      sourcesEq := hsources
       outputsEq := fun hg => ?_
       outflowEq := hzero
       selections := fun hg _ hnote => Selection.not_ruleV2At_of_outflow_eq_zero hfee (hfirst hg)
-        (hdest hg) (hcand ▸ hzero hg) hnote }
+        (hdest hg) (hcand ▸ hzero hg) (fun y hy => (hsingle hg y).mp hy ▸ hnote)
+        ((hsingle hg x).mpr rfl) }
   · cases hk : e.attempt.kind with
     | general => rfl
     | paymentPool =>

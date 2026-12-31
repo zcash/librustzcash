@@ -289,13 +289,13 @@ Hypotheses: the lists `lists` agree with the view and pass the test of the range
 of the list, and `x` is one of its source value pools; in the rule context of `a`, the member by
 value with a count `b` with `1 ≤ b` is sufficient in `m`.
 
-Conclusion: for every count `k`, the step by value for `m` returns no error. -/
+Conclusion: for every count `k` with `1 ≤ k`, the step by value for `m` returns no error. -/
 theorem valueStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hsuff : Sufficient (sc.attemptContext a)
-      (lists.valueMember sc.params a.sources a.locks a.outputs n x b) m) (k : Nat) :
+      (lists.valueMember sc.params a.sources a.locks a.outputs n x b) m) {k : Nat} (hk : 1 ≤ k) :
     (lists.valueStep sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
       (sc.attemptContext a) m
       k).isOk = true := by
@@ -304,7 +304,7 @@ theorem valueStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
   have hrange := sc.totalValue_le_of_mem_attempts hagree hpass ha
   rw [hmem] at hsuff
   have hsome := Family.modeFeeUnder?_isSome_member (F := F) (sc.ruleContext_hasModeFee a.kind)
-    hrange hb hsuff k
+    hrange hb hsuff hk
   rw [LayoutContext.modeFeeUnder?_isSome_iff] at hsome
   unfold SearchLists.valueStep
   rw [hmem]
@@ -320,7 +320,7 @@ theorem ageStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hsuff : Sufficient (sc.attemptContext a)
-      (lists.ageMember sc.params a.sources a.locks a.outputs n x b) m) (k : Nat) :
+      (lists.ageMember sc.params a.sources a.locks a.outputs n x b) m) {k : Nat} (hk : 1 ≤ k) :
     (lists.ageStep sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
       (sc.attemptContext a) m
       k).isOk = true := by
@@ -329,7 +329,7 @@ theorem ageStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
   have hrange := sc.totalValue_le_of_mem_attempts hagree hpass ha
   rw [hmem] at hsuff
   have hsome := Family.modeFeeUnder?_isSome_member (F := F) (sc.ruleContext_hasModeFee a.kind)
-    hrange hb hsuff k
+    hrange hb hsuff hk
   rw [LayoutContext.modeFeeUnder?_isSome_iff] at hsome
   unfold SearchLists.ageStep
   rw [hmem]
@@ -349,8 +349,8 @@ theorem valueLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc
         (sc.attemptContext a) m =
       .ok (lists.valueLeastCount sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m) :=
-  SearchLists.valueLeastCountErr_eq_ok hsuff.hasChangeOutput fun k _ _ =>
-    valueStep_isOk_of_mem_attempts hagree hpass ha hx hb hsuff k
+  SearchLists.valueLeastCountErr_eq_ok hsuff.hasChangeOutput fun _ hk _ =>
+    valueStep_isOk_of_mem_attempts hagree hpass ha hx hb hsuff hk
 
 /-- The least count by age with errors of a family with a sufficient member. Under the hypotheses
 of `SearchContext.ageStep_isOk_of_mem_attempts`, the search with errors for `m` returns `.ok` of the
@@ -365,8 +365,8 @@ theorem ageLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc.p
         (sc.attemptContext a) m =
       .ok (lists.ageLeastCount sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m) :=
-  SearchLists.ageLeastCountErr_eq_ok hsuff.hasChangeOutput fun k _ _ =>
-    ageStep_isOk_of_mem_attempts hagree hpass ha hx hb hsuff k
+  SearchLists.ageLeastCountErr_eq_ok hsuff.hasChangeOutput fun _ hk _ =>
+    ageStep_isOk_of_mem_attempts hagree hpass ha hx hb hsuff hk
 
 /-- The least count by value with errors is within the limits. The statement is about one change
 mode `m`. A search for another change mode of the same family can still end with an error.

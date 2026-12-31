@@ -197,14 +197,14 @@ theorem withinLimits_eq_true_iff (q : AllFundsRequest) (counts : SpendCounts) :
   rw [withinLimits, Bool.and_eq_true, decide_eq_true_iff]
 
 /-- Smaller spend counts are within the limits of the request when greater ones are. The size
-estimate satisfies `LayoutContext.EstimateMonotone`, and `counts` is at most `counts'` in every
-input class. -/
+estimate satisfies `LayoutContext.EstimateMonotone`, and `counts` is at most `counts'`, with the
+same source classes. -/
 theorem withinLimits_of_le {q : AllFundsRequest} (hmono : q.context.layout.EstimateMonotone)
-    {counts counts' : SpendCounts} (hle : ∀ k, counts k ≤ counts' k)
+    {counts counts' : SpendCounts} (hle : LeSameSources counts counts')
     (h : q.withinLimits counts' = true) : q.withinLimits counts = true := by
   rw [withinLimits_eq_true_iff] at h ⊢
   exact ⟨Decidable.byContradiction fun hbreak =>
-    Limits.not_withinLimits_of_counts_le hmono hbreak hle h.1, q.pathBound.mono _ _ hle h.2⟩
+    Limits.not_withinLimits_of_counts_le hmono hbreak hle h.1, q.pathBound.mono _ _ hle.le h.2⟩
 
 /-! ## The residual -/
 

@@ -277,17 +277,18 @@ theorem sameModeFee_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMo
 /-- Fewer further spends. Let the mode fee with 0 further spends and with `j` further spends be the
 mode fee of the unswept proposal. Then the mode fee with every number `i ≤ j` of further spends is
 the mode fee of the unswept proposal. The proof uses that the mode fee of the model, a natural
-number, does not fall when the counts grow, and that the fee rule returns an error exactly when the
-mode fee exceeds `MAX_MONEY`; both hold for the two fee rules of the model. -/
+number, does not fall with further spends in one input class, also from the first input of the class
+(`LayoutContext.modeFeeUnder_addMany_le_addMany`), and that the fee rule returns an error exactly
+when the mode fee exceeds `MAX_MONEY`; both hold for the two fee rules of the model. -/
 theorem sameModeFee_of_le {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
     {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true) {i j : Nat} (hij : i ≤ j)
     (hj : sc.sameModeFee a m F counts k j = true) : sc.sameModeFee a m F counts k i = true := by
   obtain ⟨hf0, hF⟩ := (sc.sameModeFee_eq_true_iff a m F counts k 0).mp h0
   obtain ⟨hfj, _⟩ := (sc.sameModeFee_eq_true_iff a m F counts k j).mp hj
-  have hlo := LayoutContext.modeFeeUnder_le_of_counts_le
-    (counts.addMany_le_addMany k (Nat.zero_le i)) sc.layout sc.feeRule (sc.attemptContext a) m
-  have hhi := LayoutContext.modeFeeUnder_le_of_counts_le
-    (counts.addMany_le_addMany k hij) sc.layout sc.feeRule (sc.attemptContext a) m
+  have hlo := LayoutContext.modeFeeUnder_addMany_le_addMany counts k (Nat.zero_le i) sc.layout
+    sc.feeRule (sc.attemptContext a) m
+  have hhi := LayoutContext.modeFeeUnder_addMany_le_addMany counts k hij sc.layout sc.feeRule
+    (sc.attemptContext a) m
   exact (sc.sameModeFee_eq_true_iff a m F counts k i).mpr ⟨by omega, hF⟩
 
 /-- The mode fee with no further spend is the mode fee of the unswept proposal exactly when the mode
@@ -322,7 +323,7 @@ theorem sameModeFee_iff_le_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {c
     {k : InputClass} {n : Nat} (h0 : sc.sameModeFee a m F counts k 0 = true) {j : Nat}
     (hj : j ≤ n) :
     sc.sameModeFee a m F counts k j = true ↔ j ≤ sc.freeCount a m F counts k n :=
-  DownwardSearch.eq_true_iff_le_greatest (fun _ _ hij h => sameModeFee_of_le h0 hij h)
+  DownwardSearch.eq_true_iff_le_greatest (fun _ _ _ hij h => sameModeFee_of_le h0 hij h)
     (fun _ => h0) hj
 
 /-- With the greatest number of further spends, when it is positive, the mode fee is the mode fee of

@@ -2,6 +2,7 @@ import InputSelection.CountChoices
 import InputSelection.DownwardSearch
 import InputSelection.ListPrefix
 import InputSelection.ListSublists
+import InputSelection.SameSources
 
 /-!
 # The sets of sources and the choices that the wallet takes from them
@@ -33,10 +34,10 @@ The module holds these theorems:
   (`CountChoices.mem_sourceSets_iff`). The number of the sets is two to the power of the number of
   keys, less one (`CountChoices.length_sourceSets`). For distinct keys, the sets have the order
   above (`CountChoices.pairwise_sourceSets`);
-* for a test that smaller counts pass when greater ones do, the counts of the last key from 1 that
-  pass are those up to `CountChoices.lastCount` (`CountChoices.eq_true_iff_le_lastCount`). So a
-  wallet can find the count by a binary search. The model has it as the result of a search from the
-  greatest count downward;
+* for a test that smaller counts with the same sources pass when greater ones do, the counts of the
+  last key from 1 that pass are those up to `CountChoices.lastCount`
+  (`CountChoices.eq_true_iff_le_lastCount`). So a wallet can find the count by a binary search. The
+  model has it as the result of a search from the greatest count downward;
 * for distinct keys, of two choices taken from one set, the one that comes first has the greater
   count at the first key of the set at which they differ (`CountChoices.pairwise_takenFrom`);
 * for distinct keys with positive greatest counts, a taken choice passes the test, has a positive
@@ -182,20 +183,15 @@ theorem fullChoice_of_mem {k : κ} (h : k ∈ S) : fullChoice bounds S k = bound
 theorem fullChoice_of_not_mem {k : κ} (h : k ∉ S) : fullChoice bounds S k = 0 :=
   ite_eq_right h
 
-/-- The counts of the last key that pass the test. Let smaller counts pass the test when greater
-ones do. Then `counts` with the count `j` of the key `k`, from 1 to `bounds k`, passes the test
-exactly when `j` is at most `lastCount test bounds counts k`. -/
+/-- The counts of the last key that pass the test. Let smaller counts with the same sources pass the
+test when greater ones do. Then `counts` with the count `j` of the key `k`, from 1 to `bounds k`,
+passes the test exactly when `j` is at most `lastCount test bounds counts k`. -/
 theorem eq_true_iff_le_lastCount
-    (hmono : ∀ n n' : κ → Nat, (∀ j, n j ≤ n' j) → test n' = true → test n = true)
+    (hmono : ∀ n n' : κ → Nat, LeSameSources n n' → test n' = true → test n = true)
     (counts : κ → Nat) {k : κ} {j : Nat} (hpos : 1 ≤ j) (hj : j ≤ bounds k) :
     test (Fun.update counts k j) = true ↔ j ≤ lastCount test bounds counts k := by
-  refine DownwardSearch.eq_true_iff_le_greatest (P := fun j => test (Fun.update counts k j))
-    (fun i i' hii' h => hmono _ _ (fun l => ?_) h) (fun h => absurd h (by omega)) hj
-  by_cases hl : l = k
-  · rw [hl, Fun.update_self, Fun.update_self]
-    exact hii'
-  · rw [Fun.update_of_ne hl, Fun.update_of_ne hl]
-    exact Nat.le_refl _
+  exact DownwardSearch.eq_true_iff_le_greatest (P := fun j => test (Fun.update counts k j))
+    (fun _ _ hi hii' h => hmono _ _ (.update hi hii' counts k) h) (fun h => absurd h (by omega)) hj
 
 /-- The choices taken from a set, when the full choice passes the test: the full choice alone. -/
 theorem takenFrom_of_full (h : test (fullChoice bounds S) = true) :
@@ -301,13 +297,16 @@ theorem of_mem_taken (hnd : keys.Nodup) (hbounds : ∀ k ∈ keys, 0 < bounds k)
   exact ⟨htest, ⟨k, (hpos k).mpr hk⟩, fun j hj => hsub.subset ((hpos j).mp hj), hle⟩
 
 /-- The choices taken from a set cover the choices of the set that pass the test. Let `S` be a
-non-empty set without duplicates.
-Let `n` pass the test, have a positive count at exactly the keys of `S`, and have at most the
-greatest count of each key. Then some choice that is taken from `S` has at least the count of `n` at
-each key, and the count 0 at each key at which `n` has it. -/
+non-empty set without duplicates. Let `n` pass the test, have a positive count at exactly the keys
+of `S`, and have at most the greatest count of each key. Then `n` is at most some choice that is
+taken from `S`, with the same sources. -/
 theorem exists_mem_takenFrom (hnd : S.Nodup) (hne : S ≠ []) {n : κ → Nat}
     (hpos : ∀ k, 0 < n k ↔ k ∈ S) (hle : ∀ k, n k ≤ bounds k) (htest : test n = true) :
-    ∃ n' ∈ takenFrom test bounds S, (∀ k, n k ≤ n' k) ∧ ∀ k, n k = 0 → n' k = 0 := by
+    ∃ n' ∈ takenFrom test bounds S, LeSameSources n n' := by
+  suffices h : ∃ n' ∈ takenFrom test bounds S, (∀ k, n k ≤ n' k) ∧ ∀ k, n k = 0 → n' k = 0 from
+    have ⟨n', hn', hle', hzero'⟩ := h
+    ⟨n', hn', .of_le hle' fun k hk => Nat.pos_of_ne_zero fun hz =>
+      Nat.ne_of_gt hk (hzero' k hz)⟩
   have hzero : ∀ k, k ∉ S → n k = 0 := fun k hk =>
     Nat.eq_zero_of_not_pos fun h => hk ((hpos k).mp h)
   have hnotMem : ∀ k, n k = 0 → k ∉ S := fun k hk h => by
@@ -367,11 +366,10 @@ theorem exists_mem_takenFrom (hnd : S.Nodup) (hne : S ≠ []) {n : κ → Nat}
 Hypotheses: the list of keys has no duplicate; the choice `n` passes the test, has a positive count
 at some key and at no key outside the list, and has at most the greatest count of each key.
 
-Conclusion: some choice that the wallet takes has at least the count of `n` at each key, and the
-count 0 at each key at which `n` has it. -/
+Conclusion: `n` is at most some choice that the wallet takes, with the same sources. -/
 theorem exists_mem_taken (hnd : keys.Nodup) {n : κ → Nat} (hsome : ∃ k, 0 < n k)
     (hkeys : ∀ k, 0 < n k → k ∈ keys) (hle : ∀ k, n k ≤ bounds k) (htest : test n = true) :
-    ∃ n' ∈ taken test bounds keys, (∀ k, n k ≤ n' k) ∧ ∀ k, n k = 0 → n' k = 0 := by
+    ∃ n' ∈ taken test bounds keys, LeSameSources n n' := by
   have hS : ∀ k, 0 < n k ↔ k ∈ sources keys n := fun k =>
     ⟨fun h => mem_sources_iff.mpr ⟨hkeys k h, h⟩, fun h => (mem_sources_iff.mp h).2⟩
   obtain ⟨k, hk⟩ := hsome

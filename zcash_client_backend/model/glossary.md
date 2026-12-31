@@ -198,7 +198,8 @@ change mode](#request-to-storage-before-the-choice-of-the-change-mode) ·
 [Rule V1](#rule-v1) · [Rule V2](#rule-v2) · [Rule V2 at the surplus](#rule-v2-at-the-surplus) ·
 [Rule V3](#rule-v3) · [Run over a list of candidates](#run-over-a-list-of-candidates)
 
-**S** [Same addresses](#same-addresses) · [Search of a request](#search-of-a-request) ·
+**S** [Same addresses](#same-addresses) ·
+[Same source classes](#same-source-classes) · [Search of a request](#search-of-a-request) ·
 [Search over a list of attempts](#search-over-a-list-of-attempts) ·
 [Search within a family](#search-within-a-family) ·
 [Search within an attempt](#search-within-an-attempt) · [Search within an attempt with one source
@@ -582,6 +583,15 @@ The notes of a value pool are the only source class of a source summary when tha
 only source value pool and no source class is a transparent input class
 (`SourceSummary.OnlySource`). For a candidate, this holds exactly when the candidate has inputs of
 the notes of that value pool and of no other input class (`Candidate.onlySource_iff`).
+
+### Same source classes
+
+Two spend counts have the same source classes when each input class has a positive count in both or
+in neither (`SameSources`). The relation `LeSameSources` also has that each count of the first is at
+most the count of the second. The model has both relations for counts on any type of keys. Every
+candidate of one attempt has the source classes of the attempt. A comparison of two candidates with
+the hypothesis `LeSameSources` is for more inputs of the same source classes, and not for the first
+input of a class.
 
 ### Source summary
 
@@ -1001,16 +1011,17 @@ value pool and the sizes of the transparent outputs (`LayoutContext.layout_congr
 ### The numbers do not fall when the counts grow
 
 In a fixed change mode, each number with a limit, and the logical actions, do not fall when a spend
-count grows. For fixed spend counts and a fixed value pool of the change, the same numbers do not
-fall when the number of change outputs grows (`LayoutContext.layout_numbersLe`,
+count grows and the source classes stay the same (`LeSameSources`). This fact is not for the first
+input of a class. For fixed spend counts and a fixed value pool of the change, the same numbers do
+not fall when the number of change outputs grows (`LayoutContext.layout_numbersLe`,
 `LayoutContext.sizeEstimate_layout_le`). For the size estimate, both facts hold when the estimate
 does not fall as the numbers of a layout grow (`LayoutContext.EstimateMonotone`).
 
 The transparent input bytes do not depend on the change mode, and do not fall when a spend count
 grows (`LayoutContext.totalInputBytes_layout_le`). The dummy outputs alone can fall when a real
 output is added. The consequence, under the same condition on the estimate: in a fixed change mode,
-if spend counts break a limit, then all spend counts at least as large in each input class break
-that limit too (`Limits.not_respects_of_counts_le`).
+if spend counts break a limit, then all spend counts with the same source classes and at least as
+many inputs of each class break that limit too (`Limits.not_respects_of_counts_le`).
 
 ### Logical action
 
@@ -1101,9 +1112,10 @@ mode fee under the rule, the checked mode fee agrees with the mode fee of the co
 ### The laws of the mode fee
 
 The mode fee does not depend on the input totals. In a fixed change mode, the mode fee does not fall
-when a spend count grows. For fixed spend counts and a fixed value pool of the change, the mode fee
-does not fall when the number of change outputs grows. With one more spend in a value pool that is
-already a source, the mode fee is at most the mode fee before plus the floor
+when a spend count grows and the source classes stay the same
+(`LayoutContext.modeFeeUnder_le_of_counts_le`). For fixed spend counts and a fixed value pool of the
+change, the mode fee does not fall when the number of change outputs grows. With one more spend in a
+value pool that is already a source, the mode fee is at most the mode fee before plus the floor
 (`LayoutContext.modeFeeUnder_addOne_le_of_pos`), for every padding.
 
 With one more spend in any value pool, also the first spend of an empty bundle, the mode fee is at
@@ -1393,11 +1405,11 @@ rule instead. For a change mode without a change output, no candidate is suffici
 `false`, and the wallet evaluates another predicate (see
 "[Step of a binary search with errors](#step-of-a-binary-search-with-errors)").
 
-For one change mode, under four conditions, the checked mode fee of every member is present, so no
-probe of the family has that error (`Family.modeFeeUnder?_isSome_member`): the context has the mode
-fee under the fee rule, the floor of the eligible notes is the floor of the fee rule, the eligible
-notes and the transparent outputs of the attempt are worth at most `MAX_MONEY` in all, and some
-member with a positive count is sufficient in it.
+For one change mode, under four conditions, the checked mode fee of every member with a positive
+count is present, so no probe of the family has that error (`Family.modeFeeUnder?_isSome_member`):
+the context has the mode fee under the fee rule, the floor of the eligible notes is the floor of the
+fee rule, the eligible notes and the transparent outputs of the attempt are worth at most
+`MAX_MONEY` in all, and some member with a positive count is sufficient in it.
 
 ### Least sufficient count of a family
 
@@ -2660,11 +2672,13 @@ notes of each source value pool of the attempt, and 0 in the notes of every othe
 each transparent input class, they are the number of the transparent outputs that every candidate of
 the attempt spends.
 
-The wallet can check this condition. The mode fee does not fall when the counts grow. So, for lists
-that agree with the view and a valid size estimate (`LayoutContext.ValidEstimate`), no evaluation
-and no step of a search for a least count within the attempts then returns the error of the fee rule
-(`SearchContext.not_feeErrorCall`). The condition gives no guarantee for a call that the wallet
-makes for a report with more spends in a source value pool than the cap of that value pool.
+The wallet can check this condition. The mode fee does not fall when the counts grow and the source
+classes stay the same, and every candidate of an attempt has the source classes of these spend
+counts. So, for lists that agree with the view and a valid size estimate
+(`LayoutContext.ValidEstimate`), no evaluation and no step of a search for a least count within the
+attempts then returns the error of the fee rule (`SearchContext.not_feeErrorCall`). The condition
+gives no guarantee for a call that the wallet makes for a report with more spends in a source value
+pool than the cap of that value pool.
 
 ### Attempts of the report
 
@@ -3250,7 +3264,7 @@ For an input class of a set of sources, and the lists of an all-funds request: t
 the class, up to the length of its list, with which the choice with that count and one input of each
 other class of the set is within the limits. It is 0 when there is none
 (`CountChoices.usefulLength`). With a size estimate that does not fall as a layout grows, no choice
-within the limits with inputs of every class of the set has more inputs of the class
+within the limits with inputs of exactly the classes of the set has more inputs of the class
 (`CountChoices.le_usefulLength`).
 
 ### Work of a set of sources
@@ -3350,12 +3364,12 @@ functions are without a work limit, and a wallet returns the outcome with the li
 ### Work of a request
 
 For an all-funds request and its lists: the number of the sets of sources, plus the works of these
-sets (`AllFundsRequest.selectionWork`). It is 0 when no named class has a non-empty list. The next
-two facts are for a size estimate that does not fall as a layout grows. When all inputs of the lists
-fit one transaction, the work is the number of the sets, for lists of any length
-(`AllFundsRequest.selectionWork_eq_length_of_withinLimits`). The wallet takes at most as many
-choices of counts as the work (`AllFundsRequest.length_takenChoices_le_selectionWork`). The work
-does not count the tests with which the wallet finds the useful lengths.
+sets (`AllFundsRequest.selectionWork`). It is 0 when no named class has a non-empty list. When all
+inputs of each set of sources fit one transaction, the work is the number of the sets, for lists of
+any length (`AllFundsRequest.selectionWork_eq_length_of_withinLimits`). With a size estimate that
+does not fall as a layout grows, the wallet takes at most as many choices of counts as the work
+(`AllFundsRequest.length_takenChoices_le_selectionWork`). The work does not count the tests with
+which the wallet finds the useful lengths.
 
 ### Work limit
 

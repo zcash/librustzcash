@@ -188,17 +188,38 @@ instance (plan : SweepPlan) (Lu L : TransactionLayout) : Decidable (plan.LayoutH
 variable {lctx : LayoutContext} {ctx : RuleContext} {mu m : ChangeMode}
   {counts counts' : SpendCounts}
 
-/-- The other bundles are those of the unswept proposal. Let the conditions of the plan hold for
-two layouts in one layout context `lctx` and one context of the rules `ctx`. Then for every value
-pool `y` other than the managed value pool, the bundle of `y` in the layout of the candidate is the
-bundle of `y` in the layout of the unswept proposal: the same spends, real outputs, dummy outputs,
-logical actions and ZIP 218 number. -/
+/-- The source classes under the conditions of the plan. Let the conditions of the plan hold for two
+layouts in one layout context `lctx` and one context of the rules `ctx`, and let the managed value
+pool be a source value pool for both spend counts or for neither. Then the two spend counts have the
+same source classes. -/
+theorem LayoutHolds.sameSources
+    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts'))
+    (hpool : 0 < counts (.notes plan.pool) ↔ 0 < counts' (.notes plan.pool)) :
+    SameSources counts counts' := by
+  refine InputClass.of_notes_of_transparent (fun y => ?_) fun t => ?_
+  · by_cases hy : y = plan.pool
+    · rw [hy]
+      exact hpool
+    · have hs := (h.otherBundles y hy).1
+      rw [LayoutContext.layout_spends, LayoutContext.layout_spends] at hs
+      rw [hs]
+  · have hs := congrFun (congrArg TransparentLayout.inputs h.transparentPart) t
+    rw [LayoutContext.layout_transparent_inputs, LayoutContext.layout_transparent_inputs] at hs
+    rw [hs]
+
+/-- The other bundles are those of the unswept proposal. Let the conditions of the plan hold for two
+layouts in one layout context `lctx` and one context of the rules `ctx`, and let the managed value
+pool be a source value pool for both spend counts or for neither. Then for every value pool `y`
+other than the managed value pool, the bundle of `y` in the layout of the candidate is the bundle of
+`y` in the layout of the unswept proposal: the same spends, real outputs, dummy outputs, logical
+actions and ZIP 218 number. -/
 theorem LayoutHolds.shielded_eq
-    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts')) {y : Pool}
-    (hy : y ≠ plan.pool) :
+    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts'))
+    (hpool : 0 < counts (.notes plan.pool) ↔ 0 < counts' (.notes plan.pool))
+    {y : Pool} (hy : y ≠ plan.pool) :
     (lctx.layout ctx m counts').shielded y = (lctx.layout ctx mu counts).shielded y := by
   obtain ⟨hs, ho⟩ := h.otherBundles y hy
-  exact LayoutContext.layout_shielded_eq_of_spends_eq lctx ctx hs ho
+  exact LayoutContext.layout_shielded_eq_of_spends_eq lctx ctx (h.sameSources hpool) hs ho
 
 /-- The change outputs outside the managed value pool. Let the conditions of the plan hold for two
 layouts in one layout context `lctx` and one context of the rules `ctx`, in the change mode `mu` of
@@ -230,10 +251,11 @@ theorem LayoutHolds.changePool_eq_some_iff
 
 /-- The total logical actions under the conditions of the plan. Let the conditions of the plan hold
 for two layouts in one layout context `lctx` and one context of the rules `ctx`, the layout `Lu` of
-the unswept proposal in `mu` and the layout `L` of the candidate in `m`. Write `A_u` for the logical
-actions of the bundle of the managed value pool in `Lu`. Then the total logical actions of `L` are
-at most those of `Lu` plus `plan.maxActions - A_u` if `A_u < plan.maxActions`, and at most those of
-`Lu` otherwise: `plan.maxActions - A_u` is a subtraction of natural numbers. With
+the unswept proposal in `mu` and the layout `L` of the candidate in `m`. Let the managed value pool
+be a source value pool for both spend counts or for neither. Write `A_u` for the logical actions of
+the bundle of the managed value pool in `Lu`. Then the total logical actions of `L` are at most
+those of `Lu` plus `plan.maxActions - A_u` if `A_u < plan.maxActions`, and at most those of `Lu`
+otherwise: `plan.maxActions - A_u` is a subtraction of natural numbers. With
 `plan.maxActions < A_u`, `L` can have fewer logical actions than `Lu`. The bound holds under every
 fee rule `rule`. The hypothesis on the plan holds for the layout of a part of a list that the wallet
 keeps (`SearchContext.sweep_layoutHolds`). When the wallet keeps no part, the proposal is the
@@ -241,6 +263,7 @@ unswept proposal, whose bundle of the managed value pool can have more logical a
 `plan.maxActions`. -/
 theorem LayoutHolds.totalLogicalActions_le
     (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts'))
+    (hpool : 0 < counts (.notes plan.pool) ↔ 0 < counts' (.notes plan.pool))
     (rule : FeeRule) :
     (lctx.layout ctx m counts').totalLogicalActions rule ≤
       (lctx.layout ctx mu counts).totalLogicalActions rule +
@@ -249,7 +272,7 @@ theorem LayoutHolds.totalLogicalActions_le
   unfold TransactionLayout.totalLogicalActions TransactionLayout.logicalActions
   rw [h.transparentPart, sumPools_eq_add_sumExcept _ plan.pool,
     sumPools_eq_add_sumExcept _ plan.pool,
-    sumExcept_congr (fun y hy => congrArg BundleLayout.logicalActions (h.shielded_eq hy))]
+    sumExcept_congr (fun y hy => congrArg BundleLayout.logicalActions (h.shielded_eq hpool hy))]
   omega
 
 /-- The rise of the mode fee under the conditions of the plan. Under the hypotheses of
@@ -261,12 +284,13 @@ Under the ZIP 317 fee rule the floor is the marginal fee, and under a fixed fee 
 that the mode fee does not rise. -/
 theorem LayoutHolds.modeFeeUnder_le
     (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts'))
+    (hpool : 0 < counts (.notes plan.pool) ↔ 0 < counts' (.notes plan.pool))
     (rule : FeeRule) :
     lctx.modeFeeUnder rule ctx m counts' ≤
       lctx.modeFeeUnder rule ctx mu counts +
         (plan.maxActions - ((lctx.layout ctx mu counts).shielded plan.pool).logicalActions) *
           rule.floor :=
-  FeeRule.fee_le_add_floor (h.totalLogicalActions_le rule) rule
+  FeeRule.fee_le_add_floor (h.totalLogicalActions_le hpool rule) rule
 
 end SweepPlan
 

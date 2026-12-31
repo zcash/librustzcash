@@ -364,7 +364,7 @@ This part covers:
   inputs;
 - the cap of a value pool and of a transparent input class;
 - and the facts that the layout is a function of the change mode and the spend counts and that its
-  numbers do not fall when the counts grow.
+  numbers do not fall when the counts grow and the source classes stay the same.
 
 With the default padding of a builder for every value pool, the layout is the layout of a builder
 with that padding (`BundleLayout.ofCounts_default`).
@@ -378,8 +378,8 @@ This part also covers:
 - the mode fee under a fee rule for the layout of a transaction;
 - the mode fee as an amount of type `Zatoshis`;
 - the function `balanceInModeUnder` with that amount as the fee argument of `balanceInMode`;
-- and the laws of the mode fee: the mode fee does not fall when the counts grow, and one more spend
-  in a source value pool costs at most the floor.
+- and the laws of the mode fee: the mode fee does not fall when the counts grow and the source
+  classes stay the same, and one more spend in a source value pool costs at most the floor.
 
 ### The floor as the policy dust threshold
 
@@ -443,7 +443,7 @@ The next claims have the same bound on the total value as
 
 - Under a fee rule, a sufficient member with at least one note of the last value pool stays
   sufficient with a greater count.
-- A member within the limits stays within the limits with a smaller count.
+- A member within the limits stays within the limits with a smaller positive count.
 
 So the binary search returns the least sufficient count of a family.
 

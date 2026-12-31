@@ -18,7 +18,7 @@ The module defines the source summary of the notes of a set of value pools
 (`SourceSummary.ofPools`) and of a candidate (`Candidate.sourceSummary`). It holds these theorems:
 
 * candidates with the same source classes have the same source summary
-  (`Candidate.sourceSummary_eq_of_pos_iff`), and so have candidates with the same spend counts
+  (`Candidate.sourceSummary_eq_of_sameSources`), and so have candidates with the same spend counts
   (`Candidate.sourceSummary_eq_of_counts_eq`) and a candidate with one more spend in a source class
   (`Candidate.sourceSummary_eq_of_counts_eq_addOne`);
 * the source summary of a candidate of notes is that of the notes of its source value pools
@@ -138,31 +138,28 @@ namespace Candidate
 theorem pools_sourceSummary (c : Candidate) : c.sourceSummary.pools = c.sources :=
   rfl
 
-/-- Candidates with the same source classes have the same source summary. Let `0 < c.counts k` hold
-exactly when `0 < c'.counts k` holds, for every input class `k`. Then
-`c.sourceSummary = c'.sourceSummary`. -/
-theorem sourceSummary_eq_of_pos_iff {c c' : Candidate}
-    (h : ∀ k, 0 < c.counts k ↔ 0 < c'.counts k) : c.sourceSummary = c'.sourceSummary := by
+/-- Candidates with the same source classes have the same source summary: if
+`SameSources c.counts c'.counts`, then `c.sourceSummary = c'.sourceSummary`. -/
+theorem sourceSummary_eq_of_sameSources {c c' : Candidate}
+    (h : SameSources c.counts c'.counts) : c.sourceSummary = c'.sourceSummary := by
   have hs : c.sources = c'.sources := funext fun x => decide_eq_decide.mpr (h (.notes x))
-  simp only [sourceSummary, hs, h]
+  have hk : ∀ k, 0 < c.counts k ↔ 0 < c'.counts k := h
+  simp only [sourceSummary, hs, hk]
 
 /-- Candidates with the same spend counts have the same source summary: if `c.counts = c'.counts`,
 then `c.sourceSummary = c'.sourceSummary`. -/
 theorem sourceSummary_eq_of_counts_eq {c c' : Candidate} (h : c.counts = c'.counts) :
     c.sourceSummary = c'.sourceSummary :=
-  sourceSummary_eq_of_pos_iff fun k => by rw [h]
+  sourceSummary_eq_of_sameSources fun k => by rw [h]
 
 /-- With one more spend in a source class, the source summary stays the same. Let `0 < c.counts k`,
 and let `c'.counts = c.counts.addOne k`. Then `c'.sourceSummary = c.sourceSummary`. -/
 theorem sourceSummary_eq_of_counts_eq_addOne {c c' : Candidate} {k : InputClass}
     (hpos : 0 < c.counts k) (hcounts : c'.counts = c.counts.addOne k) :
     c'.sourceSummary = c.sourceSummary := by
-  refine sourceSummary_eq_of_pos_iff fun j => ?_
+  refine (sourceSummary_eq_of_sameSources ?_).symm
   rw [hcounts]
-  by_cases hj : j = k
-  · rw [hj, SpendCounts.addOne_self]
-    omega
-  · rw [SpendCounts.addOne_of_ne hj]
+  exact (SpendCounts.leSameSources_addOne hpos).sameSources
 
 /-- The source summary of the candidate `c` has no transparent source class exactly when `c` is a
 candidate of notes: `c.sourceSummary.transparent = false ↔ c.NotesOnly`. -/

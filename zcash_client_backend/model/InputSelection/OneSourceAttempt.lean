@@ -263,15 +263,10 @@ theorem breaksAll_sizeBound_of_lt {len : Nat} (h : sc.sizeBound a x len < len) :
 mode, when the size estimate does not fall as the numbers of a layout grow. -/
 theorem breaksAll_of_sizeBound_lt (hmono : sc.layout.EstimateMonotone) {len k : Nat}
     (hB : sc.sizeBound a x len < k) (hk : k ≤ len) : sc.BreaksAll a x k := by
-  obtain ⟨_, hbreak⟩ := breaksAll_sizeBound_of_lt (Nat.lt_of_lt_of_le hB hk)
+  obtain ⟨hpos, hbreak⟩ := breaksAll_sizeBound_of_lt (Nat.lt_of_lt_of_le hB hk)
   intro m hm
-  refine Limits.not_withinLimits_of_counts_le hmono (hbreak m hm)
-    (InputClass.ofParts_le_ofParts (fun y => ?_) _)
-  by_cases hy : y = x
-  · rw [hy, Fun.update_self, Fun.update_self]
-    exact Nat.le_of_lt hB
-  · rw [Fun.update_of_ne hy, Fun.update_of_ne hy]
-    exact Nat.le_refl 0
+  exact Limits.not_withinLimits_of_counts_le hmono (hbreak m hm)
+    (SpendCounts.leSameSources_ofParts (.update hpos (Nat.le_of_lt hB) _ x) _)
 
 /-- The bound is the length exactly when no count from 1 to below the length breaks the limits in
 every listed change mode. -/

@@ -38,14 +38,15 @@ both; in the last case the size bound comes first.
 
 ## The numbers with a limit do not fall when the counts grow
 
-In a fixed change mode, each number with a limit does not fall when a spend count grows. For fixed
-spend counts and a fixed value pool of the change, each number with a limit does not fall when the
-number of change outputs grows. For the size estimate, both facts hold under
-`LayoutContext.EstimateMonotone`. The transparent input bytes do not depend on the change mode, and
-do not fall when a spend count grows. So, in a fixed change mode, if spend counts break a limit,
-then all spend counts at least as large in each input class break that limit too. If the layout in a
-change mode is within the limits, then the layout in the change mode without a split
-(`ChangeMode.withoutSplit`) is within the limits (`Limits.withinLimits_withoutSplit`).
+In a fixed change mode, each number with a limit does not fall when a spend count grows and the
+source classes stay the same (`LeSameSources`). For fixed spend counts and a fixed value pool of the
+change, each number with a limit does not fall when the number of change outputs grows. For the size
+estimate, both facts hold under `LayoutContext.EstimateMonotone`. The transparent input bytes do not
+depend on the change mode, and do not fall when a spend count grows. So, in a fixed change mode, if
+spend counts break a limit, then all spend counts with the same source classes and at least as many
+inputs of each class break that limit too. If the layout in a change mode is within the limits, then
+the layout in the change mode without a split (`ChangeMode.withoutSplit`) is within the limits
+(`Limits.withinLimits_withoutSplit`).
 
 ## Spend counts without a transparent input
 
@@ -311,40 +312,38 @@ theorem respects_of_numbersLe {limits : Limits} {lctx : LayoutContext}
   respects_of_shieldedNumbersLe hle.shieldedNumbersLe hsize
     (TransparentLayout.totalInputBytes_le_of_numbersLe hle.transparent) h
 
-/-- In a fixed change mode `m`, if the spend counts `counts` break the limit `k`, then all
-spend counts `counts'` with `counts j ≤ counts' j` in every input class `j` break `k` too.
-The hypothesis is that the size estimate satisfies `EstimateMonotone`. -/
+/-- In a fixed change mode `m`, if the spend counts `counts` break the limit `k`, then all spend
+counts `counts'` with `LeSameSources counts counts'` break `k` too: at least as many inputs, of the
+same source classes. The hypothesis is that the size estimate satisfies `EstimateMonotone`. -/
 theorem not_respects_of_counts_le {limits : Limits} {lctx : LayoutContext}
     {ctx : RuleContext} {m : ChangeMode} {counts counts' : SpendCounts} {k : Limit}
     (hmono : lctx.EstimateMonotone)
     (hbreak : ¬ limits.Respects lctx (lctx.layout ctx m counts) k)
-    (hcounts : ∀ j, counts j ≤ counts' j) :
+    (hcounts : LeSameSources counts counts') :
     ¬ limits.Respects lctx (lctx.layout ctx m counts') k :=
   fun h => hbreak (respects_of_numbersLe
     (LayoutContext.layout_numbersLe_of_counts_le hcounts lctx ctx m)
     (LayoutContext.sizeEstimate_layout_le_of_counts_le hmono hcounts ctx m) h)
 
-/-- For a limit `k` other than the size bound, the statement of `not_respects_of_counts_le`
-holds for every size estimate. In a fixed change mode `m`, if the spend counts `counts`
-break `k`, then all spend counts `counts'` with `counts j ≤ counts' j` in every input class
-`j` break `k` too. -/
+/-- For a limit `k` other than the size bound, the statement of `not_respects_of_counts_le` holds
+for every size estimate. In a fixed change mode `m`, if the spend counts `counts` break `k`, then
+all spend counts `counts'` with `LeSameSources counts counts'` break `k` too. -/
 theorem not_respects_of_counts_le_of_ne_size {limits : Limits} {lctx : LayoutContext}
     {ctx : RuleContext} {m : ChangeMode} {counts counts' : SpendCounts} {k : Limit}
     (hk : k ≠ .size) (hbreak : ¬ limits.Respects lctx (lctx.layout ctx m counts) k)
-    (hcounts : ∀ j, counts j ≤ counts' j) :
+    (hcounts : LeSameSources counts counts') :
     ¬ limits.Respects lctx (lctx.layout ctx m counts') k :=
   fun h => hbreak (respects_of_numbersLe_of_ne_size hk
     (LayoutContext.layout_numbersLe_of_counts_le hcounts lctx ctx m) h)
 
-/-- Let the size estimate satisfy `EstimateMonotone`. In a fixed change mode `m`, if the
-layout with the spend counts `counts` is not within the limits, then the layout with all
-spend counts `counts'` with `counts j ≤ counts' j` in every input class `j` is not within
-the limits. -/
+/-- Let the size estimate satisfy `EstimateMonotone`. In a fixed change mode `m`, if the layout with
+the spend counts `counts` is not within the limits, then the layout with all spend counts `counts'`
+with `LeSameSources counts counts'` is not within the limits. -/
 theorem not_withinLimits_of_counts_le {limits : Limits} {lctx : LayoutContext}
     {ctx : RuleContext} {m : ChangeMode} {counts counts' : SpendCounts}
     (hmono : lctx.EstimateMonotone)
     (hbreak : ¬ limits.WithinLimits lctx (lctx.layout ctx m counts))
-    (hcounts : ∀ j, counts j ≤ counts' j) :
+    (hcounts : LeSameSources counts counts') :
     ¬ limits.WithinLimits lctx (lctx.layout ctx m counts') :=
   fun h => hbreak fun k => respects_of_numbersLe
     (LayoutContext.layout_numbersLe_of_counts_le hcounts lctx ctx m)

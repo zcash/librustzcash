@@ -91,8 +91,8 @@ example (j : Nat) (hpos : 1 ≤ j) (hj : j ≤ two 1) :
     within 151 250 651 (Fun.update (fun _ => 1) 1 j) = true ↔
       j ≤ lastCount (within 151 250 651) two (fun _ => 1) 1 :=
   eq_true_iff_le_lastCount (test := within 151 250 651) (fun n n' hle h => by
-    have h0 := Nat.mul_le_mul_right 151 (hle 0)
-    have h1 := Nat.mul_le_mul_right 250 (hle 1)
+    have h0 := Nat.mul_le_mul_right 151 (hle.le 0)
+    have h1 := Nat.mul_le_mul_right 250 (hle.le 1)
     unfold within at h ⊢
     rw [decide_eq_true_iff] at h ⊢
     omega) (fun _ => 1) hpos hj
@@ -108,9 +108,10 @@ That choice passes the test, by `CountChoices.of_mem_taken`. -/
 example :
     ∃ n' ∈ taken (within 151 250 651) two [0, 1], (1 ≤ n' 0 ∧ 1 ≤ n' 1 ∧ n' 2 = 0) ∧
       within 151 250 651 n' = true := by
-  obtain ⟨n', hn', hle, hzero⟩ := exists_mem_taken (test := within 151 250 651) (bounds := two)
+  obtain ⟨n', hn', hle⟩ := exists_mem_taken (test := within 151 250 651) (bounds := two)
     (keys := [0, 1]) (by decide) (n := fun k => if k = 2 then 0 else 1) ⟨0, by decide⟩
     (by decide) (by decide) (by decide)
-  exact ⟨n', hn', ⟨hle 0, hle 1, hzero 2 rfl⟩, (of_mem_taken (by decide) (by decide) hn').1⟩
+  exact ⟨n', hn', ⟨hle.le 0, hle.le 1, Nat.eq_zero_of_not_pos fun h =>
+    absurd ((hle.sameSources 2).mpr h) (by decide)⟩, (of_mem_taken (by decide) (by decide) hn').1⟩
 
 end InputSelection.Examples.TakenChoicesCases

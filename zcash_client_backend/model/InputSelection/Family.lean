@@ -140,17 +140,24 @@ theorem counts_member_of_ne (F : Family e) (a : Nat) {y : Pool} (hy : y ≠ F.la
   show ((F.member a).notes y).length = (F.earlier.notes y).length
   rw [member_notes_of_ne F a hy]
 
-/-- Each spend count of the member with the count `a` is at most the spend count of the member
-with the count `b` in the same input class, when `a ≤ b`. -/
-theorem counts_member_le (F : Family e) {a b : Nat} (hab : a ≤ b) (k : InputClass) :
-    (F.member a).candidate.counts k ≤ (F.member b).candidate.counts k :=
-  Candidate.ofNotes_counts_le (fun y => by
-    show (F.member a).candidate.counts (.notes y) ≤ (F.member b).candidate.counts (.notes y)
+/-- For `1 ≤ a ≤ b`, the spend counts of the member with the count `a` are at most those of the
+member with the count `b`, with the same source classes. -/
+theorem leSameSources_member (F : Family e) {a b : Nat} (ha : 1 ≤ a) (hab : a ≤ b) :
+    LeSameSources (F.member a).candidate.counts (F.member b).candidate.counts := by
+  refine SpendCounts.leSameSources_ofParts (f := NoteCounts.ofNotes (F.member a).notes)
+    (f' := NoteCounts.ofNotes (F.member b).notes) (.of_le (fun y => ?_) fun y => ?_) _
+  · show (F.member a).candidate.counts (.notes y) ≤ (F.member b).candidate.counts (.notes y)
     by_cases hy : y = F.last
     · rw [hy, counts_member_last, counts_member_last]
       omega
     · rw [counts_member_of_ne F a hy, counts_member_of_ne F b hy]
-      exact Nat.le_refl _) _ k
+      exact Nat.le_refl _
+  · show 0 < (F.member b).candidate.counts (.notes y) → 0 < (F.member a).candidate.counts (.notes y)
+    by_cases hy : y = F.last
+    · rw [hy, counts_member_last, counts_member_last]
+      omega
+    · rw [counts_member_of_ne F a hy, counts_member_of_ne F b hy]
+      exact id
 
 /-- Members with counts at least the length of the list have the same candidate. If
 `F.order.length ≤ a`, then the member with the count `a + 1` has the candidate of the member with
@@ -269,58 +276,60 @@ theorem sufficient_member_of_le {ctx : RuleContext} {lctx : LayoutContext} {rule
       (Nat.le_of_lt (F.floor_lt_value_getElem hk))
       (F.sumClasses_totals_member_le_maxMoney hrange (k + 1)) hprev) hab h
 
-/-- A member whose layout is within the limits stays within the limits with a smaller count.
-Let the size estimate of `lctx` satisfy `EstimateMonotone`, and let `a ≤ b`. If the layout of
-the member with the count `b` in the change mode `m` is within the limits, then the layout of
-the member with the count `a` in `m` is within the limits. -/
+/-- A member whose layout is within the limits stays within the limits with a smaller positive
+count. Let the size estimate of `lctx` satisfy `EstimateMonotone`, and let `1 ≤ a ≤ b`. If the
+layout of the member with the count `b` in the change mode `m` is within the limits, then the layout
+of the member with the count `a` in `m` is within the limits. -/
 theorem withinLimits_member_of_le {limits : Limits} {lctx : LayoutContext} {ctx : RuleContext}
-    {m : ChangeMode} {F : Family e} {a b : Nat} (hmono : lctx.EstimateMonotone) (hab : a ≤ b)
+    {m : ChangeMode} {F : Family e} {a b : Nat} (hmono : lctx.EstimateMonotone) (ha : 1 ≤ a)
+    (hab : a ≤ b)
     (h : limits.WithinLimits lctx (lctx.layout ctx m (F.member b).candidate.counts)) :
     limits.WithinLimits lctx (lctx.layout ctx m (F.member a).candidate.counts) :=
   Decidable.byContradiction fun hbreak =>
-    Limits.not_withinLimits_of_counts_le hmono hbreak (F.counts_member_le hab) h
+    Limits.not_withinLimits_of_counts_le hmono hbreak (F.leSameSources_member ha hab) h
 
 /-! ## The checked mode fee along a family -/
 
-/-- The checked mode fee of every member is present when some member is sufficient. The
-statement is about one change mode `m`.
+/-- The checked mode fee of every member with a positive count is present when some member is
+sufficient. The statement is about one change mode `m`.
 
 Hypotheses: `ctx` has the mode fee under `rule`. The floor of the eligible notes is the floor of
 `rule`, and the eligible notes and the transparent outputs that every candidate of the attempt
 spends are worth at most `MAX_MONEY` in all. The member with a count `b` with `1 ≤ b` is sufficient
 in `m`.
 
-Conclusion: for every count `a`, the checked mode fee for `m` and the spend counts of the member
-with the count `a` holds an amount. For `a ≤ b`, the mode fee is at most that of the member
-with the count `b`; for `b < a`, the member with the count `a` is sufficient. -/
+Conclusion: for every count `a` with `1 ≤ a`, the checked mode fee for `m` and the spend counts of
+the member with the count `a` holds an amount. For `a ≤ b`, the mode fee is at most that of the
+member with the count `b`; for `b < a`, the member with the count `a` is sufficient. -/
 theorem modeFeeUnder?_isSome_member {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode} {b : Nat}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
     (hb : 1 ≤ b)
-    (hsuff : Sufficient ctx (F.member b).candidate m) (a : Nat) :
+    (hsuff : Sufficient ctx (F.member b).candidate m) {a : Nat} (ha : 1 ≤ a) :
     (lctx.modeFeeUnder? rule ctx m (F.member a).candidate.counts).isSome := by
   cases Nat.lt_or_ge b a with
   | inl hlt =>
     exact admissible_modeFeeUnder?_isSome hfee
       (sufficient_member_of_le hfee hrange hb (Nat.le_of_lt hlt) hsuff).admissible
   | inr hge =>
-    exact LayoutContext.modeFeeUnder?_isSome_of_counts_le (F.counts_member_le hge)
+    exact LayoutContext.modeFeeUnder?_isSome_of_counts_le (F.leSameSources_member ha hge)
       (admissible_modeFeeUnder?_isSome hfee hsuff.admissible)
 
 /-- No probe of a family with a sufficient member has the error of an unavailable fee. Under the
-hypotheses of `Family.modeFeeUnder?_isSome_member`, let `inputs` hold the spend counts and the
-input totals of the member with the count `a`: `inputs.toCandidate = (F.member a).candidate`.
-Then `balanceInModeUnder lctx rule ctx m inputs` is not `.error .feeUnavailable`. -/
+hypotheses of `Family.modeFeeUnder?_isSome_member`, let `1 ≤ a`, and let `inputs` hold the spend
+counts and the input totals of the member with the count `a`:
+`inputs.toCandidate = (F.member a).candidate`. Then `balanceInModeUnder lctx rule ctx m inputs` is
+not `.error .feeUnavailable`. -/
 theorem balanceInModeUnder_ne_feeUnavailable {ctx : RuleContext} {lctx : LayoutContext}
     {rule : FeeRule} {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode} {b a : Nat}
     {inputs : BalanceInputs} (hfee : ctx.HasModeFee lctx rule)
     (hrange : e.totalValue ≤ MAX_MONEY)
-    (hb : 1 ≤ b) (hsuff : Sufficient ctx (F.member b).candidate m)
+    (hb : 1 ≤ b) (hsuff : Sufficient ctx (F.member b).candidate m) (ha : 1 ≤ a)
     (hinputs : inputs.toCandidate = (F.member a).candidate) :
     balanceInModeUnder lctx rule ctx m inputs ≠ .error .feeUnavailable := by
   intro herr
   obtain ⟨_, hgt⟩ := (balanceInModeUnder_eq_feeUnavailable_iff lctx rule ctx m inputs).mp herr
-  have hsome := modeFeeUnder?_isSome_member hfee hrange hb hsuff a
+  have hsome := modeFeeUnder?_isSome_member hfee hrange hb hsuff ha
   have hcounts : inputs.counts = (F.member a).candidate.counts := congrArg Candidate.counts hinputs
   rw [LayoutContext.modeFeeUnder?_isSome_iff, ← hcounts] at hsome
   omega

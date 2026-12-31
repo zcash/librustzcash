@@ -235,17 +235,6 @@ theorem Candidate.sumClasses_ofNotes_totals (notes : Pool → List Note)
   rw [← SpendableOutput.sum_valueIn]
   exact InputClass.sum_map_all_ofParts _ _
 
-/-- With fewer notes in each value pool and the same transparent outputs, no spend count is greater.
-Let `(notes x).length` be at most `(notes' x).length` for each value pool `x`. Then each spend count
-of `Candidate.ofNotes notes outputs` is at most the spend count of
-`Candidate.ofNotes notes' outputs` in the same input class. -/
-theorem Candidate.ofNotes_counts_le {notes notes' : Pool → List Note}
-    (h : ∀ x, (notes x).length ≤ (notes' x).length) (outputs : List SpendableOutput)
-    (k : InputClass) :
-    (Candidate.ofNotes notes outputs).counts k ≤ (Candidate.ofNotes notes' outputs).counts k :=
-  InputClass.ofParts_le_ofParts (f := NoteCounts.ofNotes notes) (g := NoteCounts.ofNotes notes') h
-    _ k
-
 /-- Let `notes x` be a permutation of `notes' x` for each value pool `x`. Then
 `Candidate.ofNotes notes outputs` and `Candidate.ofNotes notes' outputs` are the same candidate. -/
 theorem Candidate.ofNotes_eq_of_perm {notes notes' : Pool → List Note}

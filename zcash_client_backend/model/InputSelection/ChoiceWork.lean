@@ -13,7 +13,7 @@ The work is about a wallet that goes through the counts of the other keys only u
 lengths, after a first test of the full choice that fails. That wallet makes one search for each
 choice of counts of the other keys. The work is the number of these searches, plus one for each set.
 The wallet takes the same choices as without the useful lengths, for keys without a duplicate and a
-test that smaller counts pass when greater ones do.
+test that smaller counts with the same sources pass when greater ones do.
 
 The module defines:
 
@@ -26,8 +26,9 @@ The module defines:
 * the work of a list of keys (`CountChoices.work`): the number of the sets of sources, plus the sum
   of their works.
 
-The module holds these theorems for a test that smaller counts pass when greater ones do. The last
-three have a further hypothesis: the set or the list of keys has no duplicate.
+The module holds these theorems for a test that smaller counts with the same sources pass when
+greater ones do. The last three have a further hypothesis: the set or the list of keys has no
+duplicate.
 
 * no choice with a positive count of each key of a set passes the test with a count above the useful
   length (`CountChoices.le_usefulLength`);
@@ -87,29 +88,33 @@ variable {test : (κ → Nat) → Bool} {bounds : κ → Nat} {keys S : List κ}
 
 /-! ## The useful lengths -/
 
-/-- No choice that passes the test has a count above the useful length. Let smaller counts pass the
-test when greater ones do. Let the choice `n` pass the test and have a positive count of each key of
-the set `S`, and let its count of the key `k` of `S` be at most `bounds k`. Then that count is at
-most the useful length of `k` in `S`. -/
+/-- No choice that passes the test has a count above the useful length. Let smaller counts with the
+same sources pass the test when greater ones do. Let the choice `n` pass the test and have a
+positive count at exactly the keys of the set `S`, and let its count of the key `k` of `S` be at
+most `bounds k`. Then that count is at most the useful length of `k` in `S`. -/
 theorem le_usefulLength
-    (hmono : ∀ n n' : κ → Nat, (∀ j, n j ≤ n' j) → test n' = true → test n = true)
-    {n : κ → Nat} (htest : test n = true) (hpos : ∀ k ∈ S, 0 < n k) {k : κ} (hk : k ∈ S)
+    (hmono : ∀ n n' : κ → Nat, LeSameSources n n' → test n' = true → test n = true)
+    {n : κ → Nat} (htest : test n = true) (hpos : ∀ k, 0 < n k ↔ k ∈ S) {k : κ} (hk : k ∈ S)
     (hle : n k ≤ bounds k) : n k ≤ usefulLength test bounds S k := by
-  refine (eq_true_iff_le_lastCount hmono _ (hpos k hk) hle).mp (hmono _ n (fun j => ?_) htest)
-  by_cases hj : j = k
+  refine (eq_true_iff_le_lastCount hmono _ ((hpos k).mpr hk) hle).mp
+    (hmono _ n (.of_le (fun j => ?_) fun j h => ?_) htest) <;> by_cases hj : j = k
   · rw [hj, Fun.update_self]
     exact Nat.le_refl _
   · rw [Fun.update_of_ne hj]
     by_cases hS : j ∈ S
     · rw [fullChoice_of_mem hS]
-      exact hpos j hS
+      exact (hpos j).mpr hS
     · rw [fullChoice_of_not_mem hS]
       exact Nat.zero_le _
+  · rw [hj, Fun.update_self]
+    exact (hpos k).mpr hk
+  · rw [Fun.update_of_ne hj, fullChoice_of_mem ((hpos j).mp h)]
+    exact Nat.one_pos
 
 /-- The choices taken from a set, with the counts up to the useful lengths.
 
-Hypotheses: smaller counts pass the test when greater ones do; the set `S` has no duplicate; the
-full choice of `S` fails the test; and `k` is the last key of `S`.
+Hypotheses: smaller counts with the same sources pass the test when greater ones do; the set `S` has
+no duplicate; the full choice of `S` fails the test; and `k` is the last key of `S`.
 
 Conclusion: the choices that the wallet takes from `S` are the result of the same steps with a
 smaller greatest count of each key but the last. The wallet goes through the choices of counts of
@@ -117,7 +122,7 @@ these keys, each count from its useful length down to 1. For each of these choic
 choice with the greatest count of `k` up to `bounds k`, and no choice when that count is 0. The two
 lists are equal, so the choices are the same and in the same order. -/
 theorem takenFrom_eq_usefulLength
-    (hmono : ∀ n n' : κ → Nat, (∀ j, n j ≤ n' j) → test n' = true → test n = true)
+    (hmono : ∀ n n' : κ → Nat, LeSameSources n n' → test n' = true → test n = true)
     (hnd : S.Nodup) (hfull : test (fullChoice bounds S) = false) {k : κ}
     (hk : S.getLast? = some k) :
     takenFrom test bounds S =
@@ -131,20 +136,24 @@ theorem takenFrom_eq_usefulLength
   rw [filter_choicesFrom_eq hdrop (bounds' := usefulLength test bounds S)
     (fun j _ => DownwardSearch.greatest_le _ _) fun n hn hpos j hj => ?_]
   have hpos := of_decide_eq_true hpos
-  have hin := ((mem_choicesFrom_iff _ hdrop n).mp hn).1
+  obtain ⟨hin, hout⟩ := (mem_choicesFrom_iff _ hdrop n).mp hn
   have hjk : j ≠ k := fun h => hlast (h ▸ hj)
   have h := le_usefulLength (S := S) (bounds := bounds) hmono
-    (DownwardSearch.greatest_spec_of_pos hpos) (fun i hi => ?_) (List.dropLast_subset S hj) (by
+    (DownwardSearch.greatest_spec_of_pos hpos) (fun i => ?_) (List.dropLast_subset S hj) (by
       rw [Fun.update_of_ne hjk]
       exact (hin j hj).2)
   · rw [Fun.update_of_ne hjk] at h
     exact h
   · by_cases hik : i = k
     · rw [hik, Fun.update_self]
-      exact hpos
+      exact iff_of_true hpos (List.mem_of_getLast? hk)
     · rw [Fun.update_of_ne hik]
-      rw [← hS] at hi
-      exact (hin i ((List.mem_append.mp hi).resolve_right fun h => hik (List.mem_singleton.mp h))).1
+      have hmem : i ∈ S ↔ i ∈ S.dropLast := by
+        rw [← hS, List.mem_append, List.mem_singleton, or_iff_left hik, hS]
+      rw [hmem]
+      refine ⟨fun h => Decidable.byContradiction fun hnot => ?_, fun h => (hin i h).1⟩
+      rw [hout i hnot] at h
+      exact Nat.lt_irrefl 0 h
 
 /-! ## The work -/
 
@@ -179,11 +188,11 @@ theorem work_eq_zero_iff : work test bounds keys = 0 ↔ keys = [] := by
 
 /-! ## The number of the taken choices -/
 
-/-- The number of the choices taken from a set. Let smaller counts pass the test when greater ones
-do, and let the set `S` have no duplicate. Then the wallet takes at most one choice more from `S`
-than the work of `S`. -/
+/-- The number of the choices taken from a set. Let smaller counts with the same sources pass the
+test when greater ones do, and let the set `S` have no duplicate. Then the wallet takes at most one
+choice more from `S` than the work of `S`. -/
 theorem length_takenFrom_le
-    (hmono : ∀ n n' : κ → Nat, (∀ j, n j ≤ n' j) → test n' = true → test n = true)
+    (hmono : ∀ n n' : κ → Nat, LeSameSources n n' → test n' = true → test n = true)
     (bounds : κ → Nat) (hnd : S.Nodup) :
     (takenFrom test bounds S).length ≤ 1 + setWork test bounds S := by
   cases hfull : test (fullChoice bounds S) with
@@ -200,11 +209,11 @@ theorem length_takenFrom_le
         setWork_eq_length_choicesFrom hfull]
       exact Nat.le_trans (List.length_filter_le _ _) (Nat.le_add_left _ _)
 
-/-- The number of the taken choices is at most the work. Let smaller counts pass the test when
-greater ones do, and let the list of keys have no duplicate. Then the wallet takes at most
-`work test bounds keys` choices from all sets of sources together. -/
+/-- The number of the taken choices is at most the work. Let smaller counts with the same sources
+pass the test when greater ones do, and let the list of keys have no duplicate. Then the wallet
+takes at most `work test bounds keys` choices from all sets of sources together. -/
 theorem length_taken_le_work
-    (hmono : ∀ n n' : κ → Nat, (∀ j, n j ≤ n' j) → test n' = true → test n = true)
+    (hmono : ∀ n n' : κ → Nat, LeSameSources n n' → test n' = true → test n = true)
     (bounds : κ → Nat) (hnd : keys.Nodup) :
     (taken test bounds keys).length ≤ work test bounds keys := by
   have hle := ListSum.sum_map_le_sum_map_of_mem (l := sourceSets keys)

@@ -66,10 +66,10 @@ theorem ChoiceWithinLimits.mem_takenChoices (h : q.ChoiceWithinLimits lists coun
     (hgreatest : ∀ other ∈ q.takenChoices lists,
       q.residualOf (q.candidateOf lists other) ≤ q.residualOf (q.candidateOf lists counts)) :
     counts ∈ q.takenChoices lists := by
-  obtain ⟨other, hmem, hle, hzero⟩ := exists_mem_takenChoices h
-  rcases SpendCounts.eq_or_exists_lt_of_le hle with heq | ⟨k, hk⟩
+  obtain ⟨other, hmem, hle⟩ := exists_mem_takenChoices h
+  rcases SpendCounts.eq_or_exists_lt_of_le hle.le with heq | ⟨k, hk⟩
   · exact heq ▸ hmem
-  · exact absurd (hgreatest other hmem) (Int.not_le.mpr (q.residualOf_candidateOf_lt lists hle hzero
+  · exact absurd (hgreatest other hmem) (Int.not_le.mpr (q.residualOf_candidateOf_lt lists hle
       (choiceWithinLimits_of_mem_takenChoices hmem).le_lengths hk))
 
 /-- The taken choices are in the order of the choices for the named input classes: each one comes

@@ -182,4 +182,17 @@ theorem sumClasses_allNotes_totals (e : EligibleNotes floor) :
 
 end EligibleNotes
 
+/-- The spend counts of a selection with a note in each source value pool of the attempt are at most
+those of the all-notes candidate, with the same source classes. -/
+theorem Selection.leSameSources_allNotes {floor : Nat} {e : EligibleNotes floor} (s : Selection e)
+    (hsome : ∀ x, e.attemptSources x = true → s.notes x ≠ []) :
+    LeSameSources s.candidate.counts e.allNotes.candidate.counts :=
+  SpendCounts.leSameSources_ofParts (f := NoteCounts.ofNotes s.notes)
+    (f' := NoteCounts.ofNotes e.notes) (.of_le s.counts_le fun x hx => by
+      apply (counts_pos_iff_of_ne_nil hsome x).mpr
+      apply Decidable.byContradiction
+      intro hnot
+      have hzero := e.allNotes.counts_eq_zero_of_not_source (Bool.eq_false_iff.mpr hnot)
+      exact absurd hx (Nat.not_lt.mpr (Nat.le_of_eq hzero))) _
+
 end InputSelection

@@ -73,16 +73,16 @@ example :
     (sendMaxNotes.populated fiveNotes).length = 1 ∧ sendMaxNotes.selectionWork fiveNotes = 1 := by
   decide
 
-/-- The work of a request whose inputs all fit is the number of its sets of sources, by
-`AllFundsRequest.selectionWork_eq_length_of_withinLimits`. It does not depend on the lengths of the
-lists while the same classes have a non-empty list. A list that becomes empty changes the number of
-the sets. For notes of all three value pools, the work is at most 7, for lists of any length. -/
+/-- The work of a request for which the inputs of each set of sources all fit is the number of its
+sets of sources, by `AllFundsRequest.selectionWork_eq_length_of_withinLimits`. It does not depend on
+the lengths of the lists while the same classes have a non-empty list. A list that becomes empty
+changes the number of the sets. For notes of all three value pools, the work is at most 7, for lists
+of any length. -/
 example (lists : SearchLists)
-    (h : sendMaxNotes.withinLimits (CountChoices.fullChoice (sendMaxNotes.lengths lists)
-      (sendMaxNotes.populated lists)) = true) :
+    (h : ∀ S ∈ CountChoices.sourceSets (sendMaxNotes.populated lists), sendMaxNotes.withinLimits
+      (CountChoices.fullChoice (sendMaxNotes.lengths lists) S) = true) :
     sendMaxNotes.selectionWork lists ≤ 7 := by
-  rw [AllFundsRequest.selectionWork_eq_length_of_withinLimits
-    outputBytesLayout_validEstimate.monotone h]
+  rw [AllFundsRequest.selectionWork_eq_length_of_withinLimits h]
   have hsets := CountChoices.length_sourceSets (sendMaxNotes.populated lists)
   have hlength : (sendMaxNotes.populated lists).length ≤ sendMaxNotes.classes.length :=
     List.length_filter_le _ _

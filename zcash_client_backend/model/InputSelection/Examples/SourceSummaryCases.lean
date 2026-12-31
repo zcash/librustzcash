@@ -137,12 +137,23 @@ example : (oneNote .ironwood 60_000).sourceSummary = (oneNote .ironwood 10).sour
   Candidate.sourceSummary_eq_of_counts_eq rfl
 
 /-- One P2PKH input and seven P2PKH inputs have the same source classes, so the two candidates have
-the same source summary, by `Candidate.sourceSummary_eq_of_pos_iff`. -/
+the same source summary, by `Candidate.sourceSummary_eq_of_sameSources`. -/
 example (totals totals' : InputTotals) :
     Candidate.sourceSummary { counts := countsAt p2pkh 1, totals := totals } =
       Candidate.sourceSummary { counts := countsAt p2pkh 7, totals := totals' } :=
-  Candidate.sourceSummary_eq_of_pos_iff
-    (show ∀ k, 0 < countsAt p2pkh 1 k ↔ 0 < countsAt p2pkh 7 k by decide)
+  Candidate.sourceSummary_eq_of_sameSources
+    (show SameSources (countsAt p2pkh 1) (countsAt p2pkh 7) by decide)
+
+/-- The inputs from outside a value pool. Two spend counts with the same source classes both have an
+input from outside a value pool `x`, or both have none. -/
+example {counts counts' : SpendCounts} (h : SameSources counts counts') (x : Pool) :
+    0 < sumClassesExcept counts (.notes x) ↔ 0 < sumClassesExcept counts' (.notes x) := by
+  have hzero : ∀ k, counts k = 0 ↔ counts' k = 0 := fun k => by
+    have := h k
+    omega
+  rw [Nat.pos_iff_ne_zero, Nat.pos_iff_ne_zero, ne_eq, ne_eq, sumClassesExcept_eq_zero_iff,
+    sumClassesExcept_eq_zero_iff]
+  exact not_congr (forall_congr' fun k => imp_congr_right fun _ => hzero k)
 
 /-! ## Rule V3 and the source summary -/
 
@@ -165,7 +176,7 @@ with one P2PKH coinbase input exactly when it holds with three, for every change
 example (m : ChangeMode) (totals : InputTotals) :
     RuleV3 coinbaseContext (oneInput p2pkhCoinbase 60_000) m ↔
       RuleV3 coinbaseContext { counts := countsAt p2pkhCoinbase 3, totals := totals } m :=
-  ruleV3_iff_of_sourceSummary_eq (Candidate.sourceSummary_eq_of_pos_iff
-    (show ∀ k, 0 < countsAt p2pkhCoinbase 1 k ↔ 0 < countsAt p2pkhCoinbase 3 k by decide)) _ m
+  ruleV3_iff_of_sourceSummary_eq (Candidate.sourceSummary_eq_of_sameSources
+    (show SameSources (countsAt p2pkhCoinbase 1) (countsAt p2pkhCoinbase 3) by decide)) _ m
 
 end InputSelection.Examples.SourceSummaryCases

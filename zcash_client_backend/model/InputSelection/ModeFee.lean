@@ -13,7 +13,10 @@ rule are in the module `ModeFeeContext`.
 The module holds the laws of the mode fee:
 
 * the mode fee depends on a candidate only through its spend counts;
-* the mode fee does not fall when a spend count grows, in a fixed change mode;
+* the mode fee does not fall when a spend count grows and the source classes stay the same, in a
+  fixed change mode;
+* the mode fee does not fall with further spends in one input class, also from the first input of
+  the class, for the layout of the model (`LayoutContext.modeFeeUnder_addMany_le_addMany`);
 * the mode fee does not fall when the number of change outputs grows, for fixed spend counts and a
   fixed value pool of the change, also from the change mode without a split
   (`ChangeMode.withoutSplit`) to the change mode (`LayoutContext.modeFeeUnder_withoutSplit_le`);
@@ -21,9 +24,10 @@ The module holds the laws of the mode fee:
   spend counts (`LayoutContext.modeFeeUnder_le_of_not_hasChangeOutput`);
 * one more spend costs at most the floor, in a value pool that is already a source.
 
-It also holds the mode fee with the grace actions and the padding, the mode fee with the
-first spend of an empty bundle for every padding, the condition under which the mode fee under the
-ZIP 317 rule stays the same when the counts grow (`LayoutContext.modeFeeUnder_zip317_eq_iff`).
+It also holds the mode fee with the grace actions and the padding, the mode fee with the first spend
+of an empty bundle for every padding, the condition under which the mode fee under the ZIP 317 rule
+stays the same when the counts grow and the source classes do not change
+(`LayoutContext.modeFeeUnder_zip317_eq_iff`).
 
 The total logical actions of a transaction under a fee rule are its shielded logical actions plus
 the logical actions of its transparent part under the rule (`TransactionLayout.totalLogicalActions`,
@@ -140,15 +144,33 @@ theorem modeFeeUnder?_eq_of_counts_eq {c c' : Candidate} (h : c.counts = c'.coun
 
 /-! ## The mode fee does not fall when the counts grow -/
 
-/-- The mode fee does not fall when a spend count grows, in a fixed change mode. If
-`counts k ≤ counts' k` for every input class `k`, then the mode fee for `counts` is at most
-the mode fee for `counts'`. -/
+/-- The mode fee does not fall when a spend count grows and the source classes stay the same, in a
+fixed change mode. If `LeSameSources counts counts'` holds, then the mode fee for `counts` is at
+most the mode fee for `counts'`. -/
 theorem modeFeeUnder_le_of_counts_le {counts counts' : SpendCounts}
-    (hcounts : ∀ k, counts k ≤ counts' k) (lctx : LayoutContext) (rule : FeeRule)
+    (hcounts : LeSameSources counts counts') (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) :
     lctx.modeFeeUnder rule ctx m counts ≤ lctx.modeFeeUnder rule ctx m counts' :=
   rule.fee_le_fee (TransactionLayout.totalLogicalActions_le
     (layout_numbersLe_of_counts_le hcounts lctx ctx m) rule)
+
+/-- The mode fee does not fall with further spends in one input class, also from the first input of
+the class. If `i ≤ n`, then the mode fee for `counts.addMany k i` is at most the mode fee for
+`counts.addMany k n`. In the layout of the model (`LayoutContext.layout`), the form of a bundle
+depends on the closure state of its value pool, and not on the inputs of other input classes. So the
+claim holds also when `k` is not a source class of `counts`. For a source class, it is a case of
+`LayoutContext.modeFeeUnder_le_of_counts_le`. -/
+theorem modeFeeUnder_addMany_le_addMany (counts : SpendCounts) (k : InputClass) {i n : Nat}
+    (h : i ≤ n) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
+    lctx.modeFeeUnder rule ctx m (counts.addMany k i) ≤
+      lctx.modeFeeUnder rule ctx m (counts.addMany k n) := by
+  have ht : (lctx.transparentPart ctx m (counts.addMany k i)).NumbersLe
+      (lctx.transparentPart ctx m (counts.addMany k n)) :=
+    TransparentLayout.numbersLe_of_inputs_le
+      (fun t => counts.addMany_le_addMany k h (.transparent t)) rfl rfl
+  exact rule.fee_le_fee (TransactionLayout.totalLogicalActions_le
+    (TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+      (fun x => counts.addMany_le_addMany k h (.notes x)) (fun _ => Nat.le_refl _) ht) rule)
 
 /-- The mode fee does not fall when the number of change outputs grows, for fixed spend
 counts and a fixed value pool of the change. If `a.count ≤ b.count`, then the mode fee for
@@ -180,13 +202,13 @@ theorem modeFeeUnder_le_of_not_hasChangeOutput {m : ChangeMode} (h : ¬ m.HasCha
   rule.fee_le_fee (TransactionLayout.totalLogicalActions_le
     (layout_numbersLe_of_not_hasChangeOutput h lctx ctx m' counts) rule)
 
-/-- The checked mode fee for larger spend counts holds an amount only if the checked mode
-fee for smaller spend counts holds one. Let `counts k ≤ counts' k` for every input class
-`k`. If the checked mode fee for `counts'` holds an amount, then the checked mode fee for
-`counts` holds an amount. -/
+/-- The checked mode fee for larger spend counts holds an amount only if the checked mode fee for
+smaller spend counts holds one, when the source classes are the same. Let
+`LeSameSources counts counts'` hold. If the checked mode fee for `counts'` holds an amount, then the
+checked mode fee for `counts` holds an amount. -/
 theorem modeFeeUnder?_isSome_of_counts_le {lctx : LayoutContext} {rule : FeeRule}
     {ctx : RuleContext} {m : ChangeMode} {counts counts' : SpendCounts}
-    (hcounts : ∀ k, counts k ≤ counts' k)
+    (hcounts : LeSameSources counts counts')
     (hsome : (lctx.modeFeeUnder? rule ctx m counts').isSome) :
     (lctx.modeFeeUnder? rule ctx m counts).isSome := by
   rw [modeFeeUnder?_isSome_iff] at hsome ⊢
@@ -296,12 +318,12 @@ theorem modeFeeUnder_zip317_of_graceActions_le {marginalFee graceActions : Nat}
 
 /-- The mode fee under the ZIP 317 rule with a positive marginal fee stays the same exactly when the
 total logical actions stay the same or stay within the grace actions. Let `0 < marginalFee`, and let
-`counts k ≤ counts' k` for every input class `k`. Then the mode fee for `counts'` equals the mode
-fee for `counts` exactly when the total logical actions of the layout with `counts'` equal those
-with `counts`, or are at most `graceActions`. -/
+`LeSameSources counts counts'` hold. Then the mode fee for `counts'` equals the mode fee for
+`counts` exactly when the total logical actions of the layout with `counts'` equal those with
+`counts`, or are at most `graceActions`. -/
 theorem modeFeeUnder_zip317_eq_iff {marginalFee : Nat} (hpos : 0 < marginalFee)
     (graceActions : Nat) (rates : TransparentRates) {counts counts' : SpendCounts}
-    (hcounts : ∀ k, counts k ≤ counts' k) (lctx : LayoutContext) (ctx : RuleContext)
+    (hcounts : LeSameSources counts counts') (lctx : LayoutContext) (ctx : RuleContext)
     (m : ChangeMode) :
     lctx.modeFeeUnder (.zip317 marginalFee graceActions rates) ctx m counts' =
         lctx.modeFeeUnder (.zip317 marginalFee graceActions rates) ctx m counts ↔

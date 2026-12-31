@@ -196,23 +196,32 @@ theorem mem_keptChoices_iff (sc : SearchContext) (lists : SearchLists) (a : Atte
 Hypotheses: the size estimate of the layout context does not fall as the numbers of a layout grow
 (`LayoutContext.EstimateMonotone`); the wallet leaves out the choice `n` for the last value pool
 `x`; the spend counts `counts` have the count of `n` in the notes of every value pool other than
-`x`, at least 1 in the notes of `x`, and at least the number of the transparent outputs that every
-candidate of `a` spends in each transparent input class; and the change strategy lists `m` for `a`.
+`x`, at least 1 in the notes of `x`, and the number of the transparent outputs that every candidate
+of `a` spends in each transparent input class; and the change strategy lists `m` for `a`.
 
 Conclusion: the layout of `m` with `counts` is not within the limits. -/
 theorem not_withinLimits_of_choiceLeftOut (hmono : sc.layout.EstimateMonotone) {n : NoteCounts}
     (h : sc.ChoiceLeftOut a n x) {counts : SpendCounts}
     (hcounts : ∀ y, y ≠ x → counts (.notes y) = n y) (hx : 1 ≤ counts (.notes x))
-    (houtputs : ∀ t, SpendableOutput.countIn a.outputs t ≤ counts (.transparent t)) {m : ChangeMode}
+    (houtputs : ∀ t, counts (.transparent t) = SpendableOutput.countIn a.outputs t) {m : ChangeMode}
     (hm : m ∈ sc.listedModes a.kind a.sourceSummary) :
     ¬ sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m counts) := by
   refine Limits.not_withinLimits_of_counts_le hmono (h m hm)
-    (InputClass.ofParts_le (fun y => ?_) houtputs)
-  by_cases hy : y = x
+    (.of_le (InputClass.ofParts_le (fun y => ?_) fun t => Nat.le_of_eq (houtputs t).symm)
+      (InputClass.of_notes_of_transparent (fun y => ?_)
+        fun t h => Nat.lt_of_lt_of_eq h (houtputs t))) <;> by_cases hy : y = x
   · rw [hy, Fun.update_self]
     exact hx
   · rw [Fun.update_of_ne hy, hcounts y hy]
     exact Nat.le_refl _
+  · intro _
+    show 0 < Fun.update n x 1 y
+    rw [hy, Fun.update_self]
+    exact Nat.one_pos
+  · intro h
+    show 0 < Fun.update n x 1 y
+    rw [Fun.update_of_ne hy, ← hcounts y hy]
+    exact h
 
 end SearchContext
 

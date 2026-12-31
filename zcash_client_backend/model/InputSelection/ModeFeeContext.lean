@@ -45,14 +45,16 @@ theorem HasModeFee.modeFee_eq {ctx : RuleContext} {lctx : LayoutContext} {rule :
     ctx.modeFee m counts = lctx.modeFeeUnder rule ctx m counts := by
   rw [h]
 
-/-- Under a fee rule, the mode fee does not fall with one more spend. If `ctx` has the mode
-fee under `rule`, then `ctx.modeFee m counts` is at most `ctx.modeFee m (counts.addOne k)`,
-for every change mode `m`, all spend counts `counts` and every input class `k`. -/
+/-- Under a fee rule, the mode fee does not fall with one more spend in a source class. If `ctx` has
+the mode fee under `rule`, and `0 < counts k`, then `ctx.modeFee m counts` is at most
+`ctx.modeFee m (counts.addOne k)`, for every change mode `m`. -/
 theorem HasModeFee.modeFee_le_addOne {ctx : RuleContext} {lctx : LayoutContext}
-    {rule : FeeRule} (h : ctx.HasModeFee lctx rule) (m : ChangeMode) (counts : SpendCounts)
-    (k : InputClass) : ctx.modeFee m counts ≤ ctx.modeFee m (counts.addOne k) := by
+    {rule : FeeRule} (h : ctx.HasModeFee lctx rule) {counts : SpendCounts} {k : InputClass}
+    (hpos : 0 < counts k) (m : ChangeMode) :
+    ctx.modeFee m counts ≤ ctx.modeFee m (counts.addOne k) := by
   rw [h.modeFee_eq, h.modeFee_eq]
-  exact LayoutContext.modeFeeUnder_le_of_counts_le (SpendCounts.le_addOne counts k) lctx rule ctx m
+  exact LayoutContext.modeFeeUnder_le_of_counts_le (SpendCounts.leSameSources_addOne hpos) lctx rule
+    ctx m
 
 /-- The context of the rules with the mode fee under a fee rule. The argument `ctx` is the
 context of the rules, `lctx` is the layout context, and `rule` is the fee rule. The result

@@ -171,50 +171,72 @@ theorem feeAtCaps_of_forall
   refine h a ha m hm (sc.capCounts a) (InputClass.ofParts_le_ofParts (fun y => ?_) _)
   split <;> omega
 
-/-- Under `FeeAtCaps`, the mode fee of spend counts at most `sc.capCounts a` is at most `MAX_MONEY`,
-for an attempt `a` of the list and a listed change mode `m`. -/
+/-- Under `FeeAtCaps`, the mode fee of spend counts at most `sc.capCounts a`, with the same source
+classes, is at most `MAX_MONEY`, for an attempt `a` of the list and a listed change mode `m`. -/
 theorem modeFeeUnder_le_of_feeAtCaps (hfee : sc.FeeAtCaps lists) {a : Attempt}
     (ha : a ∈ sc.attempts lists) {m : ChangeMode} (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
-    {n : SpendCounts} (hn : ∀ k, n k ≤ sc.capCounts a k) :
+    {n : SpendCounts} (hn : LeSameSources n (sc.capCounts a)) :
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m n ≤ MAX_MONEY :=
   Nat.le_trans (LayoutContext.modeFeeUnder_le_of_counts_le hn _ _ _ _)
     ((LayoutContext.modeFeeUnder?_isSome_iff ..).mp (hfee a ha m hm))
 
+/-- Spend counts with the source value pools of an attempt, and `sc.capCounts a`. Let the candidate
+`c` have the source value pools of `a`, let its spend count be at most `sc.capCounts a` in the notes
+of each source value pool of `a`, and let the two be equal in every input class without a value
+pool. Then the spend counts of `c` are at most `sc.capCounts a`, with the same source classes. -/
+theorem leSameSources_capCounts {a : Attempt} {c : Candidate} (hsrc : c.sources = a.sources)
+    (hcap : ∀ y, a.sources y = true → c.counts (.notes y) ≤ sc.cap y)
+    (hfixed : ∀ k, k.pool? = none → c.counts k = sc.capCounts a k) :
+    LeSameSources c.counts (sc.capCounts a) := by
+  have hpos : ∀ y, 0 < c.counts (.notes y) ↔ a.sources y = true := fun y =>
+    hsrc ▸ (c.sources_eq_true_iff y).symm
+  refine .of_le (InputClass.of_notes_of_pool?_eq_none (fun y => ?_) fun k hk =>
+    Nat.le_of_eq (hfixed k hk)) (InputClass.of_notes_of_pool?_eq_none (fun y h => ?_)
+      fun k hk h => hfixed k hk ▸ h)
+  · cases hy : a.sources y with
+    | false =>
+      have hnot := (not_congr (hpos y)).mpr (Bool.eq_false_iff.mp hy)
+      rw [capCounts_of_not_source hy]
+      omega
+    | true =>
+      rw [capCounts_of_source hy]
+      exact hcap y hy
+  · cases hy : a.sources y with
+    | false =>
+      rw [capCounts_of_not_source hy] at h
+      exact absurd h (Nat.lt_irrefl 0)
+    | true => exact (hpos y).mpr hy
+
 /-- A candidate with the source value pools of `a` that passes the limit test in a change mode has
-spend counts at most `sc.capCounts a`, under a size estimate with the properties of
-`LayoutContext.ValidEstimate`, when its spend count in every input class without a value pool is at
-most `sc.capCounts a` there. -/
+spend counts at most `sc.capCounts a`, with the same source classes, under a size estimate with the
+properties of `LayoutContext.ValidEstimate`, when its spend count in every input class without a
+value pool is that of `sc.capCounts a`. -/
 theorem counts_le_capCounts_of_passesLimitTest (hvalid : sc.layout.ValidEstimate) {a : Attempt}
     {c : Candidate} (hsrc : c.sources = a.sources)
-    (hfixed : ∀ k, k.pool? = none → c.counts k ≤ sc.capCounts a k) {m : ChangeMode}
-    (hlim : sc.PassesLimitTest a c m) (k : InputClass) : c.counts k ≤ sc.capCounts a k := by
-  refine InputClass.of_notes_of_pool?_eq_none (fun y => ?_) hfixed k
-  cases hy : a.sources y with
-  | false =>
-    rw [capCounts_of_not_source hy]
-    have hcy : c.sources y = false := by rw [hsrc]; exact hy
-    have hnot : ¬ 0 < c.counts (.notes y) := fun hpos => by
-      rw [(c.sources_eq_true_iff y).mpr hpos] at hcy
-      nomatch hcy
-    omega
-  | true =>
-    rw [capCounts_of_source hy]
-    exact Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos y) hlim
+    (hfixed : ∀ k, k.pool? = none → c.counts k = sc.capCounts a k) {m : ChangeMode}
+    (hlim : sc.PassesLimitTest a c m) : LeSameSources c.counts (sc.capCounts a) :=
+  leSameSources_capCounts hsrc
+    (fun y _ => Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos y) hlim) hfixed
 
-/-- The members of the families of an attempt of the list have spend counts at most
-`sc.capCounts a`, for lists that agree with the view and the last value pool `x` of `a`. -/
+/-- The members of the families of an attempt of the list with a positive count have spend counts at
+most `sc.capCounts a`, with the same source classes, for lists that agree with the view, the last
+value pool `x` of `a`, and a choice of earlier counts `n`. -/
 theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) {a : Attempt}
-    (ha : a ∈ sc.attempts lists) {x : Pool} (hlast : a.lastPool? = some x) (n : NoteCounts)
-    (o : FamilyOrder) (k : Nat) (j : InputClass) :
-    (sc.memberCandidate lists a n x o k).counts j ≤ sc.capCounts a j := by
+    (ha : a ∈ sc.attempts lists) {x : Pool} (hlast : a.lastPool? = some x) {n : NoteCounts}
+    (hn : n ∈ sc.earlierChoices lists a) (o : FamilyOrder) {k : Nat} (hk : 1 ≤ k) :
+    LeSameSources (sc.memberCandidate lists a n x o k).counts (sc.capCounts a) := by
   have hx := Attempt.source_of_lastPool? hlast
-  refine InputClass.ofParts_le_ofParts
-    (f := NoteCounts.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k))
-    (g := fun y => if a.sources y then sc.cap y else 0) (fun y => ?_) _ j
-  change (sc.memberCandidate lists a n x o k).counts (.notes y) ≤ sc.capCounts a (.notes y)
-  rw [Candidate.ofNotes_counts, SearchLists.memberNotes]
+  obtain ⟨hin, _⟩ := (mem_earlierChoices_iff hagree ha hlast n).mp hn
+  have hearlier : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y := fun y hy hs => (hin y hs hy).1
+  have hsrc : (sc.memberCandidate lists a n x o k).sources = a.sources := by
+    cases o with
+    | byAge => exact ageMember_sources_of_mem_attempts hagree ha hx hearlier hk
+    | byValue => exact valueMember_sources_of_mem_attempts hagree ha hx hearlier hk
+  refine leSameSources_capCounts hsrc (fun y hy => ?_)
+    fun _ hj => InputClass.ofParts_eq_of_pool?_eq_none _ _ _ hj
+  rw [memberCandidate, Candidate.ofNotes_counts, SearchLists.memberNotes]
   by_cases hyx : y = x
-  · rw [hyx, Fun.update_self, capCounts_of_source hx]
+  · rw [hyx, Fun.update_self]
     have hlen : (lists.familyList sc.params a.locks x o).length ≤ sc.cap x := by
       cases o with
       | byAge =>
@@ -224,15 +246,9 @@ theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) 
         rw [SearchLists.familyList, length_eligibleByValue_of_mem_attempts hagree ha hx]
         exact Nat.min_le_left _ _
     exact Nat.le_trans (List.length_take_le' _ _) hlen
-  · rw [Fun.update_of_ne hyx]
-    cases hy : a.sources y with
-    | false =>
-      rw [SearchLists.earlierNotes_of_not_source hy]
-      exact Nat.zero_le _
-    | true =>
-      rw [SearchLists.earlierNotes_of_source hy, capCounts_of_source hy]
-      have hlen := length_eligibleByValue_of_mem_attempts hagree ha hy
-      exact Nat.le_trans (List.length_take_le' _ _) (by rw [hlen]; exact Nat.min_le_left _ _)
+  · rw [Fun.update_of_ne hyx, SearchLists.earlierNotes_of_source hy]
+    have hlen := length_eligibleByValue_of_mem_attempts hagree ha hy
+    exact Nat.le_trans (List.length_take_le' _ _) (by rw [hlen]; exact Nat.min_le_left _ _)
 
 /-- No call of the wallet returns the error of the fee rule under `FeeAtCaps`. Let the lists agree
 with the view, let the size estimate satisfy `LayoutContext.ValidEstimate`, let `a` be an attempt of
@@ -253,15 +269,19 @@ theorem not_feeErrorCall (hagree : lists.AgreesWith v sc.params)
       selection_of_mem_attemptCandidates hagree ha (mem_of_mem_runEvaluated hmem)
     have hle := modeFeeUnder_le_of_feeAtCaps hfee ha hm
       (counts_le_capCounts_of_passesLimitTest hvalid hsrc
-        (fun _ hj => Nat.le_of_eq (InputClass.ofParts_eq_of_pool?_eq_none _ _ _ hj)) hlim)
+        (fun _ hj => InputClass.ofParts_eq_of_pool?_eq_none _ _ _ hj) hlim)
     omega
-  | @leastCountStep x n o m k _ _ mpre mpost _ _ hlast _ _ _ hmodes _ _ _ hstep =>
+  | @leastCountStep x n o m k ppre ppost mpre mpost kpre kpost hlast _ hpairs _ hmodes _ hprobes _
+      hstep =>
     obtain ⟨_, _, hgt⟩ := (Candidate.balanceCall_eq_ends_feeUnavailable_iff ..).mp
       ((Candidate.searchStep_eq_error_iff ..).mp hstep)
     have hm : m ∈ sc.searchedModes a := by rw [hmodes]; exact List.mem_append_cons_self
     obtain ⟨hlisted, _⟩ := (mem_searchedModes_iff ..).mp hm
+    obtain ⟨hk, _⟩ := LeastCount.mem_probes
+      (hprobes ▸ List.mem_append_cons_self : k ∈ LeastCount.probes _ _ _)
     have hle := modeFeeUnder_le_of_feeAtCaps hfee ha hlisted
-      (counts_memberNotes_le_capCounts hagree ha hlast n o k)
+      (counts_memberNotes_le_capCounts hagree ha hlast
+        (mem_earlierChoices_of_mem_familyPairs (hpairs ▸ List.mem_append_cons_self)) o hk)
     omega
 
 /-- Completeness of the function for a request when no call of the search returns the error of the

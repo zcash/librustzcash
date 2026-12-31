@@ -240,6 +240,15 @@ def familyPairs (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Po
     List (NoteCounts × FamilyOrder) :=
   (sc.keptChoices lists a x).flatMap fun n => sc.familyOrders.map fun o => (n, o)
 
+/-- The note counts of a pair of `sc.familyPairs lists a x` are a choice of earlier counts. -/
+theorem mem_earlierChoices_of_mem_familyPairs {sc : SearchContext} {lists : SearchLists}
+    {a : Attempt} {x : Pool} {n : NoteCounts} {o : FamilyOrder}
+    (h : (n, o) ∈ sc.familyPairs lists a x) : n ∈ sc.earlierChoices lists a := by
+  obtain ⟨n', hn, hpair⟩ := List.mem_flatMap.mp h
+  obtain ⟨_, _, heq⟩ := List.mem_map.mp hpair
+  rw [← (Prod.mk.inj heq).1]
+  exact ((mem_keptChoices_iff ..).mp hn).1
+
 /-- The steps of the search within an attempt with several source value pools are the steps of the
 families of the pairs of `sc.familyPairs lists a x`, in order, followed by the step of the all-notes
 candidate. -/

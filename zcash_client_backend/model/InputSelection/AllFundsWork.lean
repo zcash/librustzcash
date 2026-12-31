@@ -39,7 +39,7 @@ The module holds these theorems on the outcome:
   (`AllFundsRequest.mapResultOk_withWorkLimit`);
 * the outcomes of a request with the limit (`AllFundsRequest.withWorkLimit_maxSpendable_cases`).
 
-It holds these theorems on the work, of which the first three are for a size estimate that does not
+It holds these theorems on the work, of which the first two are for a size estimate that does not
 fall as a layout grows:
 
 * no choice within the limits has more inputs of a class than the useful length of the class
@@ -47,8 +47,8 @@ fall as a layout grows:
 * the wallet takes at most as many choices as the work
   (`AllFundsRequest.length_takenChoices_le_selectionWork`). A wallet that computes the mode fee once
   for each taken choice computes at most as many mode fees in the selection;
-* when all inputs of the lists together are within the limits, the work is the number of the sets of
-  sources, for lists of any length (`AllFundsRequest.selectionWork_eq_length_of_withinLimits`);
+* when all inputs of each set of sources are within the limits, the work is the number of the sets
+  of sources, for lists of any length (`AllFundsRequest.selectionWork_eq_length_of_withinLimits`);
 * the work is 0 exactly when no named class has a non-empty list
   (`AllFundsRequest.selectionWork_eq_zero_iff`).
 
@@ -115,7 +115,8 @@ theorem ChoiceWithinLimits.le_usefulLength (hmono : q.context.layout.EstimateMon
     counts k ≤ CountChoices.usefulLength q.withinLimits (q.lengths lists)
       (CountChoices.sources q.classes counts) k :=
   CountChoices.le_usefulLength (fun _ _ => withinLimits_of_le hmono) h.withinLimits
-    (fun _ hj => (CountChoices.mem_sources_iff.mp hj).2)
+    (fun j => ⟨fun hj => CountChoices.mem_sources_iff.mpr ⟨h.mem_classes j hj, hj⟩,
+      fun hj => (CountChoices.mem_sources_iff.mp hj).2⟩)
     (CountChoices.mem_sources_iff.mpr ⟨h.mem_classes k hk, hk⟩) (h.le_lengths k)
 
 /-- The wallet takes at most as many choices of counts as the work of the selection. The size
@@ -125,20 +126,15 @@ theorem length_takenChoices_le_selectionWork (hmono : q.context.layout.EstimateM
   CountChoices.length_taken_le_work (fun _ _ => withinLimits_of_le hmono) _
     (q.nodup_populated lists)
 
-/-- The work when all inputs of the lists fit one transaction. Let the size estimate satisfy
-`LayoutContext.EstimateMonotone`. Let the choice with every input of the lists of all named classes
-be within the limits. Then the work is the number of the sets of sources, for lists of any length.
--/
-theorem selectionWork_eq_length_of_withinLimits (hmono : q.context.layout.EstimateMonotone)
-    (h : q.withinLimits (CountChoices.fullChoice (q.lengths lists) (q.populated lists)) = true) :
-    q.selectionWork lists = (CountChoices.sourceSets (q.populated lists)).length := by
-  refine CountChoices.work_eq_length fun S hS => withinLimits_of_le hmono (fun k => ?_) h
-  have hsub := (CountChoices.mem_sourceSets_iff.mp hS).1
-  by_cases hk : k ∈ S
-  · rw [CountChoices.fullChoice_of_mem hk, CountChoices.fullChoice_of_mem (hsub.subset hk)]
-    exact Nat.le_refl _
-  · rw [CountChoices.fullChoice_of_not_mem hk]
-    exact Nat.zero_le _
+/-- The work when all inputs of each set of sources fit one transaction. Let the choice with every
+input of the lists of the classes of `S` be within the limits, for every set of sources `S`. Then
+the work is the number of the sets of sources, for lists of any length. The hypothesis is for every
+set: the theorem makes no claim from the limits of the set of all classes alone. -/
+theorem selectionWork_eq_length_of_withinLimits
+    (h : ∀ S ∈ CountChoices.sourceSets (q.populated lists),
+      q.withinLimits (CountChoices.fullChoice (q.lengths lists) S) = true) :
+    q.selectionWork lists = (CountChoices.sourceSets (q.populated lists)).length :=
+  CountChoices.work_eq_length h
 
 /-- The work is 0 exactly when no named input class has a non-empty list. A request without an
 eligible input is such a request, and so is one whose eligible inputs are all of classes with the

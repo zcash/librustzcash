@@ -1,4 +1,4 @@
-import InputSelection.FunctionUpdate
+import InputSelection.SameSources
 import InputSelection.InputClass
 import InputSelection.ListSum
 import InputSelection.Amounts
@@ -173,6 +173,39 @@ theorem le_addOne (counts : SpendCounts) (k j : InputClass) : counts j ≤ count
   have h := counts.addMany_le_addMany k (Nat.zero_le 1) j
   rw [addMany_zero] at h
   exact h
+
+/-- With more further spends in a source class, the source classes stay the same. Let
+`0 < counts k`, and let `i ≤ n`. Then `counts.addMany k i` is at most `counts.addMany k n`, with the
+same source classes. -/
+theorem leSameSources_addMany {counts : SpendCounts} {k : InputClass} (hpos : 0 < counts k)
+    {i n : Nat} (h : i ≤ n) : LeSameSources (counts.addMany k i) (counts.addMany k n) :=
+  .update (Nat.lt_of_lt_of_le hpos (Nat.le_add_right _ _)) (Nat.add_le_add_left h _) counts k
+
+/-- With one more spend in a source class, the source classes stay the same: if `0 < counts k`, then
+`counts` is at most `counts.addOne k`, with the same source classes. -/
+theorem leSameSources_addOne {counts : SpendCounts} {k : InputClass} (hpos : 0 < counts k) :
+    LeSameSources counts (counts.addOne k) := by
+  have h := leSameSources_addMany hpos (Nat.zero_le 1)
+  rw [addMany_zero] at h
+  exact h
+
+/-- `SameSources` is decidable for spend counts. -/
+instance (counts counts' : SpendCounts) : Decidable (SameSources counts counts') :=
+  inferInstanceAs (Decidable (∀ k, 0 < counts k ↔ 0 < counts' k))
+
+/-- `LeSameSources` is decidable for spend counts. -/
+instance (counts counts' : SpendCounts) : Decidable (LeSameSources counts counts') :=
+  decidable_of_iff ((∀ k, counts k ≤ counts' k) ∧ SameSources counts counts')
+    ⟨fun h => ⟨h.1, h.2⟩, fun h => ⟨h.le, h.sameSources⟩⟩
+
+/-- More notes of the same source value pools, with the same transparent inputs. Let
+`LeSameSources f f'` hold for the counts `f` and `f'` on the value pools. Then it holds for the
+spend counts of `f` and of `f'` with the counts `g` on the transparent input classes. -/
+theorem leSameSources_ofParts {f f' : Pool → Nat} (h : LeSameSources f f')
+    (g : TransparentClass → Nat) :
+    LeSameSources (InputClass.ofParts f g) (InputClass.ofParts f' g) :=
+  .of_le (InputClass.ofParts_le_ofParts h.le g)
+    (InputClass.of_notes_of_transparent (fun x => (h.sameSources x).mpr) fun _ => id)
 
 /-- One more spend, against greater spend counts. Let `counts` be at most `counts'` in every input
 class, and less in the input class `k`. Then `counts.addOne k` is at most `counts'` in every input

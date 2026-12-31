@@ -20,6 +20,7 @@ import InputSelection.ListPerm
 import InputSelection.ListSublists
 import InputSelection.InsertionSort
 import InputSelection.FunctionUpdate
+import InputSelection.SameSources
 import InputSelection.CountChoices
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1

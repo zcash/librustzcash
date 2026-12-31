@@ -24,11 +24,12 @@ The module holds these theorems:
   the total value `D` of the further inputs of `P` (`SearchContext.sweep_feePaid_le`), with no
   hypothesis. When the attempt of `P` is that of the result (`SearchContext.sweep_attempt`), its
   further inputs are its further notes;
-* the rise of the mode fee (`SearchContext.sweep_modeFee_le`), with no hypothesis. When the wallet
-  keeps a part of a list, the mode fee of `P` is at most the mode fee of the unswept proposal plus
-  the floor of the fee rule for each logical action of the plan beyond those of the bundle of `x`
-  of the unswept proposal, and no more when that bundle has at least the logical actions of the
-  plan. When the wallet keeps no part, `P` is the unswept proposal;
+* the rise of the mode fee (`SearchContext.sweep_modeFee_le`), for a result with a note in the
+  managed value pool. When the wallet keeps a part of a list, the mode fee of `P` is at most the
+  mode fee of the unswept proposal plus the floor of the fee rule for each logical action of the
+  plan beyond those of the bundle of `x` of the unswept proposal, and no more when that bundle has
+  at least the logical actions of the plan. When the wallet keeps no part, `P` is the unswept
+  proposal;
 * the change and the mode fee of `P` are together at least the change and the mode fee of the
   unswept proposal plus `D` (`SearchContext.sweep_change_add_modeFee_le`);
 * the total value of the change outputs of `P` is at least that of the unswept proposal
@@ -130,8 +131,9 @@ layout of the unswept proposal if `A_u < plan.maxActions`, and no more otherwise
 `plan.maxActions < A_u`, the bundle has fewer logical actions, and the mode fee need not fall: below
 the grace actions, or under a fixed fee, it stays the same. When the wallet keeps no part, `P` is
 the unswept proposal, whose bundle can have more logical actions than `plan.maxActions`, and
-`F_s = F_u`. The theorem has no hypothesis, and holds for every `splitsOf`. -/
-theorem sweep_modeFee_le :
+`F_s = F_u`. The hypothesis is that the result has a note in the managed value pool, so that `P` has
+the source classes of the result. The theorem holds for every `splitsOf`. -/
+theorem sweep_modeFee_le (hnotes : notes plan.pool ≠ []) :
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a)
         (sc.sweep splitsOf a notes mu bu plan).changeMode
         (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts ≤
@@ -140,10 +142,15 @@ theorem sweep_modeFee_le :
         (plan.maxActions - ((sc.layout.layout (sc.attemptContext a) mu
           (Candidate.ofNotes notes a.outputs).counts).shielded plan.pool).logicalActions) *
           sc.feeRule.floor := by
+  have hpos := List.length_pos_iff.mpr hnotes
   rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, hlay, _⟩
   · rw [h]
     exact Nat.le_add_right _ _
-  · exact hlay.modeFeeUnder_le sc.feeRule
+  · refine hlay.modeFeeUnder_le (iff_of_true hpos ?_) sc.feeRule
+    rcases sweep_eq_or_lt sc splitsOf a notes mu bu plan with h | hlt
+    · rw [h]
+      exact hpos
+    · exact Nat.lt_trans hpos hlt
 
 /-- The change and the mode fee of a proposal of a sweep. Write `P` for the proposal of the sweep,
 `F_s` and `F_u` for the mode fees of `SearchContext.sweep_modeFee_le`, `B` for the fee that a

@@ -31,7 +31,7 @@ theorem ruleV2Holds_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule 
     (hv2 : ctx.RuleV2Holds c m) : ctx.RuleV2Holds c' m := by
   have hF : ctx.modeFee m c.counts ≤ ctx.modeFee m c'.counts := by
     rw [hadd.counts_eq]
-    exact hfee.modeFee_le_addOne m c.counts (.notes x)
+    exact hfee.modeFee_le_addOne hpos m
   have houtside : ∀ y, sumClassesExcept c.counts (.notes y) = 0 →
       sumClassesExcept c'.counts (.notes y) = 0 := by
     intro y h

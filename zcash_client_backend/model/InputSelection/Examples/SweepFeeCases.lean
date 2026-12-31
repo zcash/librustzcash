@@ -307,7 +307,8 @@ example :
           smallBalance sixThousandsPlan).notes).counts = 7_000 :=
   ⟨Nat.le_trans
     (SearchContext.sweep_modeFee_le (sc := allowSearch) (splitsOf := noSplits) (a := payIronwood)
-      (notes := smallNotes) (mu := ironwoodOne) (bu := smallBalance) (plan := sixThousandsPlan))
+      (notes := smallNotes) (mu := ironwoodOne) (bu := smallBalance) (plan := sixThousandsPlan)
+      (by decide))
     (by decide), by decide⟩
 
 end InputSelection.Examples.SweepFeeCases

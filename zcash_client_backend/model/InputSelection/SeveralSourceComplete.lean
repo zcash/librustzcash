@@ -196,7 +196,7 @@ theorem severalSourceSearch_witness_of_sufficient
   have hkept : ¬ sc.ChoiceLeftOut a (Fun.update (NoteCounts.ofNotes s.notes) x 0) x := fun hleft =>
     not_withinLimits_of_choiceLeftOut hvalid.monotone hleft
       (fun y hy => (Fun.update_of_ne hy (NoteCounts.ofNotes s.notes) 0).symm) hb
-      (fun _ => Nat.le_refl _) hm hwithin
+      (fun _ => rfl) hm hwithin
   obtain ⟨c, hcErr, _, hsuffc, hwithinc⟩ :=
     valueLeastCountErr_cap_of_mem_attempts hagree hpass ha hvalid hcounts hb hsuff hwithin
   obtain ⟨hc1, _, _⟩ := LeastCount.leastErr_sound hcErr

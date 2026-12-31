@@ -177,11 +177,9 @@ theorem choiceWithinLimits_of_mem_takenChoices {counts : SpendCounts}
   ⟨hsome, hclasses, hlen, hwithin⟩
 
 /-- The taken choices cover the choices within the limits. Let `counts` be a choice within the
-limits. Then some taken choice has at least the count of `counts` in each input class, and no input
-of a class of which `counts` has none. -/
+limits. Then `counts` is at most some taken choice, with the same source classes. -/
 theorem exists_mem_takenChoices {counts : SpendCounts} (h : q.ChoiceWithinLimits lists counts) :
-    ∃ counts' ∈ q.takenChoices lists, (∀ k, counts k ≤ counts' k) ∧
-      ∀ k, counts k = 0 → counts' k = 0 :=
+    ∃ counts' ∈ q.takenChoices lists, LeSameSources counts counts' :=
   CountChoices.exists_mem_taken (q.nodup_populated lists) h.hasInput (fun k hk =>
     (mem_populated_iff ..).mpr ⟨h.mem_classes k hk, Nat.lt_of_lt_of_le hk (h.le_lengths k)⟩)
     h.le_lengths h.withinLimits
@@ -209,44 +207,40 @@ theorem residualOf_candidateOf_lt_addOne (q : AllFundsRequest) (lists : SearchLi
   exact q.residualOf_lt_of_addsInput hadd (fun _ => hpos)
     (q.classFloor_lt_of_mem_values lists k _ (List.getElem_mem hlt))
 
-/-- More inputs with the same sources, and one input more at least. Let `counts'` have at least the
-count of `counts` in each input class, and more in the input class `k`. Let `counts'` have no input
-of a class of which `counts` has none, and at most as many inputs of each class as its list. Then
-the residual of the candidate of `counts` is less than that of the candidate of `counts'`. -/
+/-- More inputs with the same sources, and one input more at least. Let
+`LeSameSources counts counts'` hold, let `counts'` have more inputs of the input class `k` than
+`counts`, and let `counts'` have at most as many inputs of each class as its list. Then the residual
+of the candidate of `counts` is less than that of the candidate of `counts'`. -/
 theorem residualOf_candidateOf_lt (q : AllFundsRequest) (lists : SearchLists)
-    {counts counts' : SpendCounts} (hle : ∀ k, counts k ≤ counts' k)
-    (hzero : ∀ k, counts k = 0 → counts' k = 0) (hlen : ∀ k, counts' k ≤ q.lengths lists k)
-    {k : InputClass} (hk : counts k < counts' k) :
+    {counts counts' : SpendCounts} (hle : LeSameSources counts counts')
+    (hlen : ∀ k, counts' k ≤ q.lengths lists k) {k : InputClass} (hk : counts k < counts' k) :
     q.residualOf (q.candidateOf lists counts) < q.residualOf (q.candidateOf lists counts') := by
-  have hpos : 0 < counts k := Nat.pos_of_ne_zero fun h => by
-    rw [hzero k h] at hk
-    exact Nat.not_lt_zero _ hk
-  have hle' := SpendCounts.addOne_le_of_lt hle hk
-  have hzero' : ∀ j, counts.addOne k j = 0 → counts' j = 0 := fun j hj =>
-    hzero j (Nat.eq_zero_of_le_zero (hj ▸ counts.le_addOne k j))
+  have hpos : 0 < counts k := (hle.sameSources k).mpr (Nat.zero_lt_of_lt hk)
+  have hle' : LeSameSources (counts.addOne k) counts' :=
+    .of_le (SpendCounts.addOne_le_of_lt hle.le hk) fun j hj =>
+      Nat.lt_of_lt_of_le ((hle.sameSources j).mpr hj) (counts.le_addOne k j)
   have hsum : sumClasses (counts.addOne k) = sumClasses counts + 1 :=
     sumClasses_eq_add_of_eq_add (SpendCounts.addOne_self counts k)
       fun j hj => SpendCounts.addOne_of_ne hj counts
-  have hbound := sumClasses_le_sumClasses hle'
+  have hbound := sumClasses_le_sumClasses hle'.le
   have hstep := q.residualOf_candidateOf_lt_addOne lists hpos (Nat.lt_of_lt_of_le hk (hlen k))
-  rcases SpendCounts.eq_or_exists_lt_of_le hle' with heq | ⟨j, hj⟩
+  rcases SpendCounts.eq_or_exists_lt_of_le hle'.le with heq | ⟨j, hj⟩
   · rw [heq] at hstep
     exact hstep
-  · exact Int.lt_trans hstep (residualOf_candidateOf_lt q lists hle' hzero' hlen hj)
+  · exact Int.lt_trans hstep (residualOf_candidateOf_lt q lists hle' hlen hj)
 termination_by sumClasses counts' - sumClasses counts
 
-/-- More inputs with the same sources. Let `counts'` have at least the count of `counts` in each
-input class, no input of a class of which `counts` has none, and at most as many inputs of each
-class as its list. Then the residual of the candidate of `counts` is at most that of the candidate
-of `counts'`. -/
+/-- More inputs with the same sources. Let `LeSameSources counts counts'` hold, and let `counts'`
+have at most as many inputs of each class as its list. Then the residual of the candidate of
+`counts` is at most that of the candidate of `counts'`. -/
 theorem residualOf_candidateOf_le (q : AllFundsRequest) (lists : SearchLists)
-    {counts counts' : SpendCounts} (hle : ∀ k, counts k ≤ counts' k)
-    (hzero : ∀ k, counts k = 0 → counts' k = 0) (hlen : ∀ k, counts' k ≤ q.lengths lists k) :
+    {counts counts' : SpendCounts} (hle : LeSameSources counts counts')
+    (hlen : ∀ k, counts' k ≤ q.lengths lists k) :
     q.residualOf (q.candidateOf lists counts) ≤ q.residualOf (q.candidateOf lists counts') := by
-  rcases SpendCounts.eq_or_exists_lt_of_le hle with heq | ⟨k, hk⟩
+  rcases SpendCounts.eq_or_exists_lt_of_le hle.le with heq | ⟨k, hk⟩
   · rw [heq]
     exact Int.le_refl _
-  · exact Int.le_of_lt (q.residualOf_candidateOf_lt lists hle hzero hlen hk)
+  · exact Int.le_of_lt (q.residualOf_candidateOf_lt lists hle hlen hk)
 
 /-! ## The selection -/
 
@@ -350,14 +344,14 @@ theorem select_greatest {kept : Option PricedChoice} (h : q.select lists = .ok k
     (hclasses : ∀ k, 0 < counts k → k ∈ q.classes) (hlen : ∀ k, counts k ≤ q.lengths lists k)
     (hwithin : q.withinLimits counts = true) :
     ∃ c, kept = some c ∧ q.residualOf (q.candidateOf lists counts) ≤ c.residual := by
-  obtain ⟨counts', hmem, hle, hzero⟩ :=
+  obtain ⟨counts', hmem, hle⟩ :=
     exists_mem_takenChoices ⟨hsome, hclasses, hlen, hwithin⟩
   cases kept with
   | none =>
     exact absurd (select_eq_none_iff.mp h ▸ hmem) List.not_mem_nil
   | some c =>
     obtain ⟨_, _, _, _, _, _, hgreatest, _⟩ := select_eq_some h
-    exact ⟨c, rfl, Int.le_trans (q.residualOf_candidateOf_le lists hle hzero
+    exact ⟨c, rfl, Int.le_trans (q.residualOf_candidateOf_le lists hle
       (of_mem_takenChoices hmem).2.2.2) (hgreatest counts' hmem)⟩
 
 end AllFundsRequest

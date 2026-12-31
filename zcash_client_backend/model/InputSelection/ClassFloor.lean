@@ -238,15 +238,16 @@ theorem exists_modeFeeUnder_addOne_eq_classFloor (lctx : LayoutContext) (rule : 
             exact hpos ⟨hH, Nat.pos_of_ne_zero ha⟩
           rw [ha, ceilDiv_zero_left, Nat.mul_zero]
       let counts : SpendCounts := .single (.transparent t) 1
-      refine ⟨counts, ?_, ?_⟩
-      · show 0 < SpendCounts.single (.transparent t) 1 (.transparent t)
+      have hone : 0 < counts (.transparent t) := by
+        show 0 < SpendCounts.single (.transparent t) 1 (.transparent t)
         rw [SpendCounts.single_self]
         exact Nat.one_pos
+      refine ⟨counts, hone, ?_⟩
       apply Nat.le_antisymm
       · exact modeFeeUnder_addOne_transparent_le lctx _ ctx m counts t
       · rw [show FeeRule.transparentInputFloor (.zip317 marginalFee graceActions rates) t
             (lctx.classSize t) = 0 from hfloor, Nat.add_zero]
-        exact modeFeeUnder_le_of_counts_le (SpendCounts.le_addOne counts _) lctx _ ctx m
+        exact modeFeeUnder_le_of_counts_le (SpendCounts.leSameSources_addOne hone) lctx _ ctx m
 
 /-- The floor of a transparent input class is the least bound of the mode fee with one more input of
 the class. If, for all spend counts with a positive spend count of the transparent input class `t`,

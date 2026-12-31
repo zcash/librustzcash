@@ -57,12 +57,12 @@ The root module, which imports the model modules:
 `Basic`, `InputClass`, `TransparentChange`, `CeilDiv`, `TransparentLayout`, `Amounts`, `Sums`,
 `SpendableOutput`, `GrowingSets`, `Closure`, `Payouts`, `PayoutsRange`, `RuleV2`, `ListNat`,
 `ListSum`, `ListPrefix`, `ListExcept`, `ListMinOn`, `ListPerm`, `ListSublists`, `InsertionSort`,
-`FunctionUpdate`, `CountChoices`, `ChangeOutputs`, `RuleV1`, `RuleV1Facts`, `TransparentRuleV1`,
-`ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`, `NoChangeRuleV1`,
-`ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`, `Balance`,
-`BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`, `BundleGrowth`,
-`Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`, `Cap`,
-`FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`,
+`FunctionUpdate`, `SameSources`, `CountChoices`, `ChangeOutputs`, `RuleV1`, `RuleV1Facts`,
+`TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`,
+`NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`,
+`Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`,
+`BundleGrowth`, `Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`,
+`Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`,
 `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`,
 `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`, `NoteListRemainder`,
 `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`,
@@ -217,7 +217,7 @@ and, without a change memo, `ruleV1Admits_iff_of_not_hasMemo`.
   - The source summary of the notes of a set of value pools (`SourceSummary.ofPools`), and that of a
     candidate (`Candidate.sourceSummary`, `Candidate.pools_sourceSummary`).
 - Candidates with the same source classes, with the same spend counts, and with one more spend in a
-  source class have the same source summary (`Candidate.sourceSummary_eq_of_pos_iff`,
+  source class have the same source summary (`Candidate.sourceSummary_eq_of_sameSources`,
   `Candidate.sourceSummary_eq_of_counts_eq`, `Candidate.sourceSummary_eq_of_counts_eq_addOne`).
 - The source summary of a candidate of notes is that of the notes of its source value pools
   (`Candidate.NotesOnly.sourceSummary_eq`), and a source summary of a candidate has no transparent
@@ -440,16 +440,18 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
   (`LayoutContext.layout_transparent_inputs`, `LayoutContext.layout_transparent_inputSize`,
   `LayoutContext.layout_transparent_outputSizes`).
 - The theorems that the layout is a function of the change mode and the spend counts and that its
-  numbers do not fall when the counts grow, among them the transparent input bytes
-  (`LayoutContext.totalInputBytes_layout_le`), which are 0 for spend counts without a transparent
+  numbers do not fall when the counts grow and the source classes stay the same
+  (`LayoutContext.layout_numbersLe`, `LayoutContext.layout_numbersLe_of_counts_le`).
+- The transparent input bytes do not fall when the counts grow
+  (`LayoutContext.totalInputBytes_layout_le`), and are 0 for spend counts without a transparent
   input (`LayoutContext.layout_totalInputBytes_eq_zero`).
 - The numbers of the layout in the change mode without a split are at most those in the change mode
   (`LayoutContext.layout_withoutSplit_numbersLe`), and without a change output they are at most
   those in every change mode (`LayoutContext.layout_numbersLe_of_not_hasChangeOutput`).
-- The bundle of a value pool is a function of its spends and its real outputs
-  (`LayoutContext.layout_shielded_eq_of_spends_eq`), and two bundles of a value pool have the same
-  real outputs exactly when the two change modes have the same number of change outputs there
-  (`LayoutContext.realOutputs_eq_iff_changeCountIn_eq`).
+- For spend counts with the same source classes, the bundle of a value pool is a function of its
+  spends and its real outputs (`LayoutContext.layout_shielded_eq_of_spends_eq`), and two bundles of
+  a value pool have the same real outputs exactly when the two change modes have the same number of
+  change outputs there (`LayoutContext.realOutputs_eq_iff_changeCountIn_eq`).
 
 ### [`InputSelection/LayoutClosure.lean`](InputSelection/LayoutClosure.lean)
 
@@ -500,8 +502,9 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
 - The bound of the estimate by the spends of a value pool
   (`LayoutContext.counts_mul_le_sizeEstimate`) and by the inputs of a transparent input class
   (`LayoutContext.counts_mul_classSize_le_sizeEstimate`).
-- The size estimate as the counts grow (`LayoutContext.EstimateMonotone.ofCounts`,
-  `LayoutContext.sizeEstimate_layout_le`, `LayoutContext.sizeEstimate_layout_le_of_counts_le`,
+- The size estimate as the counts grow and the source classes stay the same
+  (`LayoutContext.EstimateMonotone.ofCounts`, `LayoutContext.sizeEstimate_layout_le`,
+  `LayoutContext.sizeEstimate_layout_le_of_counts_le`,
   `LayoutContext.sizeEstimate_layout_le_of_count_le`).
 
 ### [`InputSelection/Limits.lean`](InputSelection/Limits.lean)
@@ -517,7 +520,8 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
 - Spend counts without a transparent input within the byte budget
   (`Limits.respects_transparentInputBytes_of_notes`,
   `Limits.firstBreak?_ne_transparentInputBytes_of_notes`).
-- The breach of a limit as the spend counts grow (`Limits.not_respects_of_counts_le`).
+- The breach of a limit as the spend counts grow and the source classes stay the same
+  (`Limits.not_respects_of_counts_le`).
 - Let the size estimate not fall when the numbers of a layout grow
   (`LayoutContext.EstimateMonotone`).
 - If the layout in a change mode is within the limits, then the layout in the change mode without a
@@ -562,8 +566,11 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
   (`LayoutContext.modeFeeUnder?`).
 - The laws of the mode fee:
   - It does not depend on the input totals (`LayoutContext.modeFeeUnder_eq_of_counts_eq`), it does
-    not fall when a spend count or the number of change outputs grows
-    (`LayoutContext.modeFeeUnder_le_of_counts_le`, `LayoutContext.modeFeeUnder_le_of_count_le`).
+    not fall when a spend count grows and the source classes stay the same, or when the number of
+    change outputs grows (`LayoutContext.modeFeeUnder_le_of_counts_le`,
+    `LayoutContext.modeFeeUnder_le_of_count_le`).
+  - It does not fall with further spends in one input class, also from the first input of the class,
+    for the layout of the model (`LayoutContext.modeFeeUnder_addMany_le_addMany`).
   - One more spend in a source value pool costs at most the floor
     (`LayoutContext.modeFeeUnder_addOne_le_of_pos`).
 - It also holds the mode fee with the first spend of an empty bundle for every padding
@@ -673,10 +680,8 @@ which are floors of input classes under every fee rule
   (`Candidate.ofNotes`, `Candidate.ofNotes_counts`, `Candidate.ofNotes_totals`).
 - A candidate of notes when the list of outputs is empty (`Candidate.notesOnly_ofNotes`), whose
   input totals sum to the total values of the lists of notes and of the outputs
-  (`Candidate.sumClasses_ofNotes_totals`), whose spend counts are at most those of the candidate of
-  lists that are at least as long in each value pool (`Candidate.ofNotes_counts_le`), and whose
-  spend counts and input totals agree when every note is worth more than 0
-  (`Candidate.countsAgree_ofNotes`).
+  (`Candidate.sumClasses_ofNotes_totals`), and whose spend counts and input totals agree when every
+  note is worth more than 0 (`Candidate.countsAgree_ofNotes`).
 - It also holds the candidate of a list of notes with one more note in one value pool
   (`Note.valueSum_append_singleton`, `Candidate.addsNote_ofNotes_update_append`,
   `Candidate.addsNote_ofNotes_update_take_succ`), and two lists with distinct positions and no
@@ -758,7 +763,8 @@ which are floors of input classes under every fee rule
   with a greater count when the eligible notes and the transparent outputs of the attempt are worth
   at most `MAX_MONEY` in all (`Family.sufficient_member_of_le`).
 - Under `LayoutContext.EstimateMonotone`, a member within the limits stays within the limits with a
-  smaller count (`Family.withinLimits_member_of_le`).
+  smaller positive count (`Family.withinLimits_member_of_le`), because the two members have the same
+  source classes (`Family.leSameSources_member`).
 - The checked mode fee along a family with a sufficient member
   (`Family.modeFeeUnder?_isSome_member`, `Family.balanceInModeUnder_ne_feeUnavailable`).
 - The inputs of a member (`Family.memberInputs?`), the evaluation of a member with
@@ -2385,9 +2391,9 @@ the conditions for a value of the search and for each error of a request
 ### [`InputSelection/ReportClosed.lean`](InputSelection/ReportClosed.lean)
 
 - Rule V2 at a value pool in the first stage of closure that receives the change, in a rule context
-  with the mode fee under a fee rule. It fails for every selection with a note there when the
-  payouts plus the mode fee of the candidate of all eligible notes are 0
-  (`Selection.not_ruleV2At_of_outflow_eq_zero`).
+  with the mode fee under a fee rule. It fails for every selection with a note in each source value
+  pool of the attempt when the payouts plus the mode fee of the candidate of all eligible notes are
+  0 (`Selection.not_ruleV2At_of_outflow_eq_zero`).
 - The facts of an entry with the error `closedPoolDeposit`, for lists that agree with the view and
   pass the test of the range (`SearchContext.ClosedEntryFacts`,
   `SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls`).
@@ -2772,10 +2778,12 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
   `SweepPlan.ListsValid.of_mem_take`).
 - The conditions of a sweep plan on the layout of a candidate (`SweepPlan.LayoutHolds`,
   `SweepPlan.layoutHolds_iff`).
-- For layouts in one context, every bundle outside the managed value pool is that of the unswept
-  proposal (`SweepPlan.LayoutHolds.shielded_eq`), every other value pool has the same number of
-  change outputs as in the unswept proposal (`SweepPlan.LayoutHolds.changeCountIn_eq`), and the
-  change outside the managed value pool (`SweepPlan.LayoutHolds.changePool_eq_some_iff`).
+- For layouts in one context, with the managed value pool as a source value pool in both or in
+  neither, the two transactions have the same source classes (`SweepPlan.LayoutHolds.sameSources`),
+  and every bundle outside the managed value pool is that of the unswept proposal
+  (`SweepPlan.LayoutHolds.shielded_eq`). Also, every other value pool has the same number of change
+  outputs as in the unswept proposal (`SweepPlan.LayoutHolds.changeCountIn_eq`), and the change
+  outside the managed value pool (`SweepPlan.LayoutHolds.changePool_eq_some_iff`).
 - With the conditions on the layout, the total logical actions and the mode fee of the candidate
   rise by at most the logical actions of the plan beyond those of the bundle of the managed value
   pool of the unswept proposal, and by at most the floor of the fee rule for each of them, and do
@@ -3033,8 +3041,8 @@ recipient of ZIP 320, of a shielding and of a coinbase shielding (`AllFundsReque
 - The work of a selection of counts, for a list of keys, a greatest count of each key and a test of
   counts: the useful length of a key in a set of sources (`CountChoices.usefulLength`), the work of
   a set (`CountChoices.setWork`) and of a list of keys (`CountChoices.work`).
-- For a test that smaller counts pass when greater ones do: no choice that passes the test is above
-  the useful lengths (`CountChoices.le_usefulLength`).
+- For a test that smaller counts with the same sources pass when greater ones do: no choice that
+  passes the test is above the useful lengths (`CountChoices.le_usefulLength`).
 - For keys without a duplicate too: from a set whose full choice fails the test, the wallet takes
   the same choices with the counts up to the useful lengths
   (`CountChoices.takenFrom_eq_usefulLength`); it takes from one set at most one choice more than the
@@ -3320,8 +3328,8 @@ functions for an all-funds request share (`AllFundsRequest.choiceOutcome`,
 - The useful lengths (`AllFundsRequest.ChoiceWithinLimits.le_usefulLength`).
 - The work as a bound on the number of the sets and of the taken choices
   (`AllFundsRequest.length_sourceSets_le_selectionWork`,
-  `AllFundsRequest.length_takenChoices_le_selectionWork`), when all inputs fit
-  (`AllFundsRequest.selectionWork_eq_length_of_withinLimits`), and when it is 0
+  `AllFundsRequest.length_takenChoices_le_selectionWork`), when all inputs of each set of sources
+  fit (`AllFundsRequest.selectionWork_eq_length_of_withinLimits`), and when it is 0
   (`AllFundsRequest.selectionWork_eq_zero_iff`).
 
 ## Amounts and general lemmas
@@ -3430,6 +3438,13 @@ The sort of a list by a comparison, for elements of every type (`InsertionSort.i
 `InsertionSort.sort_perm`), in the order of a total and transitive comparison
 (`InsertionSort.pairwise_sort`), which keeps the order of two elements that may each come before the
 other (`InsertionSort.pair_sublist_sort`).
+
+### [`InputSelection/SameSources.lean`](InputSelection/SameSources.lean)
+
+- Two counts with the same sources (`SameSources`), and counts that are at most others with the same
+  sources (`LeSameSources`), for any type of keys.
+- The relation from the comparison and one direction for the sources (`LeSameSources.of_le`), for
+  equal counts (`LeSameSources.refl`) and for a greater count of one key (`LeSameSources.update`).
 
 ### [`InputSelection/FunctionUpdate.lean`](InputSelection/FunctionUpdate.lean)
 
@@ -4956,6 +4971,8 @@ they do not, a set without a taken choice, and the theorems about them, instanti
 - The useful lengths and the work for three keys: with greatest counts that are too large, with
   useful lengths of 0, with greatest counts that all pass the test, and without a key.
 - The choices taken from a set with the counts up to the useful lengths.
+- A test that a further source can turn to true (`fitsWithPadding`): the full choice of all keys
+  passes, that of one key alone does not, and the work is more than the number of the sets.
 - The theorems about them, instantiated.
 
 #### [`InputSelection/Examples/AllFundsCases.lean`](InputSelection/Examples/AllFundsCases.lean)

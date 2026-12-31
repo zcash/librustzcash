@@ -190,7 +190,7 @@ example :
     let residual := fun n =>
       sendMaxNotes.residualOf (sendMaxNotes.candidateOf fiveNotes (countsOf 0 0 n))
     (residual 1 = 7_000 ∧ residual 2 = 15_000 ∧ residual 3 = 21_000) ∧ residual 1 < residual 3 :=
-  ⟨by decide, sendMaxNotes.residualOf_candidateOf_lt fiveNotes (by decide) (by decide) (by decide)
+  ⟨by decide, sendMaxNotes.residualOf_candidateOf_lt fiveNotes (by decide) (by decide)
     (k := .notes .ironwood) (by decide)⟩
 
 /-- The wallet keeps no choice exactly when it takes none, by

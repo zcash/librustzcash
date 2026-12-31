@@ -388,14 +388,14 @@ example : Sufficient fee5000Context (zip317Family.member 4).candidate ironwoodOn
     (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) (by decide)
     (by decide) (by decide) (by decide)
 
-/-- Every member has a checked mode fee, by `Family.modeFeeUnder?_isSome_member`: the member with
-the count 3 is sufficient. -/
-example (a : Nat) :
+/-- Every member with a positive count has a checked mode fee, by
+`Family.modeFeeUnder?_isSome_member`: the member with the count 3 is sufficient. -/
+example {a : Nat} (ha : 1 ≤ a) :
     (nu8Layout.modeFeeUnder? (.standard 5_000 .standardBeforeNU8) fee5000Context ironwoodOne
       (zip317Family.member a).candidate.counts).isSome :=
   Family.modeFeeUnder?_isSome_member (b := 3)
     (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) (by decide)
-    (by decide) (by decide) a
+    (by decide) (by decide) ha
 
 /-! ## A checked mode fee that is absent -/
 

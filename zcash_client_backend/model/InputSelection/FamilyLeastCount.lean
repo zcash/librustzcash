@@ -148,8 +148,8 @@ theorem leastCount_of_sufficient_withinLimits {ctx : RuleContext} {lctx : Layout
   have hup := keptUpward_probe hfee hrange F m hi
   obtain ⟨a, ha, hab⟩ :=
     LeastCount.least_le_of_true hup hb hbhi ((probe_eq_true_iff hfee F m b).mpr hsuff)
-  obtain ⟨_, _, hsuffa⟩ := leastCount_sound hfee ha
-  exact ⟨a, ha, hab, hsuffa, withinLimits_member_of_le hmono hab hwithin⟩
+  obtain ⟨ha1, _, hsuffa⟩ := leastCount_sound hfee ha
+  exact ⟨a, ha, hab, hsuffa, withinLimits_member_of_le hmono ha1 hab hwithin⟩
 
 /-- No member is sufficient and within the limits when the member with the least sufficient
 count is not within the limits. Under the hypotheses of `Family.leastCount_eq_none_iff`, and
@@ -168,7 +168,8 @@ theorem not_withinLimits_of_leastCount {ctx : RuleContext} {lctx : LayoutContext
   intro hwithin
   cases Nat.lt_or_ge b a with
   | inl hlt => exact not_sufficient_of_lt_leastCount hfee hrange h hb hlt hsuff
-  | inr hge => exact hbreak (withinLimits_member_of_le hmono hge hwithin)
+  | inr hge =>
+    exact hbreak (withinLimits_member_of_le hmono (leastCount_sound hfee h).1 hge hwithin)
 
 end Family
 

@@ -4,11 +4,12 @@ import InputSelection.ChoiceWork
 # Examples for the work of a selection of counts
 
 The useful lengths and the work for three keys: with greatest counts that are too large, with
-greatest counts that all pass the test, with useful lengths of 0, and without a key; the choices
-taken from a set, with the counts up to the useful lengths; and the theorems about them,
-instantiated. The keys are the numbers 0, 1 and 2, and the test is a bound on a sum of counts with
-weights. The module does not use an input class. The root module `InputSelection` and the model
-modules import no example module. `lake build` checks every example module. -/
+greatest counts that all pass the test, with useful lengths of 0, and without a key; a test that a
+further source can turn to true; the choices taken from a set, with the counts up to the useful
+lengths; and the theorems about them, instantiated. The keys are the numbers 0, 1 and 2, and the
+test is a bound on a sum of counts with weights. The module does not use an input class. The root
+module `InputSelection` and the model modules import no example module. `lake build` checks every
+example module. -/
 
 namespace InputSelection.Examples.ChoiceWorkCases
 
@@ -20,12 +21,13 @@ times that of the key 2, is at most `budget`. -/
 def fits (budget : Nat) (n : Fin 3 → Nat) : Bool :=
   decide (n 0 * 2 + n 1 * 3 + n 2 * 5 ≤ budget)
 
-/-- Smaller counts pass the test `fits budget` when greater ones do. -/
-theorem fits_of_le (budget : Nat) (n n' : Fin 3 → Nat) (hle : ∀ k, n k ≤ n' k)
+/-- Smaller counts with the same sources pass the test `fits budget` when greater ones do. The same
+holds for all smaller counts, also with other sources. -/
+theorem fits_of_le (budget : Nat) (n n' : Fin 3 → Nat) (hle : LeSameSources n n')
     (h : fits budget n' = true) : fits budget n = true := by
-  have h0 := hle 0
-  have h1 := hle 1
-  have h2 := hle 2
+  have h0 := hle.le 0
+  have h1 := hle.le 1
+  have h2 := hle.le 2
   unfold fits at h ⊢
   rw [decide_eq_true_iff] at h ⊢
   omega
@@ -91,19 +93,54 @@ example :
       triples (takenFrom test (usefulLength test four [0, 1]) [0, 1]) = [(2, 2, 0)] := by
   decide
 
+/-! ## A test that a further source can turn to true -/
+
+/-- The test that the counts of the keys 0 and 1 are at most 5 together, with 2 more when the count
+of the key 1 is 0. The first count of the key 1 removes the addend 2. -/
+def fitsWithPadding (n : Fin 3 → Nat) : Bool :=
+  decide (n 0 + n 1 + (if n 1 = 0 then 2 else 0) ≤ 5)
+
+/-- Smaller counts with the same sources pass the test `fitsWithPadding` when greater ones do.
+Without the condition on the sources the statement is false: four of the key 0 with one of the key 1
+pass, and four of the key 0 alone do not. -/
+theorem fitsWithPadding_of_leSameSources (n n' : Fin 3 → Nat) (hle : LeSameSources n n')
+    (h : fitsWithPadding n' = true) : fitsWithPadding n = true := by
+  have h0 := hle.le 0
+  have h1 := hle.le 1
+  have hpos := hle.sameSources 1
+  unfold fitsWithPadding at h ⊢
+  rw [decide_eq_true_iff] at h ⊢
+  split at h <;> split <;> omega
+
+/-- The work for the test `fitsWithPadding`, with the greatest count 4 of the key 0 and the greatest
+count 1 of the key 1. The full choice of both keys passes the test, and the full choice of the key 0
+alone does not. So the work is 4, one more than the number 3 of the sets of sources. The condition
+of `CountChoices.work_eq_length` is for the full choice of every set, and the full choice of all
+keys does not give it. The wallet takes 3 choices, at most the work, by
+`CountChoices.length_taken_le_work`. -/
+example :
+    let bounds : Fin 3 → Nat := fun k => if k = 0 then 4 else 1
+    fitsWithPadding (fullChoice bounds [0, 1]) = true ∧
+      fitsWithPadding (fullChoice bounds [0]) = false ∧
+      work fitsWithPadding bounds [0, 1] = 4 ∧ (sourceSets ([0, 1] : List (Fin 3))).length = 3 ∧
+      triples (taken fitsWithPadding bounds [0, 1]) = [(4, 1, 0), (3, 0, 0), (0, 1, 0)] ∧
+      (taken fitsWithPadding bounds [0, 1]).length ≤ work fitsWithPadding bounds [0, 1] :=
+  ⟨by decide, by decide, by decide, by decide, by decide,
+    length_taken_le_work fitsWithPadding_of_leSameSources _ (by decide)⟩
+
 /-! ## The theorems -/
 
-/-- A choice with a positive count of the keys 0 and 1 that passes the test has at most four of the
-key 0, by `CountChoices.le_usefulLength`, also for a greatest count of 100. -/
+/-- A choice with a positive count of the keys 0 and 1 alone that passes the test has at most four
+of the key 0, by `CountChoices.le_usefulLength`, also for a greatest count of 100. -/
 example (n : Fin 3 → Nat) (h : fits 12 n = true) (h0 : 0 < n 0) (h1 : 0 < n 1)
-    (hle : n 0 ≤ 100) : n 0 ≤ 4 := by
+    (h2 : n 2 = 0) (hle : n 0 ≤ 100) : n 0 ≤ 4 := by
   have hlength : usefulLength (fits 12) (fun _ => 100) [0, 1] 0 = 4 := by decide
   rw [← hlength]
-  refine le_usefulLength (fits_of_le 12) h (fun k hk => ?_) List.mem_cons_self hle
-  rcases List.mem_cons.mp hk with rfl | hk
-  · exact h0
-  · rw [List.mem_singleton.mp hk]
-    exact h1
+  refine le_usefulLength (fits_of_le 12) h (fun k => ?_) List.mem_cons_self hle
+  match k with
+  | 0 => exact iff_of_true h0 (by decide)
+  | 1 => exact iff_of_true h1 (by decide)
+  | 2 => exact iff_of_false (by omega) (by decide)
 
 /-- The work of a set whose full choice fails the test, by
 `CountChoices.setWork_eq_length_choicesFrom`: for the keys 0 and 1 with the budget 14, the choices
