@@ -7915,7 +7915,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_pool_migration"
-version = "0.3.0"
+version = "0.4.0-pre.0"
 dependencies = [
  "blake2b_simd",
  "corez",
