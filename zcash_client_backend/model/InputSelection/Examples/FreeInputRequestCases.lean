@@ -16,7 +16,7 @@ The examples of the module:
   with one free input, the fee would be higher, and the wallet does not keep it; with two free
   inputs, the surplus is at least the policy dust threshold, so the transaction pays the mode fee
   and the fee saved goes to the change (`addDustMemoSearch`); the same on the lists of a view, with
-  `SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt` (`dustToFeeView`); and the
+  `SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_lt_feePaid` (`dustToFeeView`); and the
   same with a limit that the two free inputs break, so the wallet keeps neither
   (`limitDustMemoSearch`);
 * the same with a cap below the policy dust threshold: with a free input of 1, the surplus is above
@@ -203,12 +203,13 @@ free inputs, which pays 10,000, less than the 10,300 of the unswept proposal. -/
     balance := { changeValues := [zat 1_400], feePaid := zat 10_000 } })
 
 /-- The surplus when the fee falls, on the lists of the view, by
-`SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt` with the guarantees of
-`addDustMemoSearch`. For every result of the function for a request on these lists and its unswept
-proposal, when the proposal with free inputs pays less than the unswept proposal, the surplus of the
-unswept proposal plus the total value of the free inputs is at least the policy dust threshold
-1,000 or above the cap 100,000. The checks above show that the hypothesis holds for this view: the
-fee falls from 10,300 to 10,000, and the surplus is 1,400. -/
+`SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_lt_feePaid` with the guarantees of
+`addDustMemoSearch`. The mode fee stays the same (`SearchContext.KeepsModeAndFee.modeFee_eq`). For
+every result of the function for a request on these lists and its unswept proposal, when the
+proposal with free inputs pays less than the unswept proposal, the surplus of the unswept proposal
+plus the total value of the free inputs is at least the policy dust threshold 1,000 or above the cap
+100,000. The checks above show that the hypothesis holds for this view: the fee falls from 10,300 to
+10,000, and the surplus is 1,400. -/
 example (r : SearchRun) (a : Attempt) (notes : Pool → List Note) (m₀ m : ChangeMode)
     (b₀ b : TransactionBalance)
     (h : addDustMemoSearch.runRequest (dustToFeeView.searchLists addDustMemoSearch.params) = .ok r)
@@ -221,9 +222,13 @@ example (r : SearchRun) (a : Attempt) (notes : Pool → List Note) (m₀ m : Cha
           notes m b).freeValue a notes ∨
       100_000 < (addDustMemoSearch.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
         (addDustMemoSearch.addFreeInputs (dustToFeeView.searchLists addDustMemoSearch.params) none a
-          notes m b).freeValue a notes :=
-  (SearchContext.runRequest_addFreeInputs_sound (splits? := none) addDustMemoSearch_guarantees
-    dustToFeeView_agreesWith h hr hp).threshold_le_or_cap_lt_of_feePaid_lt hlt
+          notes m b).freeValue a notes := by
+  have hs := SearchContext.runRequest_addFreeInputs_sound (splits? := none)
+    addDustMemoSearch_guarantees dustToFeeView_agreesWith h hr hp
+  obtain ⟨hne, hF⟩ := hs.feePaid_lt_iff.mp hlt
+  have hle := hs.threshold_le_or_cap_lt_of_lt_feePaid hne (hs.kept.modeFee_eq ▸ hF)
+  rw [hs.kept.modeFee_eq, Nat.sub_self] at hle
+  exact hle
 
 /-! ## A limit that the free inputs break -/
 

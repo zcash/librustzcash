@@ -88,6 +88,7 @@ strategy](#change-outputs-of-the-list-of-a-change-strategy) ·
 [Family](#family) · [Family by age and family by value](#family-by-age-and-family-by-value) ·
 [Family of the most valuable notes](#family-of-the-most-valuable-notes) · [Fee](#fee) ·
 [Fee argument](#fee-argument) · [Fee rule](#fee-rule) · [Fee saved](#fee-saved) ·
+[Fee test for free inputs](#fee-test-for-free-inputs) ·
 [Final proposal of an all-funds request](#final-proposal-of-an-all-funds-request) ·
 [First failure of rule V2](#first-failure-of-rule-v2) ·
 [First proposal of an all-funds request](#first-proposal-of-an-all-funds-request) ·
@@ -2917,13 +2918,22 @@ is for such inputs. The inputs of the steps are the dust notes of each value poo
 inputs, in the pool order, and then the free outputs of each source class of the request, in order
 (`SearchContext.stepInputs`).
 
+### Fee test for free inputs
+
+The condition on the mode fee of a new candidate with free inputs: the mode fee is that of the
+unswept proposal, which has no free input (`AdmitsFee`). The wallet makes the test at every number
+of free inputs that it tries. A mode fee that passes the test is at most that of the unswept
+proposal (`AdmitsFee.le`).
+
 ### Number of further spends
 
 For the inputs of a step and the proposal that the wallet has kept: the greatest number, up to the
-number of the inputs, for which the mode fee with that many further spends in their input class is
-the mode fee of the unswept proposal (`SearchContext.freeCount`, `SearchContext.sameModeFee`). The
-numbers of further spends whose mode fee is the mode fee of the unswept proposal are the numbers
-from 0 to that number.
+number of the inputs, for which the mode fee with that many further spends in their input class
+passes the fee test (`SearchContext.freeCount`, `SearchContext.sameModeFee`). For the layout of the
+model, let the kept proposal have the mode fee of the unswept proposal, and let that mode fee be an
+amount. Then, of the numbers up to the number of the inputs, those that pass the fee test are the
+numbers from 0 to that greatest number (`SearchContext.sameModeFee_iff_le_freeCount`). The wallet
+makes the fee test at each number that it tries.
 
 ### Proposal
 
@@ -2937,9 +2947,9 @@ the transparent outputs that every candidate of its attempt spends (`Proposal.ca
 For a result and its unswept proposal: the proposal after the wallet goes through the value pools
 searched for free inputs, in the pool order, and then through the source classes of the request, and
 keeps, for each, the greatest number of first dust notes or first free outputs, up to the number of
-further spends, whose candidate passes the tests of a candidate with further inputs and pays at most
-the fee of the unswept proposal (`SearchContext.addFreeInputs`). It is the unswept proposal when the
-wallet keeps no free input.
+further spends, whose candidate passes the fee test and the tests of a candidate with further inputs
+and pays at most the fee of the unswept proposal (`SearchContext.addFreeInputs`). It is the unswept
+proposal when the wallet keeps no free input.
 
 ### Sound proposal with further inputs
 
@@ -3194,7 +3204,7 @@ Every named transparent input class takes part. The wallet takes only its unecon
 address of a transparent input of the unswept proposal. The test of a new candidate is
 `AllFundsRequest.deliver?` for the request of the unswept proposal. So the value of a free input
 goes to the residual output, and the residual is computed again for each new candidate. A new
-candidate of a step has the mode fee of the unswept proposal, and never fails by its value
+candidate of a step that passes the fee test never fails by its value
 (`AllFundsRequest.deliver?_isSome_iff_of_step`).
 
 ### Final proposal of an all-funds request

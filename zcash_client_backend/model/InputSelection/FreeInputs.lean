@@ -17,27 +17,30 @@ test returns a balance, the wallet keeps the proposal that it had.
 The module holds these theorems, for every unswept proposal and every test:
 
 * the facts of the procedure (`SearchContext.FreeInputsFold`, `SearchContext.addInputsBy_fold`): the
-  proposal has the change mode and the mode fee of the unswept proposal
-  (`SearchContext.KeepsModeAndFee`); the notes of each value pool are the notes of the result
-  followed by first notes of the list of the free inputs of that value pool; the transparent inputs
-  are those of the result followed by first free outputs of each class, in the order of the classes;
-  and the proposal is the unswept proposal, or has other inputs than the result, and the test
-  returns its balance. The facts hold after a step (`SearchContext.FreeInputsFold.freeInputStep`)
-  for inputs whose first ones extend the inputs of the result (`SearchContext.TrialsExtend`), such
-  as the dust notes of a value pool or the free outputs of a class that the wallet has not gone
-  through (`SearchContext.FreeInputsFold.trialsExtend_notes`,
+  proposal has the change mode of the unswept proposal, and its mode fee passes the fee test
+  (`SearchContext.KeepsModeAndFee`), so it is at most the mode fee of the unswept proposal
+  (`SearchContext.KeepsModeAndFee.modeFee_le`) and equal to it
+  (`SearchContext.KeepsModeAndFee.modeFee_eq`); the notes of each value pool are the notes of the
+  result followed by first notes of the list of the free inputs of that value pool; the transparent
+  inputs are those of the result followed by first free outputs of each class, in the order of the
+  classes; and the proposal is the unswept proposal, or has other inputs than the result, and the
+  test returns its balance. The facts hold after a step
+  (`SearchContext.FreeInputsFold.freeInputStep`) for inputs whose first ones extend the inputs of
+  the result (`SearchContext.TrialsExtend`), such as the dust notes of a value pool or the free
+  outputs of a class that the wallet has not gone through
+  (`SearchContext.FreeInputsFold.trialsExtend_notes`,
   `SearchContext.FreeInputsFold.trialsExtend_outputs`);
-* each new candidate of a step, with a count from 1 to the greatest number of further spends, has
-  the mode fee of the unswept proposal (`SearchContext.KeepsModeAndFee.modeFee_trial`);
+* the mode fee of a new candidate of a step passes the fee test when the wallet made the fee test
+  for its count with success (`SearchContext.admitsFee_trial`);
 * the proposal with further inputs is the unswept proposal, or has more notes than the result in
   some value pool or more transparent inputs than the result (`SearchContext.addInputsBy_eq_or_lt`).
 
 For a payment, the module holds these theorems too:
 
 * the facts of the free inputs of every proposal that the wallet keeps
-  (`SearchContext.FreeInputsKept`, `SearchContext.FreeInputsFold.kept`): the change mode and the
-  mode fee are those of the unswept proposal, and the transaction pays at most the fee of the
-  unswept proposal;
+  (`SearchContext.FreeInputsKept`, `SearchContext.FreeInputsFold.kept`): the change mode is that of
+  the unswept proposal, the mode fee passes the fee test, and the transaction pays at most the fee
+  of the unswept proposal;
 * a kept proposal is the unswept proposal, or passes the tests of a candidate with further inputs
   (`SearchContext.FreeInputsFold.unswept_or_testedProposal`);
 * the two theorems on the procedure, for the proposal with free inputs of a payment
@@ -81,20 +84,21 @@ def addFreeInputs (sc : SearchContext) (lists : SearchLists)
 
 /-! ## The facts of a proposal in the procedure -/
 
-/-- A proposal with the change mode and the mode fee of the unswept proposal. The argument `sc` is
-the fixed context, `a` and `notes` are the attempt and the notes of the result, `m` is the change
-mode of the unswept proposal, and `P` is the proposal. The structure holds two facts: the change
-mode of `P` is `m`; and the mode fee of `m` for the spend counts of the candidate of `P` is the mode
-fee of `m` for the spend counts of `Candidate.ofNotes notes a.outputs`, in the rule context of `a`.
--/
+/-- A proposal with the change mode of the unswept proposal, whose mode fee passes the fee test. The
+argument `sc` is the fixed context, `a` and `notes` are the attempt and the notes of the result, `m`
+is the change mode of the unswept proposal, and `P` is the proposal. The structure holds two facts:
+the change mode of `P` is `m`; and the mode fee of `m` for the spend counts of the candidate of `P`
+passes the fee test (`AdmitsFee`) for the mode fee of `m` for the spend counts of
+`Candidate.ofNotes notes a.outputs`, both in the rule context of `a`. -/
 structure KeepsModeAndFee (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
     (m : ChangeMode) (P : Proposal) : Prop where
   /-- The change mode is the change mode of the unswept proposal. -/
   changeMode_eq : P.changeMode = m
-  /-- The mode fee is the mode fee of the unswept proposal. -/
-  modeFee_eq : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts =
-    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (Candidate.ofNotes notes a.outputs).counts
+  /-- The mode fee passes the fee test for the mode fee of the unswept proposal. -/
+  admitsFee : AdmitsFee
+    (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (Candidate.ofNotes notes a.outputs).counts)
+    (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts)
 
 /-- The facts of a proposal in the procedure. The argument `sc` is the fixed context, `lists` is the
 note lists of the search, `test` is the test of a new candidate, `a` and `notes` are the attempt and
@@ -102,7 +106,7 @@ the notes of the result, `m` and `b` are the change mode and the balance of the 
 `classes` is the transparent input classes that the wallet has gone through, in order, and `P` is
 the kept proposal. The structure holds these facts:
 
-* `P` has the change mode and the mode fee of the unswept proposal
+* `P` has the change mode of the unswept proposal, and its mode fee passes the fee test
   (`SearchContext.KeepsModeAndFee`);
 * the notes of each value pool are the notes of the result followed by first notes of the list of
   the free inputs of that value pool;
@@ -130,6 +134,21 @@ structure FreeInputsFold (sc : SearchContext) (lists : SearchLists)
 variable {sc : SearchContext} {lists : SearchLists} {test : CandidateTest} {a : Attempt}
   {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
+/-- The mode fee is at most the mode fee of the unswept proposal. -/
+theorem KeepsModeAndFee.modeFee_le {P : Proposal} (hk : sc.KeepsModeAndFee a notes m P) :
+    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts ≤
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts :=
+  hk.admitsFee.le
+
+/-- The mode fee is the mode fee of the unswept proposal, because the fee test is for equality
+(`AdmitsFee.eq`). -/
+theorem KeepsModeAndFee.modeFee_eq {P : Proposal} (hk : sc.KeepsModeAndFee a notes m P) :
+    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts =
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts :=
+  hk.admitsFee.eq
+
 /-- The unswept proposal has the facts of a proposal in the procedure, before the wallet goes
 through a transparent input class. -/
 theorem freeInputsFold_init (sc : SearchContext) (lists : SearchLists)
@@ -138,40 +157,23 @@ theorem freeInputsFold_init (sc : SearchContext) (lists : SearchLists)
     sc.FreeInputsFold lists test a notes m b []
       { attempt := a, notes := notes, changeMode := m, balance := b } where
   changeMode_eq := rfl
-  modeFee_eq := rfl
+  admitsFee := .refl _
   extendsNotes := fun _ => ⟨0, by rw [List.take_zero, List.append_nil]⟩
   extendsOutputs := Proposal.extendsOutputs_of_eq rfl _ _
   unswept_or_tested := Or.inl rfl
 
-/-- The mode fee of the new candidates of a step.
-
-Hypotheses: `P` has the change mode and the mode fee of the unswept proposal; every transparent
-output of the inputs `s` has the class of `s`; and `j` is a count from 1 to the greatest number of
-further spends (`SearchContext.freeCount`).
-
-Conclusion: `j` is at most the number of the inputs `s`, and the mode fee of `m` for the spend
-counts of the new candidate with the first `j` of them is the mode fee of the unswept proposal. -/
-theorem KeepsModeAndFee.modeFee_trial {P : Proposal} (hk : sc.KeepsModeAndFee a notes m P)
-    {s : ClassInputs} (hs : s.OfClass) {j : Nat} (hj1 : 1 ≤ j)
-    (hjk : j ≤ sc.freeCount a m
-      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes a.outputs).counts) P.candidate.counts s.cls s.length) :
-    j ≤ s.length ∧
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes ((s.take j).addNotes P.notes)
-            ((s.take j).addOutputs P.attempt.outputs)).counts =
-        sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes a.outputs).counts := by
-  have hjn : j ≤ s.length := Nat.le_trans hjk (freeCount_le ..)
-  refine ⟨hjn, ?_⟩
-  have hkF := sameModeFee_freeCount_of_pos (Nat.lt_of_lt_of_le hj1 hjk)
-  obtain ⟨_, hFle⟩ := (sc.sameModeFee_eq_true_iff ..).mp hkF
-  have h0 := (sc.sameModeFee_zero_iff a m _ P.candidate.counts s.cls).mpr ⟨hk.modeFee_eq, hFle⟩
-  obtain ⟨hfee, _⟩ := (sc.sameModeFee_eq_true_iff ..).mp
-    ((sameModeFee_iff_le_freeCount h0 hjn).mpr hjk)
-  rw [ClassInputs.counts_add (hs.take j), ClassInputs.cls_take,
-    ClassInputs.length_take_of_le hjn]
-  exact hfee
+/-- The mode fee of a new candidate of a step. Let every transparent output of the inputs `s` have
+the class of `s`, let `j` be at most the number of the inputs `s`, and let the count `j` pass the
+fee test for `F` (`SearchContext.sameModeFee`) from the spend counts of the proposal `P`. Then the
+mode fee of `m` for the spend counts of the new candidate with the inputs of `P` and the first `j`
+inputs of `s` passes the fee test for `F`. -/
+theorem admitsFee_trial {F : Nat} {P : Proposal} {s : ClassInputs} (hs : s.OfClass) {j : Nat}
+    (hjn : j ≤ s.length) (hfee : sc.sameModeFee a m F P.candidate.counts s.cls j = true) :
+    AdmitsFee F (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (Candidate.ofNotes ((s.take j).addNotes P.notes)
+        ((s.take j).addOutputs P.attempt.outputs)).counts) := by
+  rw [ClassInputs.counts_add (hs.take j), ClassInputs.cls_take, ClassInputs.length_take_of_le hjn]
+  exact ((sc.sameModeFee_eq_true_iff ..).mp hfee).1
 
 /-- The first inputs of a step extend the inputs of the result. The argument `sc` is the fixed
 context, `lists` is the note lists of the search, `a` and `notes` are the attempt and the notes of
@@ -280,15 +282,15 @@ theorem FreeInputsFold.freeInputStep {P : Proposal} {classes classes' : List Tra
     exact { hk with extendsOutputs := houtputs }
   | some r =>
     obtain ⟨j, b'⟩ := r
-    obtain ⟨hj1, hjk, htest, _⟩ := (keptSearch_eq_some_iff ..).mp hkept
+    obtain ⟨hj1, hjk, ⟨hfee, htest⟩, _⟩ := (keptSearch_eq_some_iff ..).mp hkept
     rw [freeInputStep_of_some hkept]
-    obtain ⟨hjn, hmodeFee⟩ := hk.toKeepsModeAndFee.modeFee_trial hs hj1 hjk
+    have hjn : j ≤ s.length := Nat.le_trans hjk (freeCount_le ..)
     obtain ⟨hnotes, houtputs', hne⟩ := htrial j hj1 hjn
       (Proposal.withNotes a ((s.take j).addNotes P.notes) m b'
         ((s.take j).addOutputs P.attempt.outputs)) rfl rfl
     exact
       { changeMode_eq := rfl
-        modeFee_eq := hmodeFee
+        admitsFee := admitsFee_trial hs hjn hfee
         extendsNotes := hnotes
         extendsOutputs := houtputs'
         unswept_or_tested := Or.inr ⟨hne, rfl, htest⟩ }
@@ -385,7 +387,7 @@ theorem addInputsBy_eq_or_lt (sc : SearchContext) (lists : SearchLists)
 /-- The facts of the free inputs of a proposal that the wallet keeps. The argument `sc` is the fixed
 context, `a` and `notes` are the attempt and the notes of the result, `m` and `b` are the change
 mode and the balance of the unswept proposal, and `P` is the kept proposal. The structure holds
-these facts: `P` has the change mode and the mode fee of the unswept proposal
+these facts: `P` has the change mode of the unswept proposal, its mode fee passes the fee test
 (`SearchContext.KeepsModeAndFee`), and the transaction of `P` pays at most the fee of `b`
 (`TransactionBalance.PaysAtMost`). -/
 structure FreeInputsKept (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)

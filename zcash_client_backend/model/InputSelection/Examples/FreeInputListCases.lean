@@ -29,8 +29,9 @@ The examples of the module:
 * a value pool whose bundle only the padding requires, in which the wallet does not look for free
   inputs (`requiredSearch`);
 * lists with splits for every kind and source summary, with which free inputs are added as without
-  them, and lists with splits for which rule V3 holds for a split and the test of the list fails
-  (`splitSearch`);
+  them, also on the lists of a view, by `SearchContext.FreeInputsSound.feeSaved_eq_of_split`
+  (`splitView`), and lists with splits for which rule V3 holds for a split and the test of the list
+  fails (`splitSearch`);
 * a fixed fee rule, whose floor is 0, with no dust note and no free input.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
@@ -339,6 +340,48 @@ example :
           changeMode := saplingSplit
           balance := { changeValues := [zat 3_250, zat 3_250], feePaid := zat 4_000 } } := by
   decide
+
+/-- The view: an unlocked Sapling note of 50,000, an unlocked Ironwood note of 500, and no note in
+Orchard. -/
+def splitView : WalletView where
+  notes := fun x =>
+    { notes := fun
+        | .unlocked => notesOf [note 50_000 0] [] [note 500 0] x
+        | .admittedLocked => []
+      distinctPositions := by cases x <;> decide }
+
+/-! The values on the lists of the view, by `#guard`, because `decide` cannot reduce the sorting of
+the lists of a view: the result, the unswept proposal with the split, and the proposal with the free
+input. Both proposals pay 4,000. -/
+#guard decide ((splitSearch.runRequest (splitView.searchLists splitSearch.params)).map
+    SearchRun.outcome = .ok (.result generalSapling payNotes saplingOne payBalance))
+
+#guard decide (splitSearch.unsweptProposal generalSapling payNotes saplingOne payBalance
+    (some (paySplits generalSapling.kind generalSapling.sourceSummary)) =
+  .passes saplingSplit { changeValues := [zat 3_000, zat 3_000], feePaid := zat 4_000 })
+
+#guard decide ((splitSearch.addFreeInputs (splitView.searchLists splitSearch.params)
+    (some paySplits) generalSapling payNotes saplingSplit
+    { changeValues := [zat 3_000, zat 3_000], feePaid := zat 4_000 }).balance =
+  { changeValues := [zat 3_250, zat 3_250], feePaid := zat 4_000 })
+
+/-- The fee saved with a split, on the lists of the view, by
+`SearchContext.FreeInputsSound.feeSaved_eq_of_split` with the guarantees of `splitSearch`. For every
+result of the function for a request on these lists whose unswept proposal has the split
+`saplingSplit`, the fee saved is the mode fee of the unswept proposal less that of the proposal with
+free inputs. The two mode fees are equal (`SearchContext.KeepsModeAndFee.modeFee_eq`), so the fee
+saved is 0. The checks above show that such a result exists. -/
+example (r : SearchRun) (a : Attempt) (notes : Pool → List Note) (m₀ : ChangeMode)
+    (b₀ b : TransactionBalance)
+    (h : splitSearch.runRequest (splitView.searchLists splitSearch.params) = .ok r)
+    (hr : r.outcome = .result a notes m₀ b₀)
+    (hp : splitSearch.unsweptProposal a notes m₀ b₀ (some (paySplits a.kind a.sourceSummary)) =
+      .passes saplingSplit b) :
+    (splitSearch.addFreeInputs (splitView.searchLists splitSearch.params) (some paySplits) a notes
+      saplingSplit b).feeSaved b = 0 := by
+  have hs := SearchContext.runRequest_addFreeInputs_sound (splits? := some paySplits)
+    splitSearch_guarantees (WalletView.searchLists_agreesWith _ _) h hr hp
+  rw [hs.feeSaved_eq_of_split rfl, hs.kept.modeFee_eq, Nat.sub_self]
 
 /-- Lists with splits that list no split for the source value pools Sapling and Ironwood. -/
 def noSplitWithIronwood : AttemptKind → SourceSummary → List ChangeMode := fun _ src =>

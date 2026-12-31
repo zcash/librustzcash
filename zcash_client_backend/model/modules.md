@@ -2659,15 +2659,17 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
 
 ### [`InputSelection/FreeInputCount.lean`](InputSelection/FreeInputCount.lean)
 
-- Whether the mode fee with a number of further spends in an input class is the mode fee of the
-  unswept proposal (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`,
-  `SearchContext.sameModeFee_zero_iff`, `SearchContext.sameModeFee_of_le`), the greatest such
-  number (`SearchContext.freeCount`) with its bound and the initial segment of the counts with the
-  mode fee of the unswept proposal (`SearchContext.freeCount_le`,
-  `SearchContext.sameModeFee_iff_le_freeCount`, `SearchContext.sameModeFee_freeCount_of_pos`,
-  `SearchContext.sameModeFee_freeCount`).
-- The number 0 when the mode fee with one further spend is not the mode fee of the unswept
-  proposal (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`).
+- The fee test (`AdmitsFee`), with the mode fee without free inputs as a mode fee that passes it
+  (`AdmitsFee.refl`), and with a mode fee that passes it at most that mode fee (`AdmitsFee.le`) and
+  equal to it (`AdmitsFee.eq`).
+- Whether the mode fee with a number of further spends in an input class passes the fee test
+  (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`,
+  `SearchContext.sameModeFee_zero_iff`, `SearchContext.sameModeFee_of_le`), the greatest such number
+  (`SearchContext.freeCount`) with its bound and, when 0 further spends pass, the initial segment of
+  the counts that pass (`SearchContext.freeCount_le`, `SearchContext.sameModeFee_iff_le_freeCount`,
+  `SearchContext.sameModeFee_freeCount_of_pos`, `SearchContext.sameModeFee_freeCount`).
+- The number 0 when 0 further spends pass and one further spend does not
+  (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`).
 
 ### [`InputSelection/FreeInputStep.lean`](InputSelection/FreeInputStep.lean)
 
@@ -2685,8 +2687,10 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
     candidate that passes the tests and pays at most the fee of the unswept proposal
     (`SearchContext.freeInputBalance?`, `SearchContext.freeInputBalance?_eq_some_iff`).
   - For any test, the search of one step (`SearchContext.keptSearch`, with
-    `SearchContext.keptSearch_eq_some_iff` and `SearchContext.keptSearch_eq_none_iff`) and the step
-    on a proposal (`SearchContext.freeInputStep`, `SearchContext.freeInputStep_of_some`,
+    `SearchContext.keptSearch_eq_some_iff` and `SearchContext.keptSearch_eq_none_iff`), which is the
+    same without the fee test at each count when the kept proposal has the mode fee of the unswept
+    proposal (`SearchContext.keptSearch_eq_firstSome`), and the step on a proposal
+    (`SearchContext.freeInputStep`, `SearchContext.freeInputStep_of_some`,
     `SearchContext.freeInputStep_of_none`), which leaves the notes of every value pool of another
     input class unchanged (`SearchContext.freeInputStep_notes_of_ne`).
 
@@ -2694,10 +2698,13 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
 
 - The procedure over the value pools and the transparent input classes, for any test of a new
   candidate (`SearchContext.addInputsBy`).
-- The facts of a proposal in the procedure, with the change mode and the mode fee of the unswept
-  proposal (`SearchContext.KeepsModeAndFee`, `SearchContext.FreeInputsFold`,
-  `SearchContext.freeInputsFold_init`).
-- The mode fee of each new candidate of a step (`SearchContext.KeepsModeAndFee.modeFee_trial`).
+- The facts of a proposal in the procedure, with the change mode of the unswept proposal and a mode
+  fee that passes the fee test (`SearchContext.KeepsModeAndFee`, `SearchContext.FreeInputsFold`,
+  `SearchContext.freeInputsFold_init`), so at most that of the unswept proposal
+  (`SearchContext.KeepsModeAndFee.modeFee_le`) and equal to it
+  (`SearchContext.KeepsModeAndFee.modeFee_eq`).
+- The mode fee of a new candidate of a step whose count passes the fee test
+  (`SearchContext.admitsFee_trial`).
 - The inputs of a step whose first ones extend those of the result (`SearchContext.TrialsExtend`),
   such as the dust notes of a value pool (`SearchContext.FreeInputsFold.trialsExtend_notes`) and the
   free outputs of a class (`SearchContext.FreeInputsFold.trialsExtend_outputs`,
@@ -2733,12 +2740,12 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
 - The bounds on the fee of the unswept proposal
   (`SearchContext.ProposalSound.modeFee_le_feePaid_le`).
 - For a proposal with further inputs that has a balance in the change mode of the unswept proposal,
-  and the mode fee of the unswept proposal:
-  - Its surplus, that of the unswept proposal plus the total value of the further inputs
-    (`SearchContext.surplus_of_furtherInputs`).
+  and at most the mode fee of the unswept proposal:
+  - Its surplus, that of the unswept proposal, plus the total value of the further inputs, plus the
+    amount by which the mode fee falls (`SearchContext.surplus_of_furtherInputs`).
   - Rule V1 for it and for the unswept proposal (`SearchContext.ruleV1_pair_of_furtherInputs`), its
-    fee, which is that mode fee or that mode fee plus its own surplus
-    (`SearchContext.feePaid_eq_or_of_furtherInputs`), and its fee, which is that mode fee when it is
+    fee, which is its mode fee or its mode fee plus its own surplus
+    (`SearchContext.feePaid_eq_or_of_furtherInputs`), and its fee, which is its mode fee when it is
     at most the fee of the unswept proposal and the further inputs are worth more than 0
     (`SearchContext.feePaid_eq_modeFee_of_furtherInputs`).
 - The proposal of a sweep can have another change mode or a higher mode fee, and these facts do not
@@ -2749,15 +2756,16 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
   without a change output (`SearchContext.FreeInputsSound.eq_unswept_of_not_hasChangeOutput`), and
   the fee: at least the mode fee, exactly the mode fee with a free input, less than the fee of the
   unswept proposal exactly when the proposal has a free input and the unswept proposal pays more
-  than its mode fee, with the surplus then at least the policy dust threshold or above the cap, and
-  the fee saved 0 when the unswept proposal pays its mode fee and for a split
+  than the mode fee of the proposal, the surplus at least the policy dust threshold or above the cap
+  when the unswept proposal pays more than its own mode fee, and the fee saved, which is the amount
+  by which the mode fee falls, when the unswept proposal pays its mode fee and for a split
   (`SearchContext.FreeInputsSound.balanceCall_eq_ok`,
   `SearchContext.FreeInputsSound.modeFee_le_feePaid`,
   `SearchContext.FreeInputsSound.feePaid_eq_modeFee_of_not_sameInputs`,
   `SearchContext.FreeInputsSound.feePaid_lt_iff`,
-  `SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt`,
-  `SearchContext.FreeInputsSound.feeSaved_eq_zero_of_feePaid_eq`,
-  `SearchContext.FreeInputsSound.feeSaved_eq_zero_of_split`).
+  `SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_lt_feePaid`,
+  `SearchContext.FreeInputsSound.feeSaved_eq_of_feePaid_eq`,
+  `SearchContext.FreeInputsSound.feeSaved_eq_of_split`).
 - The bound on the fee in the procedure: with the fee of the unswept proposal or the fee of the kept
   proposal as the bound, the search of a step is the same (`SearchContext.keptSearch_feeBound_eq`).
 
@@ -3267,11 +3275,13 @@ functions for an all-funds request share (`AllFundsRequest.choiceOutcome`,
   payment with another test of a new candidate.
 - The value pools that take part are named (`AllFundsRequest.namedPool_of_searchesFreeNotes`).
 - The facts of the proposal with free inputs, among them that its inputs are distinct inputs of the
-  view (`AllFundsRequest.IsFinal`, `AllFundsRequest.withFreeInputs_isFinal`).
-- A candidate with the mode fee of an admissible candidate, usable source value pools and input
-  totals of at least the same sum never fails by its value
-  (`AllFundsRequest.deliver?_isSome_iff_of_modeFee_eq`), as every new candidate of a step
-  (`AllFundsRequest.deliver?_isSome_iff_of_step`).
+  view (`AllFundsRequest.IsFinal`, `AllFundsRequest.withFreeInputs_isFinal`), and that its mode fee
+  is at most that of the unswept proposal (`AllFundsRequest.IsFinal.modeFee_le`) and equal to it
+  (`AllFundsRequest.IsFinal.modeFee_eq`).
+- A candidate with at most the mode fee of an admissible candidate, usable source value pools and
+  input totals of at least the same sum never fails by its value
+  (`AllFundsRequest.deliver?_isSome_iff_of_modeFee_le`), as every new candidate of a step that
+  passes the fee test (`AllFundsRequest.deliver?_isSome_iff_of_step`).
 
 ### [`InputSelection/AllFundsFinal.lean`](InputSelection/AllFundsFinal.lean)
 
@@ -4820,6 +4830,8 @@ sufficient count of the family by value with the outputs and without them.
 - A bundle with separate actions with one spend and one change output, with no further spend under
   two grace actions and the free input under five grace actions or a padding with the minimum three.
 - The hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`.
+- The fee test at each count, for mode fees that fall and rise again, and a search of the model that
+  is the same without it.
 - One more spend in a bundle of each style, by the theorems of `BundleGrowth`, a bundle with
   separate actions with one real output and no spend, which has room for a spend, and the mode fee
   with a free input by `LayoutContext.modeFeeUnder_zip317_eq_iff`.
@@ -4841,7 +4853,9 @@ sufficient count of the family by value with the outputs and without them.
 - A value pool whose bundle only the padding requires, in which the wallet does not look for free
   inputs.
 - Lists with splits whose split the change strategy can list, for every kind and source summary,
-  also lists for which rule V3 holds for a split and the test of the list fails.
+  with the fee saved 0 for a split on the lists of a view (`splitView`), by
+  `SearchContext.FreeInputsSound.feeSaved_eq_of_split`; also lists for which rule V3 holds for a
+  split and the test of the list fails.
 - A fixed fee rule with no dust note.
 
 #### [`InputSelection/Examples/FreeInputRequestCases.lean`](InputSelection/Examples/FreeInputRequestCases.lean)
@@ -4855,7 +4869,7 @@ sufficient count of the family by value with the outputs and without them.
   surplus is at least the policy dust threshold and the wallet keeps them, with the fee saved in the
   change.
 - The same on the lists of a view, by
-  `SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt`.
+  `SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_lt_feePaid`.
 - The same with a limit that the two free inputs break, so the wallet keeps neither.
 - A free input with which the surplus is above a cap below the policy dust threshold.
 - Dust notes of two value pools with each of which alone the surplus stays below the policy dust

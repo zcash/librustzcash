@@ -9,12 +9,13 @@ import InputSelection.FreeInputCount
 
 After the search has a result, the wallet chooses the change mode of the unswept proposal. It then
 adds free inputs. A free input is a dust note or an uneconomic transparent output that the wallet
-spends in addition to the inputs of the result, where the mode fee with the spend is the mode fee
-without it. For a payment, its value goes to the change. This module defines the work of the wallet
-for the inputs of one input class (`ClassInputs`). The tests of a candidate with further inputs are
-in the module `FurtherTests`, the transparent outputs among which the wallet looks for free inputs
-are in the module `FreeOutputs`, the number of further inputs for which the mode fee stays the same
-is in the module `FreeInputCount`, and the procedure is in the module `FreeInputs`.
+spends in addition to the inputs of the result, where the mode fee with the spend passes the fee
+test (`AdmitsFee`): it is the mode fee without free inputs. For a payment, its value goes to the
+change. This module defines the work of the wallet for the inputs of one input class
+(`ClassInputs`). The tests of a candidate with further inputs are in the module `FurtherTests`, the
+transparent outputs among which the wallet looks for free inputs are in the module `FreeOutputs`,
+the number of further inputs for which the mode fee stays the same is in the module
+`FreeInputCount`, and the procedure is in the module `FreeInputs`.
 
 The wallet keeps fixed, for the whole procedure, the change mode `m` of the unswept proposal, the
 mode fee `F` of `m` for the spend counts of the candidate of the result (the mode fee of the unswept
@@ -34,8 +35,9 @@ This module defines:
   passes the tests of a candidate with further inputs, and pays at most the fee of the unswept
   proposal (`TransactionBalance.PaysAtMost`);
 * the search of one step (`SearchContext.keptSearch`) and the step (`SearchContext.freeInputStep`)
-  on a proposal: the wallet goes through the counts from `SearchContext.freeCount` down to 1, and
-  keeps the first new candidate for which the test returns a balance.
+  on a proposal: the wallet goes through the counts from `SearchContext.freeCount` down to 1, makes
+  the fee test at each count, and keeps the first new candidate that passes the fee test and for
+  which the test returns a balance.
 
 The module holds these theorems:
 
@@ -49,10 +51,14 @@ The module holds these theorems:
   (`SearchContext.distinctPositions_append_take_freeNoteLists`);
 * the test for a payment returns a balance exactly when the candidate passes the tests with the
   balance and the balance pays at most the fee (`SearchContext.freeInputBalance?_eq_some_iff`);
-* in the step, the wallet keeps the greatest count from 1 to `SearchContext.freeCount` for whose new
-  candidate the test returns a balance, and the proposal that it had when there is no such count
-  (`SearchContext.keptSearch_eq_some_iff`, `SearchContext.keptSearch_eq_none_iff`,
-  `SearchContext.freeInputStep_of_some`, `SearchContext.freeInputStep_of_none`).
+* in the step, the wallet keeps the greatest count from 1 to `SearchContext.freeCount` that passes
+  the fee test and for whose new candidate the test returns a balance, and the proposal that it had
+  when there is no such count (`SearchContext.keptSearch_eq_some_iff`,
+  `SearchContext.keptSearch_eq_none_iff`, `SearchContext.freeInputStep_of_some`,
+  `SearchContext.freeInputStep_of_none`);
+* when the mode fee `F` of the search is the mode fee of the proposal that the wallet has kept, as
+  in every step of the procedure, the search is the same without the fee test at each count
+  (`SearchContext.keptSearch_eq_firstSome`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -257,13 +263,17 @@ candidate, `a` is the attempt of the result, `m` is the change mode of the unswe
 the mode fee of `m` for the spend counts of the candidate of the result, `P` is the proposal that
 the wallet has kept, and `s` is the inputs of the step. The wallet goes through the counts `j` from
 `sc.freeCount a m F P.candidate.counts s.cls s.length` down to 1. The new candidate for `j` has the
-inputs of `P` and the first `j` inputs of `s`. The result is `some (j, b)` for the first count `j`
-for whose new candidate `test` returns the balance `b`, and `none` when there is no such count. -/
+inputs of `P` and the first `j` inputs of `s`. The wallet makes the fee test at each count
+(`SearchContext.sameModeFee`), and makes no other test at a count that fails it. The result is
+`some (j, b)` for the first count `j` that passes the fee test and for whose new candidate `test`
+returns the balance `b`, and `none` when there is no such count. -/
 def keptSearch (sc : SearchContext) (test : CandidateTest) (a : Attempt)
     (m : ChangeMode) (F : Nat) (P : Proposal) (s : ClassInputs) :
     Option (Nat × TransactionBalance) :=
-  DownwardSearch.firstSome (fun j => test ((s.take j).addNotes P.notes)
-      ((s.take j).addOutputs P.attempt.outputs))
+  DownwardSearch.firstSome (fun j =>
+      if sc.sameModeFee a m F P.candidate.counts s.cls j then
+        test ((s.take j).addNotes P.notes) ((s.take j).addOutputs P.attempt.outputs)
+      else none)
     (sc.freeCount a m F P.candidate.counts s.cls s.length)
 
 /-- The step of one input class. The argument `sc` is the fixed context, `test` is the test of a new
@@ -310,10 +320,11 @@ theorem freeInputStep_notes_of_ne {y : Pool} (hy : s.cls ≠ .notes y) (sc : Sea
     rw [freeInputStep_of_some hs]
     exact ClassInputs.addNotes_of_ne (by rw [ClassInputs.cls_take]; exact hy) _
 
-/-- The wallet keeps the greatest count of one step with a balance. The search of the step returns
-`some (j, b)` exactly when three conditions hold. The count `j` is from 1 to the greatest number of
-further spends `sc.freeCount a m F P.candidate.counts s.cls s.length`. The test returns `b` for the
-new candidate with the first `j` inputs of `s`. For every greater count up to that number, the test
+/-- The wallet keeps the greatest count of one step that passes the tests. The search of the step
+returns `some (j, b)` exactly when four conditions hold. The count `j` is from 1 to the greatest
+number of further spends `sc.freeCount a m F P.candidate.counts s.cls s.length`. The mode fee with
+`j` further spends passes the fee test. The test returns `b` for the new candidate with the first
+`j` inputs of `s`. For every greater count up to that number that passes the fee test, the test
 returns `none`. -/
 theorem keptSearch_eq_some_iff (sc : SearchContext) (test : CandidateTest) (a : Attempt)
     (m : ChangeMode) (F : Nat) (P : Proposal) (s : ClassInputs) (j : Nat)
@@ -321,21 +332,46 @@ theorem keptSearch_eq_some_iff (sc : SearchContext) (test : CandidateTest) (a : 
     sc.keptSearch test a m F P s = some (j, b) ↔
       1 ≤ j ∧
         j ≤ sc.freeCount a m F P.candidate.counts s.cls s.length ∧
-        test ((s.take j).addNotes P.notes) ((s.take j).addOutputs P.attempt.outputs) = some b ∧
+        (sc.sameModeFee a m F P.candidate.counts s.cls j = true ∧
+          test ((s.take j).addNotes P.notes) ((s.take j).addOutputs P.attempt.outputs) = some b) ∧
         ∀ i, j < i → i ≤ sc.freeCount a m F P.candidate.counts s.cls s.length →
+          sc.sameModeFee a m F P.candidate.counts s.cls i = true →
           test ((s.take i).addNotes P.notes) ((s.take i).addOutputs P.attempt.outputs) = none := by
   rw [keptSearch, DownwardSearch.firstSome_eq_some_iff]
+  simp only [Option.ite_none_right_eq_some, ite_eq_right_iff]
 
-/-- No count with a balance. The search of the step returns `none` exactly when the test returns
-`none` for every new candidate with a count from 1 to
-`sc.freeCount a m F P.candidate.counts s.cls s.length`. The wallet then keeps the proposal that it
-had (`SearchContext.freeInputStep_of_none`). -/
+/-- No count that passes the tests. The search of the step returns `none` exactly when the test
+returns `none` for every new candidate with a count from 1 to
+`sc.freeCount a m F P.candidate.counts s.cls s.length` that passes the fee test. The wallet then
+keeps the proposal that it had (`SearchContext.freeInputStep_of_none`). -/
 theorem keptSearch_eq_none_iff (sc : SearchContext) (test : CandidateTest) (a : Attempt)
     (m : ChangeMode) (F : Nat) (P : Proposal) (s : ClassInputs) :
     sc.keptSearch test a m F P s = none ↔
       ∀ i, 1 ≤ i → i ≤ sc.freeCount a m F P.candidate.counts s.cls s.length →
+        sc.sameModeFee a m F P.candidate.counts s.cls i = true →
         test ((s.take i).addNotes P.notes) ((s.take i).addOutputs P.attempt.outputs) = none := by
   rw [keptSearch, DownwardSearch.firstSome_eq_none_iff]
+  simp only [ite_eq_right_iff]
+
+/-- The search of one step without the fee test at each count. Let the mode fee of `m` for the spend
+counts of the kept proposal `P` be `F`, as in every step of the procedure
+(`SearchContext.KeepsModeAndFee.modeFee_eq`). For another `F`, the two searches can differ. Then
+every count from 1 to the greatest number of further spends passes the fee test
+(`SearchContext.sameModeFee_iff_le_freeCount`), and the search is the same as a search that makes
+only the test `test` at each count. -/
+theorem keptSearch_eq_firstSome (hF : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+    P.candidate.counts = F) (test : CandidateTest) (s : ClassInputs) :
+    sc.keptSearch test a m F P s =
+      DownwardSearch.firstSome (fun j => test ((s.take j).addNotes P.notes)
+          ((s.take j).addOutputs P.attempt.outputs))
+        (sc.freeCount a m F P.candidate.counts s.cls s.length) := by
+  rw [keptSearch]
+  refine DownwardSearch.firstSome_congr _ fun i hi1 hi => ite_eq_left ?_
+  obtain ⟨hadmits, hmax⟩ := (sc.sameModeFee_eq_true_iff ..).mp
+    (sameModeFee_freeCount_of_pos (Nat.lt_of_lt_of_le hi1 hi))
+  have h0 := (sc.sameModeFee_zero_iff a m F P.candidate.counts s.cls).mpr
+    ⟨hF.symm ▸ AdmitsFee.refl F, by rw [hF, ← hadmits.eq]; exact hmax⟩
+  exact (sameModeFee_iff_le_freeCount h0 (Nat.le_trans hi (freeCount_le ..))).mpr hi
 
 end SearchContext
 

@@ -21,6 +21,7 @@ The examples of the module:
   three, the bundle has three actions with and without the free input, and the free input is added;
 * the hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`, which a mode
   fee other than that of the result violates;
+* the fee test at each count, for mode fees that fall and rise again, and for a search of the model;
 * one more spend in a bundle of each style, by the theorems of the module `BundleGrowth`, and a
   bundle with separate actions with one real output and no spend, which has room for a spend;
 * two value pools in which the wallet looks for free inputs, which share the grace actions, so that
@@ -101,6 +102,36 @@ example :
       orchardSearch.freeCount generalOrchard orchardOne 2_000
         (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 1 = 0 := by
   decide
+
+/-- The fee test at each count (`AdmitsFee`), for a function `fee` from the number of free inputs to
+the mode fee: 4, 3, 3 and 4 for 0 to 3 free inputs. No mode fee of the model has these values. The
+greatest number that passes the fee test is 3. Let a further test pass for 1 and 2 free inputs
+alone. A search from 3 downward without the fee test at each count returns 2, with the mode fee 3.
+With the fee test at each count, it returns no number. -/
+example :
+    let fee : Nat → Nat := fun j => if j = 1 ∨ j = 2 then 3 else 4
+    let test : Nat → Option Nat := fun j => if j ≤ 2 then some j else none
+    DownwardSearch.greatest (fun j => decide (AdmitsFee 4 (fee j))) 3 = 3 ∧
+      DownwardSearch.firstSome test 3 = some (2, 2) ∧
+      DownwardSearch.firstSome (fun j => if AdmitsFee 4 (fee j) then test j else none) 3 =
+        none := by
+  decide
+
+/-- The search of a step of the model without the fee test at each count is the same, by
+`SearchContext.keptSearch_eq_firstSome`: for the unswept proposal of a result of `orchardSearch`,
+the inputs `s` of any step, and any test of a new candidate. -/
+example (test : CandidateTest) (s : ClassInputs) (b : TransactionBalance) :
+    let P : Proposal :=
+      { attempt := generalOrchard, notes := orchardNotes, changeMode := orchardOne, balance := b }
+    orchardSearch.keptSearch test generalOrchard orchardOne 3_000 P s =
+      DownwardSearch.firstSome (fun j => test ((s.take j).addNotes orchardNotes)
+          ((s.take j).addOutputs generalOrchard.outputs))
+        (orchardSearch.freeCount generalOrchard orchardOne 3_000 P.candidate.counts s.cls
+          s.length) :=
+  have hF : orchardSearch.layout.modeFeeUnder orchardSearch.feeRule
+      (orchardSearch.attemptContext generalOrchard) orchardOne
+      (Candidate.ofNotes orchardNotes generalOrchard.outputs).counts = 3_000 := by decide
+  SearchContext.keptSearch_eq_firstSome hF test s
 
 /-- One more spend in a bundle with separate actions, by
 `BundleLayout.logicalActions_succ_separateActions_iff`: with one spend and one real output, the

@@ -11,8 +11,9 @@ inputs (`SearchContext.FreeInputsSound`) in three parts:
 * a sound proposal with further inputs (`SearchContext.FurtherInputsSound`), whose further notes in
   each value pool are first notes of the list of the free inputs of that value pool
   (`SearchContext.freeNoteLists`);
-* the facts of the free inputs (`SearchContext.FreeInputsKept`): the change mode and the mode fee of
-  the unswept proposal, and a fee that is at most the fee of the unswept proposal;
+* the facts of the free inputs (`SearchContext.FreeInputsKept`): the change mode of the unswept
+  proposal, a mode fee that passes the fee test, and a fee that is at most the fee of the unswept
+  proposal;
 * the transparent inputs (`Proposal.ExtendsOutputs`): those of the result, followed by first free
   outputs of each source class of the request.
 
@@ -55,8 +56,8 @@ of the unswept proposal, and `P` is the proposal. The structure holds three part
   for the unswept proposal and for the tests of `P`, whose further notes in each value pool `x` are
   first notes of `sc.freeNoteLists lists a m x`: the dust notes of `x` when the wallet looks for
   free inputs in `x`, and no note otherwise;
-* the change mode and the mode fee are those of the unswept proposal, and the transaction pays at
-  most the fee of the unswept proposal (`SearchContext.FreeInputsKept`);
+* the change mode is that of the unswept proposal, the mode fee passes the fee test (`AdmitsFee`),
+  and the transaction pays at most the fee of the unswept proposal (`SearchContext.FreeInputsKept`);
 * the transparent inputs of `P` are those that every candidate of `a` spends, followed by first
   outputs of `sc.freeOutputsIn lists a t` for each class `t` of `sc.orderedSourceClasses`, in order
   (`Proposal.ExtendsOutputs`). -/
@@ -66,8 +67,8 @@ structure FreeInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchL
     Prop where
   /-- The proposal is a sound proposal with further inputs from the lists of free inputs. -/
   further : sc.FurtherInputsSound v lists splits? splits? a notes m b (sc.freeNoteLists lists a m) P
-  /-- The change mode and the mode fee are those of the unswept proposal, and the fee is at most
-  the fee of the unswept proposal. -/
+  /-- The change mode is that of the unswept proposal, the mode fee passes the fee test, and the fee
+  is at most the fee of the unswept proposal. -/
   kept : sc.FreeInputsKept a notes m b P
   /-- The transparent inputs are those of the result followed by first free outputs of each source
   class of the request. -/

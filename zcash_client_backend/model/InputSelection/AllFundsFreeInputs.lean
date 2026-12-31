@@ -29,11 +29,14 @@ The module holds these theorems:
 * the facts of the proposal with free inputs (`AllFundsRequest.IsFinal`,
   `AllFundsRequest.withFreeInputs_isFinal`): the inputs of the unswept proposal come first; the free
   inputs are distinct inputs of the view, of named input classes, worth more than 0 and at most the
-  floors of their classes; the mode fee stays the same; and the residual is that of the unswept
-  proposal plus the value of the free inputs;
-* a candidate with the mode fee of an admissible candidate, with usable source value pools and with
-  input totals of at least the same sum, fails the test only by the range, the limits or the bound
-  of the request, and never by its value (`AllFundsRequest.deliver?_isSome_iff_of_modeFee_eq`);
+  floors of their classes; the mode fee passes the fee test (`AdmitsFee`), so it is at most that of
+  the unswept proposal (`AllFundsRequest.IsFinal.modeFee_le`) and equal to it
+  (`AllFundsRequest.IsFinal.modeFee_eq`); and the residual is that of the unswept proposal, plus the
+  value of the free inputs, plus the amount by which the mode fee falls;
+* a candidate with at most the mode fee of an admissible candidate, with usable source value pools
+  and with input totals of at least the same sum, fails the test only by the range, the limits or
+  the bound of the request, and never by its value
+  (`AllFundsRequest.deliver?_isSome_iff_of_modeFee_le`);
 * so the same holds for every new candidate of a step of the procedure
   (`AllFundsRequest.deliver?_isSome_iff_of_step`).
 
@@ -53,8 +56,8 @@ proposal. The wallet makes the steps of the procedure (`SearchContext.addInputsB
 context with the residual output, starting with `U`. It keeps a new candidate when
 `AllFundsRequest.deliver?` returns a balance for it. The structure of the transaction does not
 depend on the value of the residual output, so the wallet computes the classes and the mode fees at
-the value 0 of that output. The mode fee of every new candidate is that of `U`
-(`SearchContext.freeCount`). -/
+the value 0 of that output. The wallet makes the fee test for every new candidate against the mode
+fee of `U` (`SearchContext.keptSearch`). -/
 def withFreeInputs (q : AllFundsRequest) (lists : SearchLists) (U : Proposal) : Proposal :=
   (q.contextWith 0).addInputsBy lists
     (fun notes outputs => q.deliver? (Candidate.ofNotes notes outputs))
@@ -98,13 +101,15 @@ theorem namedPool_of_searchesFreeNotes (hpre : q.MeetsPreconditions)
 
 /-- The facts of the proposal with free inputs. The argument `q` is the request of the unswept
 proposal, `lists` is the lists, `v` is the view, `U` is the unswept proposal, `Q` is the proposal,
-and `r` is the residual of `U`. The proposal `Q` delivers the residual `r` plus the value of its
-free inputs (`AllFundsRequest.ProposalDelivers`, `Proposal.freeValue`). The structure does not say
-that the inputs of `U` are eligible, and claims no greatest residual. -/
+and `r` is the residual of `U`. The proposal `Q` delivers the residual `r`, plus the value of its
+free inputs (`Proposal.freeValue`), plus the mode fee of `U` less the mode fee of `Q`
+(`AllFundsRequest.ProposalDelivers`). The structure does not say that the inputs of `U` are
+eligible, and claims no greatest residual. -/
 structure IsFinal (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) (U Q : Proposal)
-    (r : Nat) : Prop extends q.ProposalDelivers Q (r + Q.freeValue U.attempt U.notes) where
-  /-- The mode fee is that of the unswept proposal. -/
-  modeFee_eq : q.modeFee Q.candidate.counts = q.modeFee U.candidate.counts
+    (r : Nat) : Prop extends q.ProposalDelivers Q (r + Q.freeValue U.attempt U.notes +
+      (q.modeFee U.candidate.counts - q.modeFee Q.candidate.counts)) where
+  /-- The mode fee passes the fee test for the mode fee of the unswept proposal. -/
+  admitsFee : AdmitsFee (q.modeFee U.candidate.counts) (q.modeFee Q.candidate.counts)
   /-- The source value pools of the attempt are those of the candidate. -/
   sources_eq : Q.attempt.sources = Q.candidate.sources
   /-- The lock classes of the attempt are all lock classes of the policy together. -/
@@ -132,6 +137,17 @@ structure IsFinal (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) (
   mem_furtherOutputs : ∀ o ∈ Q.furtherOutputs U.attempt, q.params.sourceClasses o.cls = true ∧
     o ∈ q.locks.classes.flatMap v.outputs ∧ o.value ≤ q.params.outputFloor o.cls
 
+/-- The mode fee of the proposal with free inputs is at most that of the unswept proposal. -/
+theorem IsFinal.modeFee_le {Q : Proposal} (hQ : q.IsFinal lists v U Q r) :
+    q.modeFee Q.candidate.counts ≤ q.modeFee U.candidate.counts :=
+  hQ.admitsFee.le
+
+/-- The mode fee of the proposal with free inputs is that of the unswept proposal, because the fee
+test is for equality (`AdmitsFee.eq`). -/
+theorem IsFinal.modeFee_eq {Q : Proposal} (hQ : q.IsFinal lists v U Q r) :
+    q.modeFee Q.candidate.counts = q.modeFee U.candidate.counts :=
+  hQ.admitsFee.eq
+
 /-- The proposal with free inputs has its facts.
 
 Hypotheses: the request meets its preconditions; the lists agree with the view for the lock classes
@@ -153,22 +169,25 @@ theorem withFreeInputs_isFinal (hpre : q.MeetsPreconditions)
     (q.contextWith 0).addInputsBy_fold lists _ U.attempt U.notes U.changeMode U.balance
   rw [hU.changeMode_eq] at hk
   generalize q.withFreeInputs lists U = Q at hk
-  have hfee : q.modeFee Q.candidate.counts = q.modeFee U.candidate.counts := hk.modeFee_eq
-  have hresidual : q.residualOf Q.candidate = (r + Q.freeValue U.attempt U.notes : Nat) := by
+  have hfee : q.modeFee Q.candidate.counts ≤ q.modeFee U.candidate.counts := hk.modeFee_le
+  have hresidual : q.residualOf Q.candidate = (r + Q.freeValue U.attempt U.notes +
+      (q.modeFee U.candidate.counts - q.modeFee Q.candidate.counts) : Nat) := by
     have htotal := hk.extendsNotes.sumClasses_totals hk.extendsOutputs.outputs_prefix
     change _ = sumClasses U.candidate.totals + _ at htotal
     have hr := hU.admissible.residualOf_eq.1
     rw [residualOf_eq_sub] at hr ⊢
-    rw [hfee, htotal]
+    rw [htotal]
     omega
-  have hdelivers : q.ProposalDelivers Q (r + Q.freeValue U.attempt U.notes) := by
+  have hdelivers : q.ProposalDelivers Q (r + Q.freeValue U.attempt U.notes +
+      (q.modeFee U.candidate.counts - q.modeFee Q.candidate.counts)) := by
     rcases hk.unswept_or_tested with heq | ⟨_, _, htest⟩
     · have hcandidate : Q.candidate = U.candidate := by
         rw [heq]
         rfl
       have hbalance : Q.balance = U.balance := by rw [heq]
-      rw [hcandidate, hU.admissible.residualOf_eq.1] at hresidual
-      rw [← Int.ofNat_inj.mp hresidual]
+      have hr : r = _ := Int.ofNat_inj.mp ((hU.admissible.residualOf_eq.1.symm.trans
+        (congrArg q.residualOf hcandidate.symm)).trans hresidual)
+      rw [← hr]
       exact ⟨hk.changeMode_eq, by rw [hcandidate, hbalance]; exact hU.balance_eq,
         by rw [hcandidate]; exact hU.admissible⟩
     · obtain ⟨r', hadm, hcall⟩ := deliver?_eq_some_iff.mp htest
@@ -200,7 +219,7 @@ theorem withFreeInputs_isFinal (hpre : q.MeetsPreconditions)
       exact ite_self _
   exact
     { toProposalDelivers := hdelivers
-      modeFee_eq := hfee
+      admitsFee := hk.admitsFee
       sources_eq := hattempt.1
       locks_eq := hattempt.2.1
       kind_eq := hattempt.2.2
@@ -232,17 +251,18 @@ theorem withFreeInputs_isFinal (hpre : q.MeetsPreconditions)
 
 /-! ## The tests of a new candidate -/
 
-/-- A candidate with the mode fee of an admissible candidate never fails by its value.
+/-- A candidate with at most the mode fee of an admissible candidate never fails by its value.
 
 Hypotheses: the request meets its preconditions; every source value pool of `c'` is usable; `c` is
-admissible at `r`; `c'` has the mode fee of `c`; and the input totals of `c'` sum to at least those
-of `c`. The mode fee of `c` is at most `MAX_MONEY`, so the mode fee of `c'` is available.
+admissible at `r`; the mode fee of `c'` is at most that of `c`; and the input totals of `c'` sum to
+at least those of `c`. The mode fee of `c` is at most `MAX_MONEY`, so the mode fee of `c'` is
+available.
 
 Conclusion: the wallet has a balance for `c'` exactly when the input totals of `c'` sum to at most
 `MAX_MONEY`, and the spend counts of `c'` are within the limits and the bound of the request. -/
-theorem deliver?_isSome_iff_of_modeFee_eq {c c' : Candidate} (hpre : q.MeetsPreconditions)
+theorem deliver?_isSome_iff_of_modeFee_le {c c' : Candidate} (hpre : q.MeetsPreconditions)
     (husable : (q.rules 0).SourcesUsable c') (hc : q.AdmissibleAt c r)
-    (hfee : q.modeFee c'.counts = q.modeFee c.counts)
+    (hfee : q.modeFee c'.counts ≤ q.modeFee c.counts)
     (htotal : sumClasses c.totals ≤ sumClasses c'.totals) :
     (q.deliver? c').isSome = true ↔
       sumClasses c'.totals ≤ MAX_MONEY ∧ q.withinLimits c'.counts = true := by
@@ -257,10 +277,10 @@ theorem deliver?_isSome_iff_of_modeFee_eq {c c' : Candidate} (hpre : q.MeetsPrec
 
 Hypotheses: the request meets its preconditions; the unswept proposal `U` is admissible at `r`; its
 attempt has the kind `general` and the source value pools of its candidate; its inputs are a
-selection of eligible inputs of the view; `Q` is a proposal in the procedure for `U`
-(`SearchContext.FreeInputsFold`), for any test; the inputs `s` of the step have their class, and
-their first ones extend the inputs of `U` (`SearchContext.TrialsExtend`), as in every step of the
-procedure; and `j` is a count from 1 to the greatest number of further spends.
+selection of eligible inputs of the view; the inputs `s` of the step have their class, and their
+first ones, after the inputs of the proposal `Q` that the wallet has kept, extend the inputs of `U`
+(`SearchContext.TrialsExtend`), as in every step of the procedure; and `j` is a count from 1 to the
+number of the inputs `s` that passes the fee test (`SearchContext.sameModeFee`).
 
 Conclusion: the wallet has a balance for the new candidate with the first `j` inputs of `s` exactly
 when its input totals sum to at most `MAX_MONEY`, and its spend counts are within the limits and the
@@ -268,24 +288,23 @@ bound of the request. -/
 theorem deliver?_isSome_iff_of_step (hpre : q.MeetsPreconditions)
     (hU : q.AdmissibleAt U.candidate r) (hkind : U.attempt.kind = .general)
     (hsources : U.attempt.sources = U.candidate.sources)
-    (hselection : q.EligibleSelection v U.notes U.attempt.outputs) {test : CandidateTest}
-    {classes classes' : List TransparentClass} {Q : Proposal}
-    (hk : (q.contextWith 0).FreeInputsFold lists test U.attempt U.notes q.mode U.balance classes Q)
-    {s : ClassInputs} (hs : s.OfClass)
-    (htrial : (q.contextWith 0).TrialsExtend lists U.attempt U.notes q.mode classes' Q s) {j : Nat}
-    (hj1 : 1 ≤ j) (hjk : j ≤ (q.contextWith 0).freeCount U.attempt q.mode
-      (q.modeFee U.candidate.counts) Q.candidate.counts s.cls s.length) :
+    (hselection : q.EligibleSelection v U.notes U.attempt.outputs)
+    {classes : List TransparentClass} {Q : Proposal} {s : ClassInputs} (hs : s.OfClass)
+    (htrial : (q.contextWith 0).TrialsExtend lists U.attempt U.notes q.mode classes Q s) {j : Nat}
+    (hj1 : 1 ≤ j) (hjn : j ≤ s.length)
+    (hfee : (q.contextWith 0).sameModeFee U.attempt q.mode (q.modeFee U.candidate.counts)
+      Q.candidate.counts s.cls j = true) :
     let c := Candidate.ofNotes ((s.take j).addNotes Q.notes)
       ((s.take j).addOutputs Q.attempt.outputs)
     (q.deliver? c).isSome = true ↔
       sumClasses c.totals ≤ MAX_MONEY ∧ q.withinLimits c.counts = true := by
-  obtain ⟨hjn, hfee⟩ := hk.toKeepsModeAndFee.modeFee_trial hs hj1 hjk
+  have hadmits := SearchContext.admitsFee_trial hs hjn hfee
   let N := Proposal.withNotes U.attempt ((s.take j).addNotes Q.notes) q.mode U.balance
     ((s.take j).addOutputs Q.attempt.outputs)
   obtain ⟨hnotes, houtputs, _⟩ := htrial j hj1 hjn N rfl rfl
   have htotal := hnotes.sumClasses_totals houtputs.outputs_prefix
-  refine deliver?_isSome_iff_of_modeFee_eq (c := U.candidate) (c' := N.candidate) hpre
-    (fun x hx => ?_) hU hfee (htotal ▸ Nat.le_add_right _ _)
+  refine deliver?_isSome_iff_of_modeFee_le (c := U.candidate) (c' := N.candidate) hpre
+    (fun x hx => ?_) hU hadmits.le (htotal ▸ Nat.le_add_right _ _)
   obtain ⟨note, hnote⟩ := List.exists_mem_of_length_pos hx
   obtain ⟨i, hi⟩ := hnotes x
   change note ∈ N.notes x at hnote

@@ -80,8 +80,10 @@ of the policy together; and the first proposal `P` answers the request at the re
 
 Conclusion: the unswept proposal is some `U` with the request `u`; for some residual `r'`, it has
 the facts of `AllFundsRequest.IsUnswept`; and the final proposal has the facts of
-`AllFundsRequest.IsFinal` for `u` and `U`. So it delivers the residual `r'` plus the value of the
-free inputs, and pays exactly its mode fee (`AllFundsRequest.ProposalDelivers.balance`). -/
+`AllFundsRequest.IsFinal` for `u` and `U`. So it delivers the residual `r'`, plus the value of the
+free inputs, plus the amount by which the mode fee falls, which is 0
+(`AllFundsRequest.IsFinal.modeFee_eq`), and pays exactly its mode fee
+(`AllFundsRequest.ProposalDelivers.balance`). -/
 theorem finalProposal_isFinal (hpre : q.MeetsPreconditions)
     (hagree : lists.AgreesFor v q.params [q.locks]) (hP : q.IsAnswer lists v P r) :
     ∃ u U r', q.unswept modes? P = (u, U) ∧ q.IsUnswept u P U r r' ∧

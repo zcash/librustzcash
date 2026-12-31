@@ -1027,7 +1027,8 @@ transparent input, also beside a transparent payout and with transparent change.
 
 For each value pool and each class, the wallet finds the greatest number of further spends in it for
 which the mode fee with that many further spends is the mode fee of the unswept proposal. It then
-goes through the counts from that number down to 1.
+goes through the counts from that number down to 1, and makes the same test of the mode fee at each
+count.
 
 Each candidate has the inputs of the proposal that the wallet kept from the steps before, and the
 first inputs of this step. It keeps the first candidate with that many first dust notes, or first

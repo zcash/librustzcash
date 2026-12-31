@@ -15,8 +15,8 @@ The module holds these theorems:
   the total value of the free inputs and the fee saved (`SearchContext.FreeInputsSound.change_sum`);
   with one shielded change output, the value of that output grows by the same amount
   (`SearchContext.FreeInputsSound.change_one`); with a split, the amount that the division of the
-  settings divides grows by the total value of the free inputs
-  (`SearchContext.FreeInputsSound.change_split`);
+  settings divides grows by the total value of the free inputs and the amount by which the mode fee
+  falls (`SearchContext.FreeInputsSound.change_split`);
 * with one more note in a value pool `p` and the same fee paid before and after, the net value of
   `p` stays the same when the change goes to `p`, and falls by the value of the note otherwise
   (`Candidate.netValue_addsNote_of_changePool_eq`, `Candidate.netValue_addsNote_of_changePool_ne`);
@@ -138,19 +138,25 @@ theorem change_one (hs : sc.FreeInputsSound v lists splits? a notes m b P)
 
 /-- The change with a split. If `m` is the split `s` in the value pool `x`, then for some extra
 amount `e`, the change values of the unswept proposal are
-`sc.settings.splitDivision.divide s.leastValues e`, and the change values of the proposal are
-`sc.settings.splitDivision.divide s.leastValues (e + P.freeValue a notes)`. The surplus beyond the
-least values with the free inputs is the surplus beyond them without the free inputs, plus the total
-value of the free inputs. -/
+`sc.settings.splitDivision.divide s.leastValues e`, and the change values of the proposal are those
+of the division of `e`, plus the total value of the free inputs, plus the mode fee of the unswept
+proposal less that of the proposal. The surplus beyond the least values with the free inputs is the
+surplus beyond them without the free inputs, plus these two amounts. -/
 theorem change_split (hs : sc.FreeInputsSound v lists splits? a notes m b P) {x : Pool}
     {s : Split} (hm : m = .shielded x (.split s)) :
     ∃ e, b.changeValues.map Zatoshis.val = sc.settings.splitDivision.divide s.leastValues e ∧
       P.balance.changeValues.map Zatoshis.val =
-        sc.settings.splitDivision.divide s.leastValues (e + P.freeValue a notes) := by
+        sc.settings.splitDivision.divide s.leastValues (e + P.freeValue a notes +
+          (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+              (Candidate.ofNotes notes a.outputs).counts -
+            sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts)) := by
   have hv1₀ := hs.further.unswept.ruleV1
   have hv1 := hs.further.ruleV1
   rw [RuleContext.ruleV1Result?_eq] at hv1
   rw [hs.kept.changeMode_eq, hs.surplus_eq] at hv1
+  generalize hsaved : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (Candidate.ofNotes notes a.outputs).counts -
+    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts = saved at hv1 ⊢
   rw [hm] at hv1₀ hv1
   obtain ⟨hle₀, hval₀⟩ := ruleV1_split_changeValues hv1₀
   obtain ⟨_, hval⟩ := ruleV1_split_changeValues hv1
@@ -163,7 +169,7 @@ theorem change_split (hs : sc.FreeInputsSound v lists splits? a notes m b P) {x 
       sc.settings.splitDivision.divide s.leastValues
         ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs)
           (.shielded x (.split s)) +
-          P.freeValue a notes - s.leastValues.sum) := hval
+          P.freeValue a notes + saved - s.leastValues.sum) := hval
   refine ⟨_, hval₀, ?_⟩
   rw [hval]
   congr 1

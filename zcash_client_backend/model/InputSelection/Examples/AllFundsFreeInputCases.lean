@@ -160,19 +160,19 @@ example :
 /-! ## The theorems -/
 
 /-- A new candidate of a shielding never fails by its value, also under `reject`. Let a first
-candidate be admissible, and let a second candidate have the same mode fee and at least the same
-input totals. Then the wallet has a balance for the second candidate when its input totals are in
-the range and its spend counts are within the limits, by
-`AllFundsRequest.deliver?_isSome_iff_of_modeFee_eq`. -/
+candidate be admissible, and let a second candidate have at most the same mode fee and at least the
+same input totals. Then the wallet has a balance for the second candidate when its input totals are
+in the range and its spend counts are within the limits, by
+`AllFundsRequest.deliver?_isSome_iff_of_modeFee_le`. -/
 example (action : DustAction) (c c' : Candidate) (r : Nat)
     (husable : ((shieldP2pkh action).rules 0).SourcesUsable c')
     (hc : (shieldP2pkh action).AdmissibleAt c r)
-    (hfee : (shieldP2pkh action).modeFee c'.counts = (shieldP2pkh action).modeFee c.counts)
+    (hfee : (shieldP2pkh action).modeFee c'.counts ≤ (shieldP2pkh action).modeFee c.counts)
     (htotal : sumClasses c.totals ≤ sumClasses c'.totals)
     (hrange : sumClasses c'.totals ≤ MAX_MONEY)
     (hwithin : (shieldP2pkh action).withinLimits c'.counts = true) :
     ((shieldP2pkh action).deliver? c').isSome = true :=
-  (AllFundsRequest.deliver?_isSome_iff_of_modeFee_eq (by cases action <;> decide) husable hc hfee
+  (AllFundsRequest.deliver?_isSome_iff_of_modeFee_le (by cases action <;> decide) husable hc hfee
     htotal).mpr ⟨hrange, hwithin⟩
 
 /-- A proposal that answers a request delivers its residual, and the wallet can add free inputs to
@@ -185,13 +185,15 @@ example {q : AllFundsRequest} {lists : SearchLists} {v : WalletView} {P : Propos
     hP.locks_eq hP.sources_eq hP.selection
 
 /-- A new candidate of the first step for the dust notes of a value pool `x`. The wallet has a
-balance for the candidate with the first `j` dust notes exactly when the range and the limits permit
-it, by `AllFundsRequest.deliver?_isSome_iff_of_step`. -/
+balance for the candidate with the first `j` dust notes, for a count `j` that passes the fee test,
+exactly when the range and the limits permit it, by `AllFundsRequest.deliver?_isSome_iff_of_step`.
+-/
 example {q : AllFundsRequest} {lists : SearchLists} {v : WalletView} {P : Proposal} {r : Nat}
     (ha : q.Assumptions lists v) (hP : q.IsAnswer lists v P r) {x : Pool} {j : Nat}
     (hx : (q.contextWith 0).searchesFreeNotes P.attempt q.mode x = true) (hj1 : 1 ≤ j)
-    (hjk : j ≤ (q.contextWith 0).freeCount P.attempt q.mode (q.modeFee P.candidate.counts)
-      P.candidate.counts (.notes x) ((q.contextWith 0).dustIn lists P.attempt x).length) :
+    (hjn : j ≤ ((q.contextWith 0).dustIn lists P.attempt x).length)
+    (hfee : (q.contextWith 0).sameModeFee P.attempt q.mode (q.modeFee P.candidate.counts)
+      P.candidate.counts (.notes x) j = true) :
     let c := Candidate.ofNotes (Note.appendIn P.notes x
       (((q.contextWith 0).dustIn lists P.attempt x).take j)) P.attempt.outputs
     (q.deliver? c).isSome = true ↔
@@ -199,7 +201,7 @@ example {q : AllFundsRequest} {lists : SearchLists} {v : WalletView} {P : Propos
   have hk := (q.contextWith 0).freeInputsFold_init lists (fun _ _ => none) P.attempt P.notes q.mode
     P.balance
   AllFundsRequest.deliver?_isSome_iff_of_step ha.preconditions hP.admissible hP.kind_eq
-    hP.sources_eq hP.selection hk (s := .notes x ((q.contextWith 0).dustIn lists P.attempt x))
-    trivial (hk.trialsExtend_notes hx rfl) hj1 hjk
+    hP.sources_eq hP.selection (s := .notes x ((q.contextWith 0).dustIn lists P.attempt x))
+    trivial (hk.trialsExtend_notes hx rfl) hj1 hjn hfee
 
 end InputSelection.Examples.AllFundsFreeInputCases
