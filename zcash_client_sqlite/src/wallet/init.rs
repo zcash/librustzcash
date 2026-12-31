@@ -226,7 +226,10 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         SqliteClientError::UnifiedEncoding(e) => {
             WalletMigrationError::Other(Box::new(SqliteClientError::UnifiedEncoding(e)))
         }
-        e @ SqliteClientError::UnsupportedViewingKey(_) => WalletMigrationError::Other(Box::new(e)),
+        e @ (SqliteClientError::UnsupportedViewingKey(_)
+        | SqliteClientError::UnsupportedViewingKeyItem(_)) => {
+            WalletMigrationError::Other(Box::new(e))
+        }
         SqliteClientError::BadAccountData(e) => WalletMigrationError::CorruptedData(e),
         #[cfg(feature = "transparent-inputs")]
         e @ SqliteClientError::UnsupportedStoredAddressScope(_) => {

@@ -3310,7 +3310,7 @@ pub(crate) mod tests {
                     purpose: AccountPurpose::ViewOnly,
                     key_source: None,
                 },
-                ViewingKey::Incoming(Box::new(uivk)),
+                ViewingKey::incoming(uivk)?,
                 birthday,
                 &GapLimits::default(),
             )

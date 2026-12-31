@@ -109,7 +109,10 @@ use shardtree::{error::ShardTreeError, store::ShardStore};
 use tracing::warn;
 use uuid::Uuid;
 
-use zcash_address::ZcashAddress;
+use zcash_address::{
+    ZcashAddress,
+    unified::{MetadataTypecode, Typecode},
+};
 use zcash_client_backend::{
     DecryptedOutput,
     data_api::{
@@ -365,18 +368,54 @@ impl ViewingKey {
     /// Inputs:
     /// - `ufvk`: the full viewing key of the account.
     ///
-    /// Outputs: the viewing key, or [`SqliteClientError::UnsupportedViewingKey`] if
-    /// `zcash_keys` cannot derive the incoming viewing key of `ufvk`.
+    /// Outputs: the viewing key, or one of these errors:
+    /// - [`SqliteClientError::UnsupportedViewingKey`], if `zcash_keys` cannot derive the incoming
+    ///   viewing key of `ufvk`.
+    /// - [`SqliteClientError::UnsupportedViewingKeyItem`], if `ufvk` holds a post-quantum P2SH
+    ///   item. `zcash_keys` can derive the receivers of such an item, but this crate cannot store
+    ///   them correctly in every case. The wallet stores each receiver under its position in the
+    ///   list. That position is not the child number if the item does not start at child 0, and
+    ///   an index mapping can authorize the receiver at another index. The wallet also does not
+    ///   watch the receivers of an account with a full viewing key that lie above its watch
+    ///   window.
     ///
     /// Side effects: None.
     pub(crate) fn full(ufvk: UnifiedFullViewingKey) -> Result<Self, SqliteClientError> {
         let uivk = ufvk
             .to_unified_incoming_viewing_key()
             .map_err(SqliteClientError::UnsupportedViewingKey)?;
+        if ufvk.has_zip273() {
+            return Err(SqliteClientError::UnsupportedViewingKeyItem(
+                Typecode::ZIP273,
+            ));
+        }
         Ok(ViewingKey::Full {
             ufvk: Box::new(ufvk),
             uivk: Box::new(uivk),
         })
+    }
+
+    /// Constructs the viewing key of an account from the incoming viewing key of the account.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `uivk`: the incoming viewing key of the account.
+    ///
+    /// Outputs: the viewing key, or [`SqliteClientError::UnsupportedViewingKeyItem`] if `uivk`
+    /// holds an index mapping of post-quantum P2SH receivers. The wallet database stores each
+    /// receiver under its position in the list, and permits an address for every stored receiver.
+    /// Both can contradict the mapping.
+    ///
+    /// Side effects: None.
+    pub(crate) fn incoming(uivk: UnifiedIncomingViewingKey) -> Result<Self, SqliteClientError> {
+        if uivk.zip273_index_mapping().is_some() {
+            Err(SqliteClientError::UnsupportedViewingKeyItem(
+                Typecode::Metadata(MetadataTypecode::Zip273IndexMapping),
+            ))
+        } else {
+            Ok(ViewingKey::Incoming(Box::new(uivk)))
+        }
     }
 
     fn ufvk(&self) -> Option<&UnifiedFullViewingKey> {
@@ -2177,14 +2216,14 @@ fn parse_account_row<P: consensus::Parameters>(
         )?
     } else {
         let uivk_str: String = row.get("uivk")?;
-        ViewingKey::Incoming(Box::new(
+        ViewingKey::incoming(
             UnifiedIncomingViewingKey::decode(params, &uivk_str).map_err(|e| {
                 SqliteClientError::CorruptedData(format!(
                     "Could not decode unified incoming viewing key for account {}: {}",
                     account_uuid.0, e
                 ))
             })?,
-        ))
+        )?
     };
 
     let birthday = BlockHeight::from(row.get::<_, u32>("birthday_height")?);
@@ -2275,11 +2314,13 @@ pub(crate) fn get_account_for_ufvk<P: consensus::Parameters>(
 /// Returns the account that the given [`UnifiedIncomingViewingKey`] identifies, if any.
 ///
 /// The Orchard, Sapling and transparent items of a UIVK identify its account, whatever its list
-/// of post-quantum P2SH receivers holds. If no account matches those items, the first receiver
-/// of the list identifies the account that stores it at key index 0: every export of one account
-/// holds the same receiver there, because the list is append-only under [ZIP 273].
+/// of post-quantum P2SH receivers holds. If no account matches those items, the receiver that the
+/// UIVK authorizes at diversifier index 0 identifies the account that stores the receiver at key
+/// index 0. The position of a receiver in the list does not identify an account, because
+/// [ZIP 316] lets each export of an account order the list differently and add an index mapping. A
+/// UIVK that authorizes no address at index 0 matches no account in this way.
 ///
-/// [ZIP 273]: https://zips.z.cash/zip-0273
+/// [ZIP 316]: https://zips.z.cash/zip-0316
 pub(crate) fn get_account_for_uivk<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -2321,7 +2362,7 @@ pub(crate) fn get_account_for_uivk<P: consensus::Parameters>(
 
     // Only a wallet with the `transparent-inputs` feature stores post-quantum P2SH receivers.
     #[cfg(feature = "transparent-inputs")]
-    if let Some(first_receiver) = uivk.zip273().and_then(|list| list.get(0))
+    if let Some(first_receiver) = uivk.zip273_receiver_at(DiversifierIndex::new())
         && let Some(account_id) =
             transparent::pq::account_for_first_receiver(conn, &first_receiver)?
     {
@@ -2431,7 +2472,7 @@ fn upgrade_account_uivk<P: consensus::Parameters>(
     // The new UIVK adds an item, or disagrees with the existing one. Keep the longer list.
     let uivk = match (uivk.zip273(), existing_uivk.zip273()) {
         (Some(imported), Some(known)) if imported != known && imported.is_prefix_of(known) => {
-            uivk.clone().with_zip273_receivers(known.clone())?
+            uivk.clone().with_zip273_receivers(known.clone(), None)?
         }
         _ => uivk.clone(),
     };
@@ -10411,7 +10452,7 @@ mod tests {
                             purpose: AccountPurpose::ViewOnly,
                             key_source: None,
                         },
-                        ViewingKey::Incoming(Box::new(uivk)),
+                        ViewingKey::incoming(uivk)?,
                         &birthday,
                         &GapLimits::default(),
                     )

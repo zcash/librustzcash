@@ -26,6 +26,9 @@
 //!   check of a cosigner's own keys in a policy, as the draft Revision 1 of ZIP 48
 //!   specifies (`keys::zip273::zip48`). The `zcash_transparent` crate defines the
 //!   threshold body;
+//! - the post-quantum P2SH items of Unified viewing keys: the derivation of their receivers,
+//!   and the comparison and merge of the receivers and the authorized addresses of several
+//!   viewing keys (`keys::zip273`);
 //! - BIP 44 gap limits, and the key index windows that ZIP 333 specifies
 //!   (`keys::transparent`). A wallet uses these rules to issue transparent addresses;
 //! - the key formats that zcashd uses.

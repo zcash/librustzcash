@@ -29,6 +29,9 @@ use super::KeyOrigin;
 mod encoding;
 pub use encoding::{BatchExport, ExportError, PolicyExport, PolicyMismatch};
 
+#[cfg(test)]
+pub(crate) use encoding::tests as encoding_examples;
+
 /// The fewest cosigners of a policy. A wallet with one key uses the single-key body of
 /// ZIP 273 instead.
 pub const MIN_COSIGNERS: usize = MIN_KEYS;
@@ -187,7 +190,7 @@ pub struct WalletPolicy {
     cosigners: Vec<Cosigner>,
 }
 
-fn canonical_network(network: NetworkType) -> NetworkType {
+pub(super) fn canonical_network(network: NetworkType) -> NetworkType {
     match network {
         NetworkType::Main => NetworkType::Main,
         NetworkType::Test | NetworkType::Regtest => NetworkType::Test,

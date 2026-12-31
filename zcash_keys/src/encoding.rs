@@ -11,6 +11,14 @@ use transparent::address::TransparentAddress;
 use zcash_address::constants as address_constants;
 use zcash_address::unified::{self, Revision};
 use zcash_protocol::consensus;
+
+#[cfg(any(
+    feature = "orchard",
+    feature = "sapling",
+    feature = "transparent-inputs"
+))]
+use crate::keys::zip273;
+
 #[cfg(feature = "sapling")]
 use {
     crate::constants::{mainnet, regtest, testnet},
@@ -163,6 +171,15 @@ pub enum UnifiedEncodingError {
         revision: Revision,
         cause: unified::ParseError,
     },
+    /// The post-quantum P2SH item of the viewing key, or the index mapping of the item, breaks a
+    /// rule that applies to every revision. For example, the item holds a threshold policy for
+    /// another network.
+    #[cfg(any(
+        feature = "orchard",
+        feature = "sapling",
+        feature = "transparent-inputs"
+    ))]
+    InvalidZip273Item(zip273::ViewingKeyError),
 }
 
 impl fmt::Display for UnifiedEncodingError {
@@ -171,6 +188,12 @@ impl fmt::Display for UnifiedEncodingError {
             UnifiedEncodingError::NotRepresentable { revision, cause } => {
                 write!(f, "Cannot encode at unified revision {revision:?}: {cause}")
             }
+            #[cfg(any(
+                feature = "orchard",
+                feature = "sapling",
+                feature = "transparent-inputs"
+            ))]
+            UnifiedEncodingError::InvalidZip273Item(e) => write!(f, "{e}"),
         }
     }
 }
@@ -193,11 +216,10 @@ pub enum UnifiedDecodingError {
     },
     /// The data of the item with this typecode is not a valid item of its type.
     ///
-    /// For a viewing key, this error also reports an index mapping of a post-quantum P2SH
-    /// item, with [`unified::MetadataTypecode::Zip273IndexMapping`]. This crate cannot apply the
-    /// mapping, and [ZIP 316] requires such a consumer to stop processing the viewing key.
-    ///
-    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    /// For a viewing key, this error also reports an index mapping that contradicts the
+    /// post-quantum P2SH item, or that authorizes an address at an index where no address is
+    /// permitted. The typecode is then [`unified::MetadataTypecode::Zip273IndexMapping`], also if
+    /// the viewing key holds no mapping.
     InvalidItem(unified::Typecode),
 }
 
