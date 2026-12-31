@@ -104,7 +104,7 @@ def legacyAndPq (n s q r : Nat) (outs : List Nat) : TransparentLayout :=
 /-- The layout of a transaction with no shielded bundle and the transparent part `tl`: every
 bundle has no spend and no real output, with the default padding. -/
 def transparentOnly (tl : TransparentLayout) : TransactionLayout :=
-  TransactionLayout.ofCounts nu8Layout.style (fun _ => .notClosed) nu8Layout.padding (fun _ => 0)
+  TransactionLayout.ofCounts nu8Layout.style (fun _ => .padded) nu8Layout.padding (fun _ => 0)
     (fun _ => 0) tl
 
 /-- The standard ZIP 317 rule with the marginal fee 1,000 and the rates from NU8. -/

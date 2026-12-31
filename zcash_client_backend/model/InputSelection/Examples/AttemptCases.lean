@@ -34,12 +34,12 @@ open InputSelection.Examples.AttemptFixtures
 
 /-! ## The value pools with queries -/
 
-/-- The caps under the closure states from NU8 and the default limits are 298 for Sapling and 101
+/-- The caps under the closure states from NU8 and the default limits are 300 for Sapling and 101
 for Orchard and for Ironwood, so every value pool has queries. Each value pool loses its queries
 when it is not usable, when it is not permitted, or when its cap is 0. With all three changes, no
 value pool has queries. -/
 example :
-    nu8Search.cap .sapling = 298 ∧ nu8Search.cap .orchard = 101 ∧
+    nu8Search.cap .sapling = 300 ∧ nu8Search.cap .orchard = 101 ∧
       nu8Search.cap .ironwood = 101 ∧ nu8Search.queried = allPools ∧
       { nu8Search with usable := PoolSet.ofBools false true true }.queried =
         PoolSet.ofBools false true true ∧

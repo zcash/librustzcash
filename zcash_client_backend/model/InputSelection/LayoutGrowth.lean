@@ -30,8 +30,10 @@ theorem layout_numbersLe {counts counts' : SpendCounts} {a b : ChangeOutputs}
     (hcounts : LeSameSources counts counts') (hab : a.count ≤ b.count) (lctx : LayoutContext)
     (ctx : RuleContext) (y : Pool) :
     TransactionLayout.NumbersLe (lctx.layout ctx (.shielded y a) counts)
-      (lctx.layout ctx (.shielded y b) counts') :=
-  TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+      (lctx.layout ctx (.shielded y b) counts') := by
+  unfold layout
+  rw [form_eq_of_sameSources hcounts.sameSources]
+  exact TransactionLayout.numbersLe_ofCounts lctx.style _ lctx.padding
     (fun x => hcounts.le (.notes x))
     (ChangeOutputs.outputCountIn_toShieldedChange_le ctx.payouts hab y)
     (TransparentLayout.numbersLe_of_inputs_le (fun t => hcounts.le (.transparent t)) rfl rfl)
@@ -53,8 +55,10 @@ layout with `counts'` are at least those with `counts`, in each value pool. -/
 theorem layout_numbersLe_of_counts_le {counts counts' : SpendCounts}
     (hcounts : LeSameSources counts counts') (lctx : LayoutContext) (ctx : RuleContext)
     (m : ChangeMode) :
-    TransactionLayout.NumbersLe (lctx.layout ctx m counts) (lctx.layout ctx m counts') :=
-  TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+    TransactionLayout.NumbersLe (lctx.layout ctx m counts) (lctx.layout ctx m counts') := by
+  unfold layout
+  rw [form_eq_of_sameSources hcounts.sameSources]
+  exact TransactionLayout.numbersLe_ofCounts lctx.style _ lctx.padding
     (fun x => hcounts.le (.notes x)) (fun _ => Nat.le_refl _)
     (TransparentLayout.numbersLe_of_inputs_le (fun t => hcounts.le (.transparent t)) rfl rfl)
 
@@ -75,7 +79,7 @@ theorem layout_withoutSplit_numbersLe (lctx : LayoutContext) (ctx : RuleContext)
     (counts : SpendCounts) :
     TransactionLayout.NumbersLe (lctx.layout ctx m.withoutSplit counts)
       (lctx.layout ctx m counts) :=
-  TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+  TransactionLayout.numbersLe_ofCounts lctx.style (lctx.form ctx counts) lctx.padding
     (fun _ => Nat.le_refl _) (m.outputCountIn_withoutSplit_le ctx.payouts)
     (TransparentLayout.numbersLe_of_inputs_le (fun _ => Nat.le_refl _) rfl
       (congrArg (ctx.payouts.transparentOutputSizes ++ ·) m.transparentOutputSizes_withoutSplit))
@@ -88,7 +92,7 @@ theorem layout_numbersLe_of_not_hasChangeOutput {m : ChangeMode} (h : ¬ m.HasCh
     TransactionLayout.NumbersLe (lctx.layout ctx m counts) (lctx.layout ctx m' counts) := by
   obtain ⟨successor?, hm⟩ := ChangeMode.exists_eq_of_not_hasChangeOutput h
   subst hm
-  refine TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+  refine TransactionLayout.numbersLe_ofCounts lctx.style (lctx.form ctx counts) lctx.padding
     (fun _ => Nat.le_refl _) (fun x => ?_)
     ⟨fun _ => Nat.le_refl _, fun _ => Nat.le_refl _, ?_, ?_⟩
   · rw [Payouts.outputCountIn_eq_add_changeCountIn, Payouts.outputCountIn_eq_add_changeCountIn]

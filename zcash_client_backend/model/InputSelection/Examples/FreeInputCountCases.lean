@@ -5,13 +5,13 @@ import InputSelection.Examples.Fixtures
 # Examples for the number of free inputs of a value pool
 
 The fixed contexts of this module change some values of the fixed context `requestSearch` of the
-module `Fixtures`: every value pool open, the dust action `reject` with the policy dust threshold
-5,000, every value pool usable and permitted, the policy `preferUnlocked`, the layout context
-`nu8Layout` with the default padding (Sapling with separate spends and outputs, Orchard with
-separate actions, Ironwood with shared actions), and the default limits. They have the ZIP 317 rule
-with the marginal fee 1,000, so the floor is 1,000. Each fixed context has the guarantees (the
-theorems `..._guarantees`). `decide` evaluates the function for a request, the procedure with free
-inputs and its parts on these values.
+module `Fixtures`: every value pool open, except in `skipSearch`, the dust action `reject` with the
+policy dust threshold 5,000, every value pool usable and permitted, the policy `preferUnlocked`, the
+layout context `nu8Layout` with the default padding (Sapling with separate spends and outputs,
+Orchard with separate actions, Ironwood with shared actions), and the default limits. They have the
+ZIP 317 rule with the marginal fee 1,000, so the floor is 1,000. Each fixed context has the
+guarantees (the theorems `..._guarantees`). `decide` evaluates the function for a request, the
+procedure with free inputs and its parts on these values.
 
 The examples of the module:
 
@@ -19,9 +19,10 @@ The examples of the module:
   default padding and two grace actions no further spend has the mode fee of the unswept proposal;
   with five grace actions the free input is added; with a padding of the caller whose minimum is
   three, the bundle has three actions with and without the free input, and the free input is added;
-* the hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`, which a mode
+* the hypothesis of `SearchContext.sameModeFee_iff_le_freeCount` that a count passes, which a mode
   fee other than that of the result violates;
-* the fee test at each count, for mode fees that fall and rise again, and for a search of the model;
+* a mode fee that falls with the first free input and rises again with the third (`skipSearch`): the
+  fee test passes for 0 and 3 free inputs and fails for 1 and 2, and the search skips these counts;
 * one more spend in a bundle of each style, by the theorems of the module `BundleGrowth`, and a
   bundle with separate actions with one real output and no spend, which has room for a spend;
 * two value pools in which the wallet looks for free inputs, which share the grace actions, so that
@@ -35,7 +36,8 @@ namespace InputSelection.Examples.FreeInputCountCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (orchardOne saplingOne zat note unlockedLists notesOf requestSearch generalSapling paySearch)
+  (fromNU8 orchardOne saplingOne ironwoodOne zat note unlockedLists notesOf nu8Layout requestSearch
+    generalSapling paySearch)
 
 /-! ## A bundle with separate actions -/
 
@@ -92,7 +94,7 @@ example :
           balance := { changeValues := [zat 17_000], feePaid := zat 3_000 } } := by
   decide
 
-/-- The hypothesis of `SearchContext.sameModeFee_iff_le_freeCount` on 0 further spends is needed.
+/-- The hypothesis of `SearchContext.sameModeFee_iff_le_freeCount` that a count passes is needed.
 With 2,000 in place of the mode fee 3,000 of the result, the mode fee with 0 further spends is not
 2,000, and the greatest number of further spends is 0: the count 0 is at most that number, but the
 mode fee with it is not 2,000. -/
@@ -103,69 +105,120 @@ example :
         (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 1 = 0 := by
   decide
 
-/-- The fee test at each count (`AdmitsFee`), for a function `fee` from the number of free inputs to
-the mode fee: 4, 3, 3 and 4 for 0 to 3 free inputs. No mode fee of the model has these values. The
-greatest number that passes the fee test is 3. Let a further test pass for 1 and 2 free inputs
-alone. A search from 3 downward without the fee test at each count returns 2, with the mode fee 3.
-With the fee test at each count, it returns no number. -/
+/-! ## A mode fee that falls and rises again -/
+
+/-- The fixed context `requestSearch` with Sapling in the first stage of closure and the ZIP 317
+rule with the marginal fee 1,000 and 2 grace actions. The request has one payment of 40,000 in
+Ironwood, and the change strategy lists one change output in Ironwood for every attempt. -/
+def skipSearch : SearchContext :=
+  { requestSearch with
+    closures := fromNU8
+    feeRule := .zip317 1_000 2 .standardFromNU8 }
+
+/-- The fixed context `skipSearch` has the guarantees, by `decide`. -/
+theorem skipSearch_guarantees : skipSearch.Guarantees where
+  rules := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
+  paymentPoolChange := by decide
+  paymentPoolFallback := by decide
+
+/-- The notes of the result: one Sapling note of 60,000. -/
+def skipNotes : Pool → List Note := notesOf [note 60_000 0] [] []
+
+/-- Three Ironwood dust notes of 500. -/
+def threeDust : List Note := [note 500 0, note 500 1, note 500 2]
+
+/-- The Sapling note of `skipNotes` in both lists, and the dust notes `threeDust` in the
+most-valuable list of Ironwood. -/
+def skipLists : SearchLists := unlockedLists skipNotes (notesOf [note 60_000 0] [] threeDust)
+
+/-- A skipped count. The unswept proposal spends one Sapling note, and has the payment and one
+change output in Ironwood. With 0, 1, 2 and 3 Ironwood dust notes as free inputs, the transaction
+has 4, 3, 3 and 4 logical actions. The first dust note is the first input from outside Sapling, and
+with it a builder adds no dummy output to the Sapling bundle. With the third, the Ironwood bundle
+has three actions in place of two. So the fee test passes for 0 and 3 further spends and fails for 1
+and 2, and the greatest number that passes is 3. The wallet keeps the three dust notes, and the fee
+stays 4,000. -/
 example :
-    let fee : Nat → Nat := fun j => if j = 1 ∨ j = 2 then 3 else 4
-    let test : Nat → Option Nat := fun j => if j ≤ 2 then some j else none
-    DownwardSearch.greatest (fun j => decide (AdmitsFee 4 (fee j))) 3 = 3 ∧
-      DownwardSearch.firstSome test 3 = some (2, 2) ∧
-      DownwardSearch.firstSome (fun j => if AdmitsFee 4 (fee j) then test j else none) 3 =
-        none := by
+    let counts := (Candidate.ofNotes skipNotes).counts
+    let feeRule : FeeRule := .zip317 1_000 2 .standardFromNU8
+    let context := skipSearch.attemptContext generalSapling
+    (skipSearch.runRequest skipLists).map SearchRun.outcome =
+        .ok (.result generalSapling skipNotes ironwoodOne
+          { changeValues := [zat 16_000], feePaid := zat 4_000 }) ∧
+      [0, 1, 2, 3].map (fun j => (nu8Layout.layout context ironwoodOne
+        (counts.addMany (.notes .ironwood) j)).totalLogicalActions feeRule) = [4, 3, 3, 4] ∧
+      [0, 1, 2, 3].map (skipSearch.sameModeFee generalSapling ironwoodOne 4_000 counts
+        (.notes .ironwood)) = [true, false, false, true] ∧
+      skipSearch.freeCount generalSapling ironwoodOne 4_000 counts (.notes .ironwood) 3 = 3 ∧
+      skipSearch.addFreeInputs skipLists none generalSapling skipNotes ironwoodOne
+          { changeValues := [zat 16_000], feePaid := zat 4_000 } =
+        { attempt := { generalSapling with sources := PoolSet.ofBools true false true }
+          notes := notesOf [note 60_000 0] [] threeDust
+          changeMode := ironwoodOne
+          balance := { changeValues := [zat 17_500], feePaid := zat 4_000 } } := by
   decide
 
-/-- The search of a step of the model without the fee test at each count is the same, by
-`SearchContext.keptSearch_eq_firstSome`: for the unswept proposal of a result of `orchardSearch`,
-the inputs `s` of any step, and any test of a new candidate. -/
-example (test : CandidateTest) (s : ClassInputs) (b : TransactionBalance) :
+/-- The fee test at each count. Let a test of a new candidate return a balance for at most two
+Ironwood notes. In the step for the three dust notes, a search from 3 downward that makes this test
+alone returns the count 2, whose mode fee is 3,000. The search of the wallet makes the fee test at
+each count too (`SearchContext.keptSearch`), and keeps no count. -/
+example :
+    let b : TransactionBalance := { changeValues := [zat 16_000], feePaid := zat 4_000 }
     let P : Proposal :=
-      { attempt := generalOrchard, notes := orchardNotes, changeMode := orchardOne, balance := b }
-    orchardSearch.keptSearch test generalOrchard orchardOne 3_000 P s =
-      DownwardSearch.firstSome (fun j => test ((s.take j).addNotes orchardNotes)
-          ((s.take j).addOutputs generalOrchard.outputs))
-        (orchardSearch.freeCount generalOrchard orchardOne 3_000 P.candidate.counts s.cls
-          s.length) :=
-  have hF : orchardSearch.layout.modeFeeUnder orchardSearch.feeRule
-      (orchardSearch.attemptContext generalOrchard) orchardOne
-      (Candidate.ofNotes orchardNotes generalOrchard.outputs).counts = 3_000 := by decide
-  SearchContext.keptSearch_eq_firstSome hF test s
+      { attempt := generalSapling, notes := skipNotes, changeMode := ironwoodOne, balance := b }
+    let s : ClassInputs := .notes .ironwood threeDust
+    let test : CandidateTest := fun notes _ => if (notes .ironwood).length ≤ 2 then some b else none
+    DownwardSearch.firstSome (fun j => test ((s.take j).addNotes P.notes) []) 3 = some (2, b) ∧
+      skipSearch.keptSearch test generalSapling ironwoodOne 4_000 P s = none := by
+  decide
+
+/-- The counts that pass from the count 3 on, by `SearchContext.sameModeFee_iff_le_freeCount`. The
+wallet has the three dust notes of the examples above, and any number `n` of inputs of the step from
+3 on. A count from 3 to `n` passes exactly when it is at most the greatest count that passes. The
+theorem has no claim for the counts from 0, because Ironwood is no source class with 0 further
+spends. -/
+example {j n : Nat} (hj : 3 ≤ j) (hjn : j ≤ n) :
+    let counts := (Candidate.ofNotes skipNotes).counts
+    skipSearch.sameModeFee generalSapling ironwoodOne 4_000 counts (.notes .ironwood) j = true ↔
+      j ≤ skipSearch.freeCount generalSapling ironwoodOne 4_000 counts (.notes .ironwood) n :=
+  SearchContext.sameModeFee_iff_le_freeCount (i := 3) (by decide) (by decide) hj hjn
+
+/-! ## One more spend in a bundle of each style -/
 
 /-- One more spend in a bundle with separate actions, by
 `BundleLayout.logicalActions_succ_separateActions_iff`: with one spend and one real output, the
 spends plus the real outputs equal the two actions with the default padding, so one more spend adds
 an action. -/
 example :
-    (BundleLayout.ofCounts .separateActions .notClosed .default 2 1).logicalActions =
-      (BundleLayout.ofCounts .separateActions .notClosed .default 1 1).logicalActions + 1 :=
-  (BundleLayout.logicalActions_succ_separateActions_iff .notClosed .default (by decide)).mpr
+    (BundleLayout.ofCounts .separateActions .padded .default 2 1).logicalActions =
+      (BundleLayout.ofCounts .separateActions .padded .default 1 1).logicalActions + 1 :=
+  (BundleLayout.logicalActions_succ_separateActions_iff .padded .default (by decide)).mpr
     (by decide)
 
 /-- With the minimum three, the spends plus the real outputs are below the three actions, so one
 more spend adds no action, by `BundleLayout.logicalActions_ofCounts_succ_eq_or`. -/
 example :
-    (BundleLayout.ofCounts .separateActions .notClosed
+    (BundleLayout.ofCounts .separateActions .padded
         { bundleRequired := false, minimum := 3 } 2 1).logicalActions =
-      (BundleLayout.ofCounts .separateActions .notClosed
+      (BundleLayout.ofCounts .separateActions .padded
         { bundleRequired := false, minimum := 3 } 1 1).logicalActions := by
-  rcases BundleLayout.logicalActions_ofCounts_succ_eq_or .separateActions .notClosed
+  rcases BundleLayout.logicalActions_ofCounts_succ_eq_or .separateActions .padded
       { bundleRequired := false, minimum := 3 } (s := 1) (o := 1) (by decide) with h | h
   · exact h
-  · exact absurd ((BundleLayout.logicalActions_succ_separateActions_iff .notClosed
+  · exact absurd ((BundleLayout.logicalActions_succ_separateActions_iff .padded
       { bundleRequired := false, minimum := 3 } (by decide)).mp h) (by decide)
 
 /-- A bundle with separate actions with one real output and no spend has room for a spend. With
 the default padding, it has two actions, and with one spend it still has two: no spend plus one real
 output is not the two actions (`BundleLayout.logicalActions_succ_separateActions_iff`). -/
 example :
-    (BundleLayout.ofCounts .separateActions .notClosed .default 1 1).logicalActions =
-      (BundleLayout.ofCounts .separateActions .notClosed .default 0 1).logicalActions := by
-  rcases BundleLayout.logicalActions_ofCounts_succ_eq_or .separateActions .notClosed .default
+    (BundleLayout.ofCounts .separateActions .padded .default 1 1).logicalActions =
+      (BundleLayout.ofCounts .separateActions .padded .default 0 1).logicalActions := by
+  rcases BundleLayout.logicalActions_ofCounts_succ_eq_or .separateActions .padded .default
       (s := 0) (o := 1) (by decide) with h | h
   · exact h
-  · exact absurd ((BundleLayout.logicalActions_succ_separateActions_iff .notClosed .default
+  · exact absurd ((BundleLayout.logicalActions_succ_separateActions_iff .padded .default
       (by decide)).mp h) (by decide)
 
 /-- One more spend in a bundle with shared actions, by
@@ -173,12 +226,12 @@ example :
 two actions with the default padding, and one spend is not two, so the bundle with one spend has two
 actions too. -/
 example :
-    (BundleLayout.ofCounts .sharedActions .notClosed .default 1 1).logicalActions =
-      (BundleLayout.ofCounts .sharedActions .notClosed .default 0 1).logicalActions := by
-  rcases BundleLayout.logicalActions_ofCounts_succ_eq_or .sharedActions .notClosed .default
+    (BundleLayout.ofCounts .sharedActions .padded .default 1 1).logicalActions =
+      (BundleLayout.ofCounts .sharedActions .padded .default 0 1).logicalActions := by
+  rcases BundleLayout.logicalActions_ofCounts_succ_eq_or .sharedActions .padded .default
       (s := 0) (o := 1) (by decide) with h | h
   · exact h
-  · exact absurd ((BundleLayout.logicalActions_succ_sharedActions_iff .notClosed .default
+  · exact absurd ((BundleLayout.logicalActions_succ_sharedActions_iff .padded .default
       (by decide)).mp h) (by decide)
 
 /-- One more spend in a bundle with separate spends and outputs, by
@@ -188,15 +241,15 @@ two outputs with the padding, more than its one spend, so one more spend adds no
 ZIP 218 number grows by 1 all the same, so a free input in such a bundle can fail the limit test
 although the fee stays the same. -/
 example :
-    (BundleLayout.ofCounts .spendsAndOutputs .notClosed .default 2 1).logicalActions =
-        (BundleLayout.ofCounts .spendsAndOutputs .notClosed .default 1 1).logicalActions ∧
-      (BundleLayout.ofCounts .spendsAndOutputs .notClosed .default 2 1).zip218Count =
-        (BundleLayout.ofCounts .spendsAndOutputs .notClosed .default 1 1).zip218Count + 1 := by
-  refine ⟨?_, BundleLayout.zip218Count_succ_spendsAndOutputs .notClosed .default (by decide)⟩
-  rcases BundleLayout.logicalActions_ofCounts_succ_eq_or .spendsAndOutputs .notClosed .default
+    (BundleLayout.ofCounts .spendsAndOutputs .padded .default 2 1).logicalActions =
+        (BundleLayout.ofCounts .spendsAndOutputs .padded .default 1 1).logicalActions ∧
+      (BundleLayout.ofCounts .spendsAndOutputs .padded .default 2 1).zip218Count =
+        (BundleLayout.ofCounts .spendsAndOutputs .padded .default 1 1).zip218Count + 1 := by
+  refine ⟨?_, BundleLayout.zip218Count_succ_spendsAndOutputs .padded .default (by decide)⟩
+  rcases BundleLayout.logicalActions_ofCounts_succ_eq_or .spendsAndOutputs .padded .default
       (s := 1) (o := 1) (by decide) with h | h
   · exact h
-  · exact absurd ((BundleLayout.logicalActions_succ_spendsAndOutputs_iff .notClosed .default
+  · exact absurd ((BundleLayout.logicalActions_succ_spendsAndOutputs_iff .padded .default
       (by decide)).mp h) (by decide)
 
 /-- The fixed context `orchardSearch` with five grace actions. -/

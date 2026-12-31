@@ -48,15 +48,16 @@ example : (sendMaxOutputs 330).IsFirstGreatest threeOutputs (legacyCounts 1 1) :
 
 /-! ## Two choices with different notes -/
 
-/-- Two choices with different notes and the same residual. Each of the three value pools has one
-note of 9,000, and the sum of the ZIP 218 numbers is at most 5. The three notes together do not fit.
-The Sapling note with the Ironwood note, and the Orchard note with the Ironwood note, both have four
-logical actions and the residual 14,000. The wallet keeps the first choice, with the Sapling note.
--/
+/-- Two choices with different notes and the same residual. Sapling has one note of 8,000, and
+Orchard and Ironwood have one note of 9,000 each. The sum of the ZIP 218 numbers is at most 4. The
+three notes together have the sum 5 and do not fit. The Sapling note with the Ironwood note has
+three logical actions, because Sapling is in the first stage of closure, and the residual 14,000.
+The Orchard note with the Ironwood note has four logical actions, and the same residual. The wallet
+keeps the first choice, with the Sapling note. -/
 example :
     let q : AllFundsRequest := { sendMaxNotes with context := { sendMaxNotes.context with
-      limits := { sendMaxNotes.context.limits with globalLimit := 5 } } }
-    let lists := notesByValue (notesOf [note 9_000 0] [note 9_000 0] [note 9_000 0])
+      limits := { sendMaxNotes.context.limits with globalLimit := 4 } } }
+    let lists := notesByValue (notesOf [note 8_000 0] [note 9_000 0] [note 9_000 0])
     let residual := fun counts => q.residualOf (q.candidateOf lists counts)
     q.withinLimits (countsOf 1 1 1) = false ∧
       residual (countsOf 1 0 1) = 14_000 ∧ residual (countsOf 0 1 1) = 14_000 ∧

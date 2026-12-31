@@ -8,10 +8,13 @@ rule for the notes of a value pool, and for a transparent input class the floor 
 input of the size of that class (`FeeRule.transparentInputFloor`). It holds these theorems:
 
 * under a fixed rule, the floor of every input class is 0 (`LayoutContext.classFloor_fixed`);
-* one more input of a transparent input class leaves every shielded bundle unchanged and adds one
-  input of the class to the transparent part (`LayoutContext.layout_shielded_addOne_transparent`,
-  `LayoutContext.layout_transparent_addOne`), so the transparent input bytes grow by the size of the
-  class (`LayoutContext.layout_totalInputBytes_addOne`);
+* one more input of a transparent input class leaves every shielded bundle unchanged when the forms
+  of the bundles stay the same (`LayoutContext.layout_shielded_addOne_transparent`), and adds no
+  logical action to the shielded bundles in any case
+  (`LayoutContext.logicalActions_layout_addOne_transparent_le`);
+* it adds one input of the class to the transparent part
+  (`LayoutContext.layout_transparent_addOne`), so the transparent input bytes grow by the size of
+  the class (`LayoutContext.layout_totalInputBytes_addOne`);
 * with one more input of a transparent input class, the mode fee is at most the mode fee before
   plus the floor of the class, also for the first input of the class
   (`LayoutContext.modeFeeUnder_addOne_transparent_le`);
@@ -32,14 +35,28 @@ namespace LayoutContext
 
 /-! ## One more input of a transparent input class -/
 
-/-- One more input of the transparent input class `t` leaves the shielded bundle of every value
-pool unchanged. -/
-theorem layout_shielded_addOne_transparent (lctx : LayoutContext) (ctx : RuleContext)
-    (m : ChangeMode) (counts : SpendCounts) (t : TransparentClass) :
+/-- One more input of the transparent input class `t` leaves the shielded bundle of every value pool
+unchanged, when the forms of the bundles stay the same. The forms stay the same when `t` is a source
+class (`LayoutContext.form_addOne_of_pos`). -/
+theorem layout_shielded_addOne_transparent {lctx : LayoutContext} {ctx : RuleContext}
+    {counts : SpendCounts} {t : TransparentClass}
+    (hform : lctx.form ctx (counts.addOne (.transparent t)) = lctx.form ctx counts)
+    (m : ChangeMode) :
     (lctx.layout ctx m (counts.addOne (.transparent t))).shielded =
-      (lctx.layout ctx m counts).shielded := by
-  funext x
-  rw [layout_apply, layout_apply, SpendCounts.addOne_of_ne (InputClass.notes_ne_transparent x t)]
+      (lctx.layout ctx m counts).shielded :=
+  funext fun x => layout_addOne_of_ne (InputClass.notes_ne_transparent x t) hform m
+
+/-- One more input of the transparent input class `t` adds no logical action to the shielded
+bundles, also when it is the first input of the class. The shielded logical actions can fall when
+the input is the first one from outside a value pool, because a builder can then add no dummy output
+to the bundle of that value pool. -/
+theorem logicalActions_layout_addOne_transparent_le (lctx : LayoutContext) (ctx : RuleContext)
+    (m : ChangeMode) (counts : SpendCounts) (t : TransparentClass) :
+    (lctx.layout ctx m (counts.addOne (.transparent t))).logicalActions ≤
+      (lctx.layout ctx m counts).logicalActions :=
+  sumPools_le_sumPools fun x =>
+    (layout_addOne_numbersLe (InputClass.notes_ne_transparent x t) lctx ctx m counts)
+      |>.logicalActions_le
 
 /-- With one more input of the transparent input class `t`, the transparent part of the layout is
 the transparent part with one more input of `t` (`TransparentLayout.addOne`). -/
@@ -97,20 +114,22 @@ theorem classFloor_fixed (lctx : LayoutContext) (fee : Nat) (k : InputClass) :
   split <;> rfl
 
 /-- The mode fee with one more input of the transparent input class `t`, from the layout with
-`counts`. Under the ZIP 317 rule with the marginal fee `marginalFee`, the grace actions
-`graceActions` and the rates `rates`, the mode fee for `counts.addOne (.transparent t)` is
+`counts`, when the forms of the bundles stay the same. Under the ZIP 317 rule with the marginal fee
+`marginalFee`, the grace actions `graceActions` and the rates `rates`, the mode fee for
+`counts.addOne (.transparent t)` is
 `marginalFee * max graceActions (A + rates.actions (tl.addOne t))`, where `A` is the shielded
 logical actions and `tl` the transparent part of the layout with `counts`. -/
-theorem modeFeeUnder_addOne_transparent_zip317 (lctx : LayoutContext)
-    (marginalFee graceActions : Nat) (rates : TransparentRates) (ctx : RuleContext)
-    (m : ChangeMode) (counts : SpendCounts) (t : TransparentClass) :
+theorem modeFeeUnder_addOne_transparent_zip317 {lctx : LayoutContext} {ctx : RuleContext}
+    {counts : SpendCounts} {t : TransparentClass}
+    (hform : lctx.form ctx (counts.addOne (.transparent t)) = lctx.form ctx counts)
+    (marginalFee graceActions : Nat) (rates : TransparentRates) (m : ChangeMode) :
     lctx.modeFeeUnder (.zip317 marginalFee graceActions rates) ctx m
         (counts.addOne (.transparent t)) =
       marginalFee * max graceActions ((lctx.layout ctx m counts).logicalActions +
         rates.actions ((lctx.layout ctx m counts).transparent.addOne t)) := by
   rw [modeFeeUnder_eq]
   unfold TransactionLayout.totalLogicalActions TransactionLayout.logicalActions
-  rw [layout_shielded_addOne_transparent, layout_transparent_addOne]
+  rw [layout_shielded_addOne_transparent hform, layout_transparent_addOne]
   rfl
 
 /-! ## One more input costs at most the floor of its class -/
@@ -119,24 +138,30 @@ theorem modeFeeUnder_addOne_transparent_zip317 (lctx : LayoutContext)
 input of the transparent input class `t`, the mode fee is at most the mode fee before plus
 `lctx.classFloor rule (.transparent t)`, under every fee rule and in every change mode. The bound
 holds for every spend counts, also for the first input of the class: the transparent part has no
-padding. -/
+padding, and the input adds no logical action to the shielded bundles
+(`LayoutContext.logicalActions_layout_addOne_transparent_le`). -/
 theorem modeFeeUnder_addOne_transparent_le (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) (t : TransparentClass) :
     lctx.modeFeeUnder rule ctx m (counts.addOne (.transparent t)) ≤
       lctx.modeFeeUnder rule ctx m counts + lctx.classFloor rule (.transparent t) := by
   cases rule with
   | zip317 marginalFee graceActions rates =>
-    rw [modeFeeUnder_addOne_transparent_zip317, classFloor_transparent]
     have h := rates.actions_addOne_le (lctx.layout ctx m counts).transparent t
-    show _ ≤ marginalFee * max graceActions ((lctx.layout ctx m counts).logicalActions +
+    rw [layout_transparent_inputSize lctx ctx m counts t] at h
+    have hle := logicalActions_layout_addOne_transparent_le lctx ctx m counts t
+    rw [modeFeeUnder_eq, modeFeeUnder_eq, classFloor_transparent]
+    unfold TransactionLayout.totalLogicalActions
+    rw [layout_transparent_addOne]
+    show marginalFee * max graceActions
+          ((lctx.layout ctx m (counts.addOne (.transparent t))).logicalActions +
+            rates.actions ((lctx.layout ctx m counts).transparent.addOne t)) ≤
+        marginalFee * max graceActions ((lctx.layout ctx m counts).logicalActions +
         rates.actions (lctx.layout ctx m counts).transparent) +
       marginalFee * ceilDiv (t.byteWeight rates.legacyByteWeight * lctx.classSize t)
         rates.inputDivisor
     rw [← Nat.mul_add]
-    apply Nat.mul_le_mul_left
-    rw [layout_transparent_inputSize] at h
-    omega
-  | fixed f => exact Nat.le_add_right _ _
+    exact Nat.mul_le_mul_left _ (by omega)
+  | fixed f => exact Nat.le_add_right f _
 
 /-- One more input costs at most the floor of its class. Let `k` be a transparent input class, or
 the notes of a value pool that is already a source (`0 < counts k`). With one more input of `k`,
@@ -209,11 +234,13 @@ theorem exists_modeFeeUnder_addOne_eq_classFloor (lctx : LayoutContext) (rule : 
           rates.outputBytesPerAction ≤ _
         omega
       obtain ⟨hact, hact'⟩ := TransparentRates.actions_addOne_eq hH hw hout t
-      refine ⟨counts, ?_, ?_⟩
-      · show 0 < SpendCounts.single (.transparent t) (j * rates.inputDivisor) (.transparent t)
+      have hsource : 0 < counts (.transparent t) := by
+        show 0 < SpendCounts.single (.transparent t) (j * rates.inputDivisor) (.transparent t)
         rw [SpendCounts.single_self]
         exact Nat.mul_pos (Nat.succ_pos _) hH
-      · rw [modeFeeUnder_addOne_transparent_zip317, modeFeeUnder_eq]
+      refine ⟨counts, hsource, ?_⟩
+      · rw [modeFeeUnder_addOne_transparent_zip317 (form_addOne_of_pos hsource lctx ctx),
+          modeFeeUnder_eq]
         unfold TransactionLayout.totalLogicalActions
         show marginalFee * max graceActions ((lctx.layout ctx m counts).logicalActions +
             rates.actions ((lctx.layout ctx m counts).transparent.addOne t)) =

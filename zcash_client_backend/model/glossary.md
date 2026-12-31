@@ -98,6 +98,7 @@ strategy](#change-outputs-of-the-list-of-a-change-strategy) ·
 with the lists of a change strategy](#fixed-context-with-the-lists-of-a-change-strategy) · [Fixed
 context with the residual output at a value](#fixed-context-with-the-residual-output-at-a-value) ·
 [Floor](#floor) · [Floor of an input class](#floor-of-an-input-class) ·
+[Form of a bundle](#form-of-a-bundle) ·
 [Forms of rule V2](#forms-of-rule-v2) · [Free input](#free-input) ·
 [Free inputs of an all-funds request](#free-inputs-of-an-all-funds-request) ·
 [Free output of a class](#free-output-of-a-class) ·
@@ -841,8 +842,28 @@ each dummy output with the value zero.
 
 The dummy spends and the dummy outputs that a builder adds to a bundle, so that the bundle has at
 least a minimum number of outputs or actions. The default minimum of a builder is 2
-(`defaultPaddingMinimum`). A builder adds no dummy output to a bundle with separate spends and
-outputs in a value pool in the second stage of closure.
+(`defaultPaddingMinimum`). Whether a builder pads the outputs of a bundle with separate spends and
+outputs follows from the form of the bundle.
+
+### Form of a bundle
+
+Whether a builder pads the bundle of a value pool to a minimum (`BundleForm`). The form follows from
+the style of the bundle, the closure state of the value pool and the inputs of the transaction
+(`BundleStyle.form`, `LayoutContext.form`). An action bundle always has the form
+`BundleForm.padded`. For a bundle with separate spends and outputs:
+
+- in an open value pool, the form is `BundleForm.padded`: a non-empty bundle has at least 2 outputs.
+  With two or more real outputs, a builder adds no dummy output;
+- in the first stage of closure, it is `BundleForm.padded` when the transaction has no input from
+  outside the value pool, and `BundleForm.realOutputsOnly` when it has one;
+- in the second stage of closure, and for a value pool that is not active, it is
+  `BundleForm.realOutputsOnly`.
+
+In the form `BundleForm.realOutputsOnly`, the outputs of the bundle are its real outputs. When rule
+V2 holds, there is none, and the bundle has as many logical actions as spends, and the same ZIP 218
+number (`LayoutContext.layout_of_realOutputsOnly`). For the same style of the bundle and the same
+closure state of the value pool, two transactions with the same source classes have bundles in the
+same form (`LayoutContext.form_eq_of_sameSources`).
 
 ### Padding of a caller
 
@@ -879,8 +900,8 @@ an action in the Orchard bundle from NU6.3. The layout context holds the style o
 
 Whether a builder must build the bundle of a value pool with its outputs enabled (`outputsEnabled`):
 `false` exactly for a value pool in the second stage of closure. The wallet must pass this value as
-the flag `enableOutputs` to a builder of action bundles that supports the flag. For an action bundle
-with no real output, the numbers are the same with either value of the flag.
+the flag `enableOutputs` to a builder of action bundles that supports the flag. The numbers of an
+action bundle do not depend on the flag.
 
 ### Empty bundle
 
@@ -899,7 +920,7 @@ The number is the larger of the spends and the outputs with padding
 actions. One more spend in a non-empty bundle adds at most one logical action, for every padding.
 The first spend of an empty bundle adds `BundleLayout.firstSpendActions` logical actions. The number
 is `defaultPaddingMinimum` for a bundle whose outputs a builder pads, and one for a bundle with
-separate spends and outputs in a value pool in the second stage of closure.
+separate spends and outputs in the form `BundleForm.realOutputsOnly`.
 
 For an action bundle the number is `max 1 minimum` when the padding does not require the bundle, and
 0 when it does. With the default padding the number is at most `defaultPaddingMinimum`. The shielded
@@ -990,14 +1011,16 @@ pool. Under this condition every real output of such a bundle is a change output
 ### Cap
 
 For a value pool, the lesser of two numbers (`Limits.cap`). The first is the limit on the bundle of
-the value pool, minus 2 when a builder pads the outputs of that bundle, and 0 when that difference
-is negative (`Limits.bundleCap`). The second is the size bound divided by the number of bytes for
-each spend of the value pool, rounded down (`Limits.sizeCap`).
+the value pool. It is lower by 2 when a builder pads the outputs of that bundle in every transaction
+(`BundleStyle.alwaysPadsOutputs`), as the Sapling bundle of an open value pool, and 0 when that
+difference is negative (`Limits.bundleCap`). The second is the size bound divided by the number of
+bytes for each spend of the value pool, rounded down (`Limits.sizeCap`).
 
 With a size estimate that covers the spends and a positive number of bytes for each spend of the
 value pool, the spend count of the value pool in every layout within the limits is at most the cap
 (`Limits.counts_le_cap`). The cap does not depend on the paddings (`Limits.cap_withPadding`): with a
-large minimum, a layout whose spend counts are at the cap can break the limit on its bundle.
+large minimum, a layout whose spend counts are at the cap can break the limit on its bundle. So can
+a layout of Sapling notes alone in the first stage of closure.
 
 ### The layout is a function of the change mode and the spend counts
 
@@ -1013,8 +1036,9 @@ value pool and the sizes of the transparent outputs (`LayoutContext.layout_congr
 
 In a fixed change mode, each number with a limit, and the logical actions, do not fall when a spend
 count grows and the source classes stay the same (`LeSameSources`). This fact is not for the first
-input of a class. For fixed spend counts and a fixed value pool of the change, the same numbers do
-not fall when the number of change outputs grows (`LayoutContext.layout_numbersLe`,
+input of a class: with that input, a builder can stop adding dummy outputs to the bundle of another
+value pool. For fixed spend counts and a fixed value pool of the change, the same numbers do not
+fall when the number of change outputs grows (`LayoutContext.layout_numbersLe`,
 `LayoutContext.sizeEstimate_layout_le`). For the size estimate, both facts hold when the estimate
 does not fall as the numbers of a layout grow (`LayoutContext.EstimateMonotone`).
 
@@ -1115,9 +1139,11 @@ mode fee under the rule, the checked mode fee agrees with the mode fee of the co
 The mode fee does not depend on the input totals. In a fixed change mode, the mode fee does not fall
 when a spend count grows and the source classes stay the same
 (`LayoutContext.modeFeeUnder_le_of_counts_le`). For fixed spend counts and a fixed value pool of the
-change, the mode fee does not fall when the number of change outputs grows. With one more spend in a
-value pool that is already a source, the mode fee is at most the mode fee before plus the floor
-(`LayoutContext.modeFeeUnder_addOne_le_of_pos`), for every padding.
+change, the mode fee does not fall when the number of change outputs grows. The mode fee can fall
+with the first input of a class, because a builder can then add no dummy output to the bundle of
+another value pool. With one more spend in a value pool that is already a source, the mode fee is at
+most the mode fee before plus the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`), for every
+padding.
 
 With one more spend in any value pool, also the first spend of an empty bundle, the mode fee is at
 most the mode fee before plus the floor times the larger of 1 and the logical actions that the first
@@ -2929,11 +2955,12 @@ proposal (`AdmitsFee.le`).
 
 For the inputs of a step and the proposal that the wallet has kept: the greatest number, up to the
 number of the inputs, for which the mode fee with that many further spends in their input class
-passes the fee test (`SearchContext.freeCount`, `SearchContext.sameModeFee`). For the layout of the
-model, let the kept proposal have the mode fee of the unswept proposal, and let that mode fee be an
-amount. Then, of the numbers up to the number of the inputs, those that pass the fee test are the
-numbers from 0 to that greatest number (`SearchContext.sameModeFee_iff_le_freeCount`). The wallet
-makes the fee test at each number that it tries.
+passes the fee test (`SearchContext.freeCount`, `SearchContext.sameModeFee`). A smaller number does
+not always pass. The mode fee can fall with the first input from outside a value pool in the first
+stage of closure, and rise again with later ones, so that 0 and 3 further spends pass, and 1 and 2
+do not. The wallet makes the fee test at each number that it tries. In a class that already is a
+source class, and from a number that passes on, the numbers that pass are the numbers up to that
+greatest number (`SearchContext.sameModeFee_iff_le_freeCount`).
 
 ### Proposal
 

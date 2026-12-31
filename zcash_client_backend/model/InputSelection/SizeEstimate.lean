@@ -56,35 +56,35 @@ def EstimateMonotone (lctx : LayoutContext) : Prop :=
   ∀ L L' : TransactionLayout, TransactionLayout.NumbersLe L L' →
     lctx.sizeEstimate L ≤ lctx.sizeEstimate L'
 
-/-- The size estimate does not fall when the counts of a transaction grow. Let the size
-estimate of `lctx` satisfy `EstimateMonotone`. For all closure states `closures`, and for
-all spends and real outputs with `spends x ≤ spends' x` and `outputs x ≤ outputs' x` in
-every value pool `x`, the size estimate of the layout with `spends` and `outputs` is at
-most the size estimate of the layout with `spends'` and `outputs'`. Both layouts have the
-styles and the paddings of `lctx` and the transparent part `transparent`. -/
+/-- The size estimate does not fall when the counts of a transaction grow. Let the size estimate of
+`lctx` satisfy `EstimateMonotone`. For all forms `form` of the bundles, and for all spends and real
+outputs with `spends x ≤ spends' x` and `outputs x ≤ outputs' x` in every value pool `x`, the size
+estimate of the layout with `spends` and `outputs` is at most the size estimate of the layout with
+`spends'` and `outputs'`. Both layouts have the styles and the paddings of `lctx` and the
+transparent part `transparent`. -/
 theorem EstimateMonotone.ofCounts {lctx : LayoutContext} (hmono : lctx.EstimateMonotone)
-    (closures : PoolClosures) {spends spends' outputs outputs' : Pool → Nat}
+    (form : Pool → BundleForm) {spends spends' outputs outputs' : Pool → Nat}
     (hs : ∀ x, spends x ≤ spends' x) (ho : ∀ x, outputs x ≤ outputs' x)
     (transparent : TransparentLayout) :
     lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs transparent) ≤
+        (TransactionLayout.ofCounts lctx.style form lctx.padding spends outputs transparent) ≤
       lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends' outputs'
+        (TransactionLayout.ofCounts lctx.style form lctx.padding spends' outputs'
           transparent) :=
-  hmono _ _ (TransactionLayout.numbersLe_ofCounts lctx.style closures lctx.padding hs ho
+  hmono _ _ (TransactionLayout.numbersLe_ofCounts lctx.style form lctx.padding hs ho
     (TransparentLayout.NumbersLe.refl transparent))
 
-/-- The size estimate of `lctx` has at least `lctx.spendSize x` bytes for each spend from
-the value pool `x`. For all closure states `closures`, spends `spends`, real outputs
-`outputs`, transparent parts `transparent` and value pools `x`, `spends x * lctx.spendSize x` is
-at most the size estimate of the layout with `spends`, `outputs` and `transparent`. The layout has
-the styles and the paddings of `lctx`. -/
+/-- The size estimate of `lctx` has at least `lctx.spendSize x` bytes for each spend from the value
+pool `x`. For all forms `form` of the bundles, spends `spends`, real outputs `outputs`, transparent
+parts `transparent` and value pools `x`, `spends x * lctx.spendSize x` is at most the size estimate
+of the layout with `spends`, `outputs` and `transparent`. The layout has the styles and the paddings
+of `lctx`. -/
 def EstimateCoversSpends (lctx : LayoutContext) : Prop :=
-  ∀ (closures : PoolClosures) (spends outputs : Pool → Nat) (transparent : TransparentLayout)
+  ∀ (form : Pool → BundleForm) (spends outputs : Pool → Nat) (transparent : TransparentLayout)
     (x : Pool),
     spends x * lctx.spendSize x ≤
       lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs transparent)
+        (TransactionLayout.ofCounts lctx.style form lctx.padding spends outputs transparent)
 
 /-- The properties of the size estimate of `lctx` that the theorems about the limits and the
 search have as hypotheses: the estimate does not fall when the numbers of a layout grow
@@ -106,20 +106,20 @@ each spend from `x`. -/
 theorem counts_mul_le_sizeEstimate {lctx : LayoutContext} (hcover : lctx.EstimateCoversSpends)
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
     counts (.notes x) * lctx.spendSize x ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
-  hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination)
-    (lctx.transparentPart ctx m counts) x
+  hcover (lctx.form ctx counts) (fun y => counts (.notes y))
+    (ctx.payouts.outputCountIn m.destination) (lctx.transparentPart ctx m counts) x
 
 /-- The size estimate of `lctx` has at least the input bytes of each transparent input class. For
-all closure states `closures`, spends `spends`, real outputs `outputs`, transparent parts
+all forms `form` of the bundles, spends `spends`, real outputs `outputs`, transparent parts
 `transparent` and transparent input classes `t`, `transparent.inputBytes t` is at most the size
 estimate of the layout with `spends`, `outputs` and `transparent`. The layout has the styles and the
 paddings of `lctx`. -/
 def EstimateCoversTransparentInputs (lctx : LayoutContext) : Prop :=
-  ∀ (closures : PoolClosures) (spends outputs : Pool → Nat) (transparent : TransparentLayout)
+  ∀ (form : Pool → BundleForm) (spends outputs : Pool → Nat) (transparent : TransparentLayout)
     (t : TransparentClass),
     transparent.inputBytes t ≤
       lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs transparent)
+        (TransactionLayout.ofCounts lctx.style form lctx.padding spends outputs transparent)
 
 /-- The size estimate of the layout `lctx.layout ctx m counts` is at least
 `counts (.transparent t) * lctx.classSize t`, when the estimate has at least the input bytes of
@@ -128,8 +128,8 @@ theorem counts_mul_classSize_le_sizeEstimate {lctx : LayoutContext}
     (hcover : lctx.EstimateCoversTransparentInputs) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) (t : TransparentClass) :
     counts (.transparent t) * lctx.classSize t ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
-  hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination)
-    (lctx.transparentPart ctx m counts) t
+  hcover (lctx.form ctx counts) (fun y => counts (.notes y))
+    (ctx.payouts.outputCountIn m.destination) (lctx.transparentPart ctx m counts) t
 
 /-! ### The size estimate does not fall when the counts grow -/
 

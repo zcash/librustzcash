@@ -4,12 +4,13 @@ import InputSelection.Layout
 # The layout under the rules and the guarantees
 
 This module holds the theorems about the layout of a transaction (module `InputSelection.Layout`)
-that use the rules and the guarantees of the context, in two groups. The first group is about the
-payments in a bundle with separate actions: the condition that no bundle with separate actions
-holds a payment (`LayoutContext.NoPaymentInSeparateActions`), and the real outputs of such a
-bundle under that condition. The second group is about the layout of the bundles of value pools in
-the second stage of closure, not usable and not active.
--/
+that use the rules and the guarantees of the context, in three groups. The first group is about the
+payments in a bundle with separate actions: the condition that no bundle with separate actions holds
+a payment (`LayoutContext.NoPaymentInSeparateActions`), and the real outputs of such a bundle under
+that condition. The second group is about the form of a bundle under rule V2: a bundle in the form
+`BundleForm.realOutputsOnly` has no output, and the bundle of a shielded change has the form
+`BundleForm.padded`. The third group is about the layout of the bundles of value pools in the second
+stage of closure, not usable and not active. -/
 
 namespace InputSelection
 
@@ -45,6 +46,64 @@ theorem layout_realOutputs_of_noPaymentInSeparateActions {lctx : LayoutContext}
     ((lctx.layout ctx (.shielded y outputs) counts).shielded x).realOutputs =
       if y = x then outputs.count else 0 := by
   rw [layout_realOutputs, hpay x hx, Nat.zero_add]
+
+/-! ## The form of a bundle under rule V2 -/
+
+/-- A bundle in the form `BundleForm.realOutputsOnly` has no real output, when rule V2 holds. Let
+rule V2 hold for the candidate `c` in the change mode `m`, and let the bundle of the value pool `x`
+have that form. Then the transaction has no payment and no change output in `x`. -/
+theorem outputCountIn_eq_zero_of_realOutputsOnly {lctx : LayoutContext} {ctx : RuleContext}
+    {c : Candidate} {m : ChangeMode} {x : Pool} (hv2 : ctx.RuleV2Holds c m)
+    (hx : lctx.form ctx c.counts x = .realOutputsOnly) :
+    ctx.payouts.outputCountIn m.destination x = 0 := by
+  have hv : RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination
+      (ctx.surplus c m) x := hv2 x
+  unfold RuleV2At at hv
+  unfold form at hx
+  cases hc : ctx.closures x with
+  | notClosed =>
+    rw [hc, BundleStyle.form_notClosed] at hx
+    nomatch hx
+  | firstStage =>
+    rw [hc] at hv hx
+    refine hv.2.resolve_right fun hzero => ?_
+    rw [RuleV2.usageIn_outsideCount] at hzero
+    rw [hzero, BundleStyle.form_firstStage_zero] at hx
+    nomatch hx
+  | secondStage =>
+    rw [hc] at hv
+    exact hv
+  | notActive =>
+    rw [hc] at hv
+    exact hv.2
+
+/-- The layout of a bundle in the form `BundleForm.realOutputsOnly`, when rule V2 holds. Let rule V2
+hold for the candidate `c` in the change mode `m`, and let the bundle of the value pool `x` have
+that form. Then the bundle has `c.counts (.notes x)` spends, no output at all, `c.counts (.notes x)`
+logical actions, and the ZIP 218 number `c.counts (.notes x)`. -/
+theorem layout_of_realOutputsOnly {lctx : LayoutContext} {ctx : RuleContext} {c : Candidate}
+    {m : ChangeMode} {x : Pool} (hv2 : ctx.RuleV2Holds c m)
+    (hx : lctx.form ctx c.counts x = .realOutputsOnly) :
+    (lctx.layout ctx m c.counts).shielded x =
+      { spends := c.counts (.notes x), realOutputs := 0, dummyOutputs := 0,
+        logicalActions := c.counts (.notes x), zip218Count := c.counts (.notes x) } := by
+  have hstyle : lctx.style x = .spendsAndOutputs := Decidable.byContradiction fun hne => by
+    rw [form, BundleStyle.form_of_action hne] at hx
+    nomatch hx
+  rw [layout_apply, outputCountIn_eq_zero_of_realOutputsOnly hv2 hx, hx, hstyle,
+    BundleLayout.ofCounts_spendsAndOutputs_realOutputsOnly_noOutputs]
+
+/-- The bundle of a shielded change has the form `BundleForm.padded`, when rule V2 holds. Let rule
+V2 hold for the candidate `c` in the change mode `m`, and let the change of `m` go to the value pool
+`y`. Then a builder pads the bundle of `y`. -/
+theorem form_eq_padded_of_changePool {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
+    {y : Pool} (hv2 : ctx.RuleV2Holds c m) (hy : changePool m.destination = some y)
+    (lctx : LayoutContext) : lctx.form ctx c.counts y = .padded := by
+  cases hform : lctx.form ctx c.counts y with
+  | padded => rfl
+  | realOutputsOnly =>
+    have hzero := outputCountIn_eq_zero_of_realOutputsOnly hv2 hform
+    exact absurd hy ((ctx.payouts.outputCountIn_eq_zero_iff m.destination y).mp hzero).2
 
 /-! ## Value pools in the second stage of closure and not active -/
 
@@ -91,8 +150,8 @@ theorem layout_secondStage_spendsAndOutputs {lctx : LayoutContext} {ctx : RuleCo
         logicalActions := c.counts (.notes x), zip218Count := c.counts (.notes x) } := by
   have ho := layout_realOutputs_secondStage hguar hv3 hx lctx
   rw [layout_apply, BundleLayout.realOutputs_ofCounts] at ho
-  rw [layout_apply, hstyle, hx, ho,
-    BundleLayout.ofCounts_spendsAndOutputs_secondStage_noOutputs]
+  rw [layout_apply, form, hstyle, hx, ho]
+  exact BundleLayout.ofCounts_spendsAndOutputs_realOutputsOnly_noOutputs _ _
 
 /-- The action bundle of a value pool in the second stage of closure keeps the minimum of its
 padding. Let the context `ctx` satisfy its guarantees, and let rule V3 hold for the

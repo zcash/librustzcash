@@ -55,10 +55,7 @@ The module holds these theorems:
   the fee test and for whose new candidate the test returns a balance, and the proposal that it had
   when there is no such count (`SearchContext.keptSearch_eq_some_iff`,
   `SearchContext.keptSearch_eq_none_iff`, `SearchContext.freeInputStep_of_some`,
-  `SearchContext.freeInputStep_of_none`);
-* when the mode fee `F` of the search is the mode fee of the proposal that the wallet has kept, as
-  in every step of the procedure, the search is the same without the fee test at each count
-  (`SearchContext.keptSearch_eq_firstSome`).
+  `SearchContext.freeInputStep_of_none`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -352,26 +349,6 @@ theorem keptSearch_eq_none_iff (sc : SearchContext) (test : CandidateTest) (a : 
         test ((s.take i).addNotes P.notes) ((s.take i).addOutputs P.attempt.outputs) = none := by
   rw [keptSearch, DownwardSearch.firstSome_eq_none_iff]
   simp only [ite_eq_right_iff]
-
-/-- The search of one step without the fee test at each count. Let the mode fee of `m` for the spend
-counts of the kept proposal `P` be `F`, as in every step of the procedure
-(`SearchContext.KeepsModeAndFee.modeFee_eq`). For another `F`, the two searches can differ. Then
-every count from 1 to the greatest number of further spends passes the fee test
-(`SearchContext.sameModeFee_iff_le_freeCount`), and the search is the same as a search that makes
-only the test `test` at each count. -/
-theorem keptSearch_eq_firstSome (hF : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-    P.candidate.counts = F) (test : CandidateTest) (s : ClassInputs) :
-    sc.keptSearch test a m F P s =
-      DownwardSearch.firstSome (fun j => test ((s.take j).addNotes P.notes)
-          ((s.take j).addOutputs P.attempt.outputs))
-        (sc.freeCount a m F P.candidate.counts s.cls s.length) := by
-  rw [keptSearch]
-  refine DownwardSearch.firstSome_congr _ fun i hi1 hi => ite_eq_left ?_
-  obtain ⟨hadmits, hmax⟩ := (sc.sameModeFee_eq_true_iff ..).mp
-    (sameModeFee_freeCount_of_pos (Nat.lt_of_lt_of_le hi1 hi))
-  have h0 := (sc.sameModeFee_zero_iff a m F P.candidate.counts s.cls).mpr
-    ⟨hF.symm ▸ AdmitsFee.refl F, by rw [hF, ← hadmits.eq]; exact hmax⟩
-  exact (sameModeFee_iff_le_freeCount h0 (Nat.le_trans hi (freeCount_le ..))).mpr hi
 
 end SearchContext
 

@@ -20,11 +20,16 @@ The module holds these theorems:
   most that mode fee (`AdmitsFee.le`);
 * the number `SearchContext.freeCount` is at most the number of the inputs of the step
   (`SearchContext.freeCount_le`);
-* let the value of `SearchContext.sameModeFee` be `true` for 0 further spends. Then, of the counts
-  up to the number of the inputs of the step, the value is `true` for exactly the counts from 0 to
-  `SearchContext.freeCount` (`SearchContext.sameModeFee_iff_le_freeCount`), and that number is 0
-  when the value for one further spend is `false`
-  (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`).
+* let the value of `SearchContext.sameModeFee` be `true` for `i` further spends, with an input of
+  the class in the transaction. Then, of the counts from `i` to the number of the inputs of the
+  step, the value is `true` for exactly the counts from `i` to `SearchContext.freeCount`
+  (`SearchContext.sameModeFee_iff_le_freeCount`), because a count between two such counts that pass
+  also passes (`SearchContext.sameModeFee_of_between`).
+
+The mode fee can fall with the first input of a class, and rise again with later inputs. With that
+first input, a builder can stop adding dummy outputs to the bundle of another value pool. So the
+counts that pass are not always the counts from 0 to the greatest one: 0 and 3 can pass when 1 and 2
+do not. The wallet makes the fee test at every count that it tries (`SearchContext.keptSearch`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -95,37 +100,31 @@ theorem sameModeFee_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMo
   · rw [(Zatoshis.ofNat?_eq_none_iff _).mpr (Nat.lt_of_not_le hle), Option.any_none]
     exact iff_of_false Bool.false_ne_true fun h => hle h.2
 
-/-- Fewer further spends. Let the value of `sc.sameModeFee` be `true` for 0 further spends and for
-`j` further spends. Then it is `true` for every number `i ≤ j` of further spends. The fee test is
-for equality (`AdmitsFee.eq`), and in the layout of the model the mode fee does not fall with
-further spends in one input class, also from the first input of the class
-(`LayoutContext.modeFeeUnder_addMany_le_addMany`). So the mode fee with `i` further spends is
-between two equal amounts. -/
-theorem sameModeFee_of_le {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
-    {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true) {i j : Nat} (hij : i ≤ j)
-    (hj : sc.sameModeFee a m F counts k j = true) : sc.sameModeFee a m F counts k i = true := by
-  obtain ⟨hf0, _⟩ := (sc.sameModeFee_eq_true_iff a m F counts k 0).mp h0
-  obtain ⟨hfj, hmax⟩ := (sc.sameModeFee_eq_true_iff a m F counts k j).mp hj
-  have hf0 := hf0.eq
-  have hfj := hfj.eq
-  have hlo := LayoutContext.modeFeeUnder_addMany_le_addMany counts k (Nat.zero_le i) sc.layout
-    sc.feeRule (sc.attemptContext a) m
-  have hhi := LayoutContext.modeFeeUnder_addMany_le_addMany counts k hij sc.layout sc.feeRule
-    (sc.attemptContext a) m
-  have hfi : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (counts.addMany k i) =
-      F := by
-    omega
-  exact (sc.sameModeFee_eq_true_iff a m F counts k i).mpr
-    ⟨hfi.symm ▸ AdmitsFee.refl F, Nat.le_trans hhi hmax⟩
-
-/-- The value of `sc.sameModeFee` for no further spend is `true` exactly when the mode fee of `m`
-for `counts` satisfies the fee test (`AdmitsFee`) and is at most `MAX_MONEY`. -/
-theorem sameModeFee_zero_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
-    (counts : SpendCounts) (k : InputClass) :
-    sc.sameModeFee a m F counts k 0 = true ↔
-      AdmitsFee F (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m counts) ∧
-        sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m counts ≤ MAX_MONEY := by
-  rw [sameModeFee_eq_true_iff, SpendCounts.addMany_zero]
+/-- A number of further spends between two numbers that pass also passes. Let the value of
+`sc.sameModeFee` be `true` for `i` and for `n` further spends in `k`, and let the transaction have
+an input of `k` with `i` further spends: `0 < counts k + i`. Then the value is `true` for every
+number `j` from `i` to `n`. The fee test is for equality (`AdmitsFee.eq`), and the mode fee does not
+fall with further spends in a source class (`LayoutContext.modeFeeUnder_le_of_counts_le`). So the
+mode fee with `j` further spends is between two equal amounts. The claim is not for `i = 0` and a
+class without an input: the mode fee can fall with the first input of a class and rise again with
+later ones. -/
+theorem sameModeFee_of_between {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
+    {k : InputClass} {i j n : Nat} (hpos : 0 < counts k + i)
+    (hi : sc.sameModeFee a m F counts k i = true) (hij : i ≤ j) (hjn : j ≤ n)
+    (hn : sc.sameModeFee a m F counts k n = true) : sc.sameModeFee a m F counts k j = true := by
+  obtain ⟨hfi, _⟩ := (sc.sameModeFee_eq_true_iff a m F counts k i).mp hi
+  obtain ⟨hfn, hmax⟩ := (sc.sameModeFee_eq_true_iff a m F counts k n).mp hn
+  have hfi := hfi.eq
+  have hfn := hfn.eq
+  have hlo := LayoutContext.modeFeeUnder_le_of_counts_le
+    (SpendCounts.leSameSources_addMany hpos hij) sc.layout sc.feeRule (sc.attemptContext a) m
+  have hposj : 0 < counts k + j := Nat.lt_of_lt_of_le hpos (Nat.add_le_add_left hij _)
+  have hhi := LayoutContext.modeFeeUnder_le_of_counts_le
+    (SpendCounts.leSameSources_addMany hposj hjn) sc.layout sc.feeRule (sc.attemptContext a) m
+  have hfj : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (counts.addMany k j) = F :=
+    Nat.le_antisymm (Nat.le_trans hhi (Nat.le_of_eq hfn)) (Nat.le_trans (Nat.le_of_eq hfi.symm) hlo)
+  exact (sc.sameModeFee_eq_true_iff a m F counts k j).mpr
+    ⟨hfj.symm ▸ AdmitsFee.refl F, Nat.le_trans hhi hmax⟩
 
 /-- The greatest number of further spends in an input class with the mode fee of the unswept
 proposal. The argument `sc` is the fixed context, `a` is the attempt of the result, `m` is the
@@ -143,17 +142,6 @@ theorem freeCount_le (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Na
     (counts : SpendCounts) (k : InputClass) (n : Nat) : sc.freeCount a m F counts k n ≤ n :=
   DownwardSearch.greatest_le _ n
 
-/-- The counts of further spends that pass are the counts from 0 to the greatest one. Let the value
-of `sc.sameModeFee` be `true` for 0 further spends: the mode fee for `counts` is an amount, and it
-is `F`. Then, for every count `j` up to the number `n` of the inputs of the step, the value for `j`
-further spends is `true` exactly when `j` is at most `sc.freeCount a m F counts k n`. -/
-theorem sameModeFee_iff_le_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
-    {k : InputClass} {n : Nat} (h0 : sc.sameModeFee a m F counts k 0 = true) {j : Nat}
-    (hj : j ≤ n) :
-    sc.sameModeFee a m F counts k j = true ↔ j ≤ sc.freeCount a m F counts k n :=
-  DownwardSearch.eq_true_iff_le_greatest (fun _ _ _ hij h => sameModeFee_of_le h0 hij h)
-    (fun _ => h0) hj
-
 /-- The value of `sc.sameModeFee` is `true` for the greatest number of further spends, when that
 number is positive. -/
 theorem sameModeFee_freeCount_of_pos {a : Attempt} {m : ChangeMode} {F : Nat}
@@ -161,27 +149,25 @@ theorem sameModeFee_freeCount_of_pos {a : Attempt} {m : ChangeMode} {F : Nat}
     sc.sameModeFee a m F counts k (sc.freeCount a m F counts k n) = true :=
   DownwardSearch.greatest_spec_of_pos hpos
 
-/-- The value of `sc.sameModeFee` is `true` for the greatest number of further spends, when it is
-`true` for 0 further spends. -/
-theorem sameModeFee_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
-    {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true) (n : Nat) :
-    sc.sameModeFee a m F counts k (sc.freeCount a m F counts k n) = true :=
-  DownwardSearch.greatest_spec h0 n
-
-/-- The number of further spends is 0 when one further spend does not pass. Let the value of
-`sc.sameModeFee` be `true` for 0 further spends in the input class `k`, and `false` for one further
-spend: the mode fee rises, or the fee rule returns an error. Then `sc.freeCount a m F counts k n` is
-0, for every `n`. -/
-theorem freeCount_eq_zero_of_sameModeFee_one {a : Attempt} {m : ChangeMode} {F : Nat}
-    {counts : SpendCounts} {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true)
-    (h1 : sc.sameModeFee a m F counts k 1 = false) (n : Nat) :
-    sc.freeCount a m F counts k n = 0 := by
-  cases Nat.eq_zero_or_pos (sc.freeCount a m F counts k n) with
-  | inl hz => exact hz
-  | inr hpos =>
-    have hk := sameModeFee_freeCount_of_pos hpos
-    rw [sameModeFee_of_le h0 (Nat.succ_le_of_lt hpos) hk] at h1
-    nomatch h1
+/-- The counts of further spends that pass, from a count that passes. Let the value of
+`sc.sameModeFee` be `true` for `i` further spends in `k`, and let the transaction have an input of
+`k` with `i` further spends: `0 < counts k + i`. Then, for every count `j` from `i` to the number
+`n` of the inputs of the step, the value for `j` further spends is `true` exactly when `j` is at
+most `sc.freeCount a m F counts k n`. For a class that is not a source class, the counts that pass
+from the count 1 on are these when the count 1 passes. -/
+theorem sameModeFee_iff_le_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
+    {k : InputClass} {i j n : Nat} (hpos : 0 < counts k + i)
+    (hi : sc.sameModeFee a m F counts k i = true) (hij : i ≤ j) (hj : j ≤ n) :
+    sc.sameModeFee a m F counts k j = true ↔ j ≤ sc.freeCount a m F counts k n := by
+  refine ⟨fun h => Nat.le_of_not_lt fun hlt => ?_, fun hle => ?_⟩
+  · rw [DownwardSearch.eq_false_of_greatest_lt hlt hj] at h
+    nomatch h
+  · cases Nat.eq_zero_or_pos (sc.freeCount a m F counts k n) with
+    | inl hz =>
+      rw [show j = i by omega]
+      exact hi
+    | inr hcount =>
+      exact sameModeFee_of_between hpos hi hij hle (sameModeFee_freeCount_of_pos hcount)
 
 end SearchContext
 

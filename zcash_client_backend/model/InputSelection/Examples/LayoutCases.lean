@@ -36,7 +36,7 @@ def countPairs : List (Nat × Nat) :=
 /-- The numbers of the layout of a bundle with the style `style` in an open value pool,
 for each pair of `countPairs`. -/
 def numbersOfStyle (style : BundleStyle) : List (List Nat) :=
-  countPairs.map fun (s, o) => numbers (BundleLayout.ofCounts style .notClosed .default s o)
+  countPairs.map fun (s, o) => numbers (BundleLayout.ofCounts style .padded .default s o)
 
 /-- A bundle with separate spends and outputs, in an open value pool. The builder pads the
 outputs to 2, so the ZIP 218 number is `s + max o 2`. -/
@@ -64,17 +64,17 @@ example :
 closure, with spends only: the bundle has no output, and the logical actions and the
 ZIP 218 number equal the spends. -/
 example :
-    numbers (BundleLayout.ofCounts .spendsAndOutputs .secondStage .default 1 0) =
+    numbers (BundleLayout.ofCounts .spendsAndOutputs .realOutputsOnly .default 1 0) =
         [1, 0, 0, 1, 1] ∧
-      numbers (BundleLayout.ofCounts .spendsAndOutputs .secondStage .default 3 0) =
+      numbers (BundleLayout.ofCounts .spendsAndOutputs .realOutputsOnly .default 3 0) =
         [3, 0, 0, 3, 3] := by
   decide
 
 /-- An action bundle in a value pool in the second stage of closure with one spend keeps
 its minimum of two actions, with two dummy outputs. -/
 example :
-    numbers (BundleLayout.ofCounts .sharedActions .secondStage .default 1 0) = [1, 0, 2, 2, 2] ∧
-      numbers (BundleLayout.ofCounts .separateActions .secondStage .default 1 0) =
+    numbers (BundleLayout.ofCounts .sharedActions .realOutputsOnly .default 1 0) = [1, 0, 2, 2, 2] ∧
+      numbers (BundleLayout.ofCounts .separateActions .realOutputsOnly .default 1 0) =
         [1, 0, 2, 2, 2] := by
   decide
 
@@ -82,8 +82,8 @@ example :
 no spend, one real output comes with one dummy output, and two real outputs come with
 none. -/
 example :
-    (BundleLayout.ofCounts .sharedActions .notClosed .default 0 1).dummyOutputs = 1 ∧
-      (BundleLayout.ofCounts .sharedActions .notClosed .default 0 2).dummyOutputs = 0 := by
+    (BundleLayout.ofCounts .sharedActions .padded .default 0 1).dummyOutputs = 1 ∧
+      (BundleLayout.ofCounts .sharedActions .padded .default 0 2).dummyOutputs = 0 := by
   decide
 
 /-- The ZIP 218 number depends on the style, not only on the spends, the real outputs and
@@ -92,8 +92,8 @@ is 3 with separate spends and outputs, and 2 with shared actions. The logical ac
 in both styles: the three counts fix the logical actions
 (`BundleLayout.logicalActions_ofCounts`). -/
 example :
-    numbers (BundleLayout.ofCounts .spendsAndOutputs .notClosed .default 1 1) = [1, 1, 1, 2, 3] ∧
-      numbers (BundleLayout.ofCounts .sharedActions .notClosed .default 1 1) = [1, 1, 1, 2, 2] := by
+    numbers (BundleLayout.ofCounts .spendsAndOutputs .padded .default 1 1) = [1, 1, 1, 2, 3] ∧
+      numbers (BundleLayout.ofCounts .sharedActions .padded .default 1 1) = [1, 1, 1, 2, 2] := by
   decide
 
 /-! ## One more spend -/
@@ -103,18 +103,18 @@ value pool: the logical actions go from 0 to 2. One more spend in the non-empty 
 at most 1. -/
 example :
     [BundleStyle.spendsAndOutputs, .sharedActions, .separateActions].map
-        (fun style => [(BundleLayout.ofCounts style .notClosed .default 0 0).logicalActions,
-          (BundleLayout.ofCounts style .notClosed .default 1 0).logicalActions,
-          (BundleLayout.ofCounts style .notClosed .default 2 0).logicalActions,
-          (BundleLayout.ofCounts style .notClosed .default 3 0).logicalActions]) =
+        (fun style => [(BundleLayout.ofCounts style .padded .default 0 0).logicalActions,
+          (BundleLayout.ofCounts style .padded .default 1 0).logicalActions,
+          (BundleLayout.ofCounts style .padded .default 2 0).logicalActions,
+          (BundleLayout.ofCounts style .padded .default 3 0).logicalActions]) =
       [[0, 2, 2, 3], [0, 2, 2, 3], [0, 2, 2, 3]] := by
   decide
 
 /-- The first spend of an empty bundle with separate spends and outputs in a value pool in
 the second stage of closure adds 1 logical action and 1 to the ZIP 218 number. -/
 example :
-    (BundleLayout.ofCounts .spendsAndOutputs .secondStage .default 1 0).logicalActions = 1 ∧
-      (BundleLayout.ofCounts .spendsAndOutputs .secondStage .default 1 0).zip218Count = 1 := by
+    (BundleLayout.ofCounts .spendsAndOutputs .realOutputsOnly .default 1 0).logicalActions = 1 ∧
+      (BundleLayout.ofCounts .spendsAndOutputs .realOutputsOnly .default 1 0).zip218Count = 1 := by
   decide
 
 /-! ## A context of the rules from NU6.3 -/

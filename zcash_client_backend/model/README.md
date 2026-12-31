@@ -359,7 +359,8 @@ the transaction pays, or the first test that fails.
 This part covers:
 
 - the layout of the shielded bundles of a transaction, with the padding that the caller passes for
-  each action bundle;
+  each action bundle, and with the form of each bundle: a Sapling bundle has no dummy output in the
+  second stage of closure, and in the first stage beside an input from outside Sapling;
 - the limits that the wallet applies to the layout, among them the byte budget of the transparent
   inputs;
 - the cap of a value pool and of a transparent input class;
@@ -379,7 +380,8 @@ This part also covers:
 - the mode fee as an amount of type `Zatoshis`;
 - the function `balanceInModeUnder` with that amount as the fee argument of `balanceInMode`;
 - and the laws of the mode fee: the mode fee does not fall when the counts grow and the source
-  classes stay the same, and one more spend in a source value pool costs at most the floor.
+  classes stay the same, and one more spend in a source value pool costs at most the floor. The mode
+  fee can fall with the first input from outside a value pool in the first stage of closure.
 
 ### The floor as the policy dust threshold
 

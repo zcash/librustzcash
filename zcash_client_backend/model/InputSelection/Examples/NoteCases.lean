@@ -178,19 +178,19 @@ example (n : NoteCounts) :
 
 /-! ## The dominance of the most valuable notes -/
 
-/-- In `fee5000Context`, the mode fee for `threeCounts` is 20,000. The candidate of the oldest
+/-- In `fee5000Context`, the mode fee for `threeCounts` is 15,000. The candidate of the oldest
 notes, worth 48,000, does not pay the payment of 40,000 and the mode fee, and is not sufficient. The
-candidate of `betweenSelection`, worth 75,000, has the surplus 15,000 and is sufficient in one
+candidate of `betweenSelection`, worth 75,000, has the surplus 20,000 and is sufficient in one
 change output in Ironwood. The candidate of the most valuable notes, worth 85,000, has the surplus
-25,000. -/
+30,000. -/
 example :
-    fee5000Context.modeFee ironwoodOne threeCounts = 20_000 ∧
+    fee5000Context.modeFee ironwoodOne threeCounts = 15_000 ∧
       ¬ RuleV0 fee5000Context oldestSelection.candidate ironwoodOne ∧
       ¬ Sufficient fee5000Context oldestSelection.candidate ironwoodOne ∧
-      fee5000Context.surplus betweenSelection.candidate ironwoodOne = 15_000 ∧
+      fee5000Context.surplus betweenSelection.candidate ironwoodOne = 20_000 ∧
       Sufficient fee5000Context betweenSelection.candidate ironwoodOne ∧
       fee5000Context.surplus (twoPoolByValue.mostValuable threeNoteCounts).candidate ironwoodOne =
-        25_000 := by
+        30_000 := by
   decide
 
 /-- The candidate of the most valuable notes with the spend counts of `betweenSelection` is

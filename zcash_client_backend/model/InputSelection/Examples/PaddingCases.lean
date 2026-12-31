@@ -8,11 +8,11 @@ import InputSelection.Examples.PoolSetFixtures
 
 The layout of an action bundle for the default padding and for the minimums 1, 4 and 0; an empty
 bundle that the padding requires, with the fee and the ZIP 218 numbers of a transaction that has it;
-the logical actions that the first spend adds for each padding; an action bundle in a value pool in
-the second stage of closure; the cap of a value pool under two paddings with the same limits;
-counterexamples for theorems whose hypothesis on the padding is left out; the grace theorem
-with the minimum 0 and 1 grace action; and the first spend of a bundle that the padding requires,
-under every fee rule.
+the logical actions that the first spend adds for each padding; an action bundle without a real
+output; the cap of a value pool under two paddings with the same limits; counterexamples for
+theorems whose hypothesis on the padding is left out; the grace theorem with the minimum 0 and 1
+grace action; and the first spend of a bundle that the padding requires, under every fee rule, with
+a mode fee that stays the same and one that falls.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -36,10 +36,10 @@ and one real output. -/
 def countPairs : List (Nat × Nat) :=
   [(0, 0), (1, 0), (1, 1), (3, 1)]
 
-/-- The numbers of the layout of a bundle with the style `style` and the padding `padding`, in
-an open value pool, for each pair of `countPairs`. -/
+/-- The numbers of the layout of a bundle with the style `style` and the padding `padding`, in the
+form `BundleForm.padded`, for each pair of `countPairs`. -/
 def numbersFor (style : BundleStyle) (padding : BundlePadding) : List (List Nat) :=
-  countPairs.map fun (s, o) => numbers (BundleLayout.ofCounts style .notClosed padding s o)
+  countPairs.map fun (s, o) => numbers (BundleLayout.ofCounts style .padded padding s o)
 
 /-! ## The layout of one bundle for each padding -/
 
@@ -94,13 +94,13 @@ example :
 `k`: 2 for the minimum 2, 1 for the minimums 0 and 1, and 4 for the minimum 4. Each action holds
 a dummy spend and a dummy output. -/
 example :
-    numbers (BundleLayout.ofCounts .sharedActions .notClosed (requiredOf 2) 0 0) =
+    numbers (BundleLayout.ofCounts .sharedActions .padded (requiredOf 2) 0 0) =
         [0, 0, 2, 2, 2] ∧
-      numbers (BundleLayout.ofCounts .sharedActions .notClosed (requiredOf 0) 0 0) =
+      numbers (BundleLayout.ofCounts .sharedActions .padded (requiredOf 0) 0 0) =
         [0, 0, 1, 1, 1] ∧
-      numbers (BundleLayout.ofCounts .separateActions .notClosed (requiredOf 1) 0 0) =
+      numbers (BundleLayout.ofCounts .separateActions .padded (requiredOf 1) 0 0) =
         [0, 0, 1, 1, 1] ∧
-      numbers (BundleLayout.ofCounts .separateActions .notClosed (requiredOf 4) 0 0) =
+      numbers (BundleLayout.ofCounts .separateActions .padded (requiredOf 4) 0 0) =
         [0, 0, 4, 4, 4] := by
   decide
 
@@ -137,10 +137,10 @@ the default padding, 4 for the minimum 4, and 1 for the minimum 1. A padding tha
 bundle gives the bundle its 2 actions before the first spend, and the first spend adds
 none. -/
 example :
-    BundleLayout.firstSpendActions .sharedActions .notClosed .default = 2 ∧
-      BundleLayout.firstSpendActions .sharedActions .notClosed (minimumOf 4) = 4 ∧
-      BundleLayout.firstSpendActions .sharedActions .notClosed (minimumOf 1) = 1 ∧
-      BundleLayout.firstSpendActions .sharedActions .notClosed (requiredOf 2) = 0 := by
+    BundleLayout.firstSpendActions .sharedActions .padded .default = 2 ∧
+      BundleLayout.firstSpendActions .sharedActions .padded (minimumOf 4) = 4 ∧
+      BundleLayout.firstSpendActions .sharedActions .padded (minimumOf 1) = 1 ∧
+      BundleLayout.firstSpendActions .sharedActions .padded (requiredOf 2) = 0 := by
   decide
 
 /-- The first Orchard spend of the transaction of `nu8Context` with one change output in
@@ -161,15 +161,15 @@ example :
         ((ironwoodCounts 1).addOne (.notes .orchard)) = 20_000 := by
   decide
 
-/-! ## The second stage of closure -/
+/-! ## An action bundle without a real output -/
 
-/-- An action bundle in a value pool in the second stage of closure, with its outputs disabled,
-has no real output. With one spend, it has 4 actions for the minimum 4, and 1 action for the
-minimum 1: each action holds a dummy output. -/
+/-- An action bundle with one spend and no real output, as in a value pool in the second stage of
+closure. It has 4 actions for the minimum 4, and 1 action for the minimum 1: each action holds a
+dummy output. -/
 example :
-    numbers (BundleLayout.ofCounts .sharedActions .secondStage (minimumOf 4) 1 0) =
+    numbers (BundleLayout.ofCounts .sharedActions .realOutputsOnly (minimumOf 4) 1 0) =
         [1, 0, 4, 4, 4] ∧
-      numbers (BundleLayout.ofCounts .separateActions .secondStage (minimumOf 1) 1 0) =
+      numbers (BundleLayout.ofCounts .separateActions .realOutputsOnly (minimumOf 1) 1 0) =
         [1, 0, 1, 1, 1] := by
   decide
 
@@ -201,7 +201,7 @@ example :
 /-- `BundleLayout.ofCounts_empty` has the hypothesis that the padding does not require the
 bundle. With a padding that requires it, a bundle with no spend and no real output is not
 `empty`. -/
-example : BundleLayout.ofCounts .sharedActions .notClosed (requiredOf 2) 0 0 ≠ .empty := by
+example : BundleLayout.ofCounts .sharedActions .padded (requiredOf 2) 0 0 ≠ .empty := by
   decide
 
 /-- `BundleLayout.logicalActions_ofCounts_one_zero_le` and
@@ -211,9 +211,9 @@ the ZIP 218 number 4: more than `defaultPaddingMinimum` and more than `1 + defau
 -/
 example :
     defaultPaddingMinimum <
-        (BundleLayout.ofCounts .sharedActions .notClosed (minimumOf 4) 1 0).logicalActions ∧
+        (BundleLayout.ofCounts .sharedActions .padded (minimumOf 4) 1 0).logicalActions ∧
       1 + defaultPaddingMinimum <
-        (BundleLayout.ofCounts .sharedActions .notClosed (minimumOf 4) 1 0).zip218Count := by
+        (BundleLayout.ofCounts .sharedActions .padded (minimumOf 4) 1 0).zip218Count := by
   decide
 
 /-- `BundleLayout.logicalActions_ofCounts_succ_le_padding` and
@@ -221,12 +221,12 @@ example :
 `BundleLayout.firstSpendActions`. With the minimum 4, the first spend adds 4 logical actions and
 4 to the ZIP 218 number. -/
 example :
-    (BundleLayout.ofCounts .separateActions .notClosed (minimumOf 4) 0 0).logicalActions +
+    (BundleLayout.ofCounts .separateActions .padded (minimumOf 4) 0 0).logicalActions +
           defaultPaddingMinimum <
-        (BundleLayout.ofCounts .separateActions .notClosed (minimumOf 4) 1 0).logicalActions ∧
-      (BundleLayout.ofCounts .separateActions .notClosed (minimumOf 4) 0 0).zip218Count +
+        (BundleLayout.ofCounts .separateActions .padded (minimumOf 4) 1 0).logicalActions ∧
+      (BundleLayout.ofCounts .separateActions .padded (minimumOf 4) 0 0).zip218Count +
           (1 + defaultPaddingMinimum) <
-        (BundleLayout.ofCounts .separateActions .notClosed (minimumOf 4) 1 0).zip218Count := by
+        (BundleLayout.ofCounts .separateActions .padded (minimumOf 4) 1 0).zip218Count := by
   decide
 
 /-- The layout context `nu8Layout` with the minimum 4 for Orchard. -/
@@ -343,18 +343,36 @@ example (counts : SpendCounts) :
         (countsOf 0 0 0) = 1_000 :=
   ⟨by decide,
     LayoutContext.modeFeeUnder_zip317_of_graceActions_le .standardFromNU8 (y := .ironwood)
-      (fun _ => by decide) (fun h => absurd h (by decide)) (by decide) .one counts,
+      (lctx := ironwoodZeroLayout) (ctx := noPaymentContext) (counts := counts)
+      (fun _ => by decide) (fun h => absurd h (by decide)) rfl .one,
     by decide⟩
 
-/-- The first spend of a bundle that the padding requires, in a value pool where the transaction
-has no spend and no real output, changes the mode fee under no fee rule
-(`LayoutContext.modeFeeUnder_addOne_of_required`). With the padding that requires the Orchard
-bundle, the first Orchard spend of the transaction of `nu8Context` with one Ironwood spend and
-one change output in Ironwood leaves the mode fee unchanged under every fee rule. -/
+/-- The first spend of a bundle that the padding requires, in a value pool where the transaction has
+no spend and no real output, changes the mode fee under no fee rule when the forms of the bundles
+stay the same (`LayoutContext.modeFeeUnder_addOne_of_required`). With the padding that requires the
+Orchard bundle, the first Orchard spend of the transaction of `nu8Context` with one Ironwood spend
+and one change output in Ironwood leaves the mode fee unchanged under every fee rule. -/
 example (rule : FeeRule) :
     orchardRequiredLayout.modeFeeUnder rule nu8Context ironwoodOne
         ((ironwoodCounts 1).addOne (.notes .orchard)) =
       orchardRequiredLayout.modeFeeUnder rule nu8Context ironwoodOne (ironwoodCounts 1) :=
-  LayoutContext.modeFeeUnder_addOne_of_required (x := .orchard) rfl rfl (by decide) rule
+  LayoutContext.modeFeeUnder_addOne_of_required (x := .orchard) rfl rfl (by decide)
+    (funext fun x => by cases x <;> decide) rule
+
+/-- The hypothesis on the forms in `LayoutContext.modeFeeUnder_addOne_of_required` is needed. The
+transaction of `nu8Context` with one Sapling spend has two dummy outputs in Sapling, the required
+Orchard bundle, and the payment and one change output in Ironwood: 6 logical actions. A first
+Orchard spend adds no logical action to the Orchard bundle. It is the first input from outside
+Sapling, and with it a builder adds no dummy output to the Sapling bundle. So the transaction has 5
+logical actions, and the mode fee falls. It is at most the mode fee before, by
+`LayoutContext.modeFeeUnder_addOne_le_of_required`. -/
+example :
+    let feeOf := orchardRequiredLayout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context
+      ironwoodOne
+    feeOf (countsOf 1 0 0) = 30_000 ∧
+      feeOf ((countsOf 1 0 0).addOne (.notes .orchard)) = 25_000 ∧
+      feeOf ((countsOf 1 0 0).addOne (.notes .orchard)) ≤ feeOf (countsOf 1 0 0) :=
+  ⟨by decide, by decide,
+    LayoutContext.modeFeeUnder_addOne_le_of_required (x := .orchard) rfl rfl (by decide) _⟩
 
 end InputSelection.Examples.PaddingCases

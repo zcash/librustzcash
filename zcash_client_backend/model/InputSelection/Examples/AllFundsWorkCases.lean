@@ -6,15 +6,16 @@ import InputSelection.Examples.AllFundsFixtures
 
 A send-max of the outputs of two classes that do not all fit, with a work limit equal to its work,
 with a smaller one, and with one below the number of its sets of sources (`fourOutputs`); requests
-whose inputs all fit; a class with a useful length below the length of its list; a set with useful
-lengths of 0; a request with the work limit in the place of its reason; requests with the work 0; a
-request with lists out of range; and the theorems, instantiated. The root module `InputSelection`
-and the model modules import no example module. `lake build` checks every example module. -/
+whose inputs all fit; a choice of Sapling notes that breaks a limit alone and not beside an Ironwood
+note; a class with a useful length below the length of its list; a set with useful lengths of 0; a
+request with the work limit in the place of its reason; requests with the work 0; a request with
+lists out of range; and the theorems, instantiated. The root module `InputSelection` and the model
+modules import no example module. `lake build` checks every example module. -/
 
 namespace InputSelection.Examples.AllFundsWorkCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (zat)
+open InputSelection.Examples.Fixtures (zat note countsOf notesOf)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhCoinbase otherLegacy otherCoinbase output)
 open InputSelection.Examples.AllFundsFixtures
@@ -89,6 +90,30 @@ example (lists : SearchLists)
   have hclasses : sendMaxNotes.classes.length = 3 := by decide
   have hpow := Nat.pow_le_pow_right (n := 2) (by decide) (hclasses ▸ hlength)
   omega
+
+/-- A choice with fewer inputs and greater numbers. The request is `sendMaxNotes` with the limit 5
+on the sum of the ZIP 218 numbers, for three Sapling notes and one Ironwood note of 9,000 each.
+Sapling is in the first stage of closure. All four notes have the sum 5: with the Ironwood note, a
+builder adds no dummy output to the Sapling bundle. The three Sapling notes alone have the sum 7,
+and two of them have the sum 6, so neither choice is within the limits. The wallet keeps the choice
+of all four notes, with the mode fee 5,000. There are 3 sets of sources, and the work is 4, because
+the inputs of the set of Sapling alone do not fit. So the hypothesis of
+`AllFundsRequest.selectionWork_eq_length_of_withinLimits` is for each set, and not for the set of
+all classes alone. -/
+example :
+    let q : AllFundsRequest := { sendMaxNotes with context := { sendMaxNotes.context with
+      limits := { sendMaxNotes.context.limits with globalLimit := 5 } } }
+    let lists := notesByValue
+      (notesOf [note 9_000 0, note 9_000 1, note 9_000 2] [] [note 9_000 0])
+    let sc := q.contextWith 0
+    let sumOf := fun counts =>
+      (sc.layout.layout (sc.ruleContext .general) q.mode counts).zip218Total
+    sumOf (countsOf 3 0 1) = 5 ∧ sumOf (countsOf 3 0 0) = 7 ∧ sumOf (countsOf 2 0 0) = 6 ∧
+      q.withinLimits (countsOf 3 0 1) = true ∧ q.withinLimits (countsOf 3 0 0) = false ∧
+      q.withinLimits (countsOf 2 0 0) = false ∧
+      q.select lists = .ok (some { counts := countsOf 3 0 1, residual := 31_000 }) ∧
+      (CountChoices.sourceSets (q.populated lists)).length = 3 ∧ q.selectionWork lists = 4 := by
+  decide
 
 /-! ## Useful lengths -/
 

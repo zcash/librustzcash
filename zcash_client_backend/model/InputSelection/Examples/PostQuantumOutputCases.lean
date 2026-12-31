@@ -66,14 +66,14 @@ def payFromOrchard (s : ChangeStrategy) (amount : Nat) : Except RequestError Req
 /-! ## A send-max -/
 
 /-- A send-max of all notes of Sapling and Ironwood. The notes are worth 17,000 and the fee is
-6,000, so the output has 11,000. The request for everything has the same proposal. -/
+5,000, so the output has 12,000. The request for everything has the same proposal. -/
 example :
     let q := sendMaxToPostQuantum (fun x => decide (x ≠ .orchard)) []
     let notes := notesOf [note 9_000 0] [] [note 8_000 0]
-    let P := allFundsProposal notes [] (.noChangeOutput none) [] (zat 6_000)
+    let P := allFundsProposal notes [] (.noChangeOutput none) [] (zat 5_000)
     q.maxSpendableFinal (notesByValue notes) none = .ok (.result P) ∧
       q.everythingFinal noReports (notesByValue notes) none = .ok (.result P) ∧
-      q.residualOf P.candidate = 11_000 := by
+      q.residualOf P.candidate = 12_000 := by
   decide
 
 /-- A send-max of P2PKH outputs, with coinbase outputs permitted. The output of the request is

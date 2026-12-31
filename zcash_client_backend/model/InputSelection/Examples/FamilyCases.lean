@@ -219,10 +219,10 @@ example (a : Nat) (ha : a ≤ 2) :
 
 /-! ## The least sufficient count and the limits -/
 
-/-- Limits with the limit 5 on the sum of the ZIP 218 numbers. The limit on each bundle is 330,
-and the size bound and the byte budget are those of `defaultLimits`: 320,000 and 200,000 bytes. -/
-def sumFiveLimits : Limits :=
-  { defaultLimits with bundleLimit := fun _ => 330, globalLimit := 5 }
+/-- Limits with the limit 3 on the sum of the ZIP 218 numbers. The limit on each bundle is 330, and
+the size bound and the byte budget are those of `defaultLimits`: 320,000 and 200,000 bytes. -/
+def sumThreeLimits : Limits :=
+  { defaultLimits with bundleLimit := fun _ => 330, globalLimit := 3 }
 
 /-- Limits with the size bound 18,000 bytes. The limit on each bundle and the limit on the sum
 of the ZIP 218 numbers are 330, and the byte budget is that of `defaultLimits`, 200,000 bytes, above
@@ -231,26 +231,29 @@ no part in them. -/
 def sizeLimits : Limits :=
   { defaultLimits with bundleLimit := fun _ => 330, globalLimit := 330, sizeBound := 18_000 }
 
-/-- The numbers of the members with the counts 0 to 4. The Sapling bundle with one spend has two
-dummy outputs and the ZIP 218 number 3. The Ironwood bundle with the change output and `a`
-spends has the ZIP 218 number 2 for `a` up to 2, and `a` from there. The sums are 5 for the
-counts 0, 1 and 2, 6 for 3 and 7 for 4. The partial size estimates are 10,620, 13,776, 16,932,
-20,088 and 23,244 bytes. Under each of the two limits, only the members with the counts up to 2
-are within the limits. The member with the count 3 breaks the limit on the sum under
-`sumFiveLimits`, and the size bound under `sizeLimits`. -/
+/-- The numbers of the members with the counts 0 to 4. Sapling is in the first stage of closure. The
+Sapling bundle with one spend has two dummy outputs and the ZIP 218 number 3 for the count 0, and no
+output and the number 1 beside an Ironwood spend. The Ironwood bundle with the change output and `a`
+spends has the ZIP 218 number 2 for `a` up to 2, and `a` from there. The sums are 5 for the count 0,
+3 for 1 and 2, 4 for 3 and 5 for 4. The partial size estimates are 10,620, 13,776, 16,932, 20,088
+and 23,244 bytes. Under `sumThreeLimits`, only the members with the counts 1 and 2 are within the
+limits: the member without an Ironwood note breaks the limit on the sum, and the member with one
+such note does not. Under `sizeLimits`, only the members with the counts up to 2 are within the
+limits. The member with the count 3 breaks the limit on the sum under `sumThreeLimits`, and the size
+bound under `sizeLimits`. -/
 example :
     (List.range 5).map (fun a => (nu8Layout.layout transparentContext ironwoodOne
-        (positionFamily.member a).candidate.counts).zip218Total) = [5, 5, 5, 6, 7] ∧
+        (positionFamily.member a).candidate.counts).zip218Total) = [5, 3, 3, 4, 5] ∧
       (List.range 5).map (fun a => nu8Layout.sizeEstimate (nu8Layout.layout transparentContext
         ironwoodOne (positionFamily.member a).candidate.counts)) =
         [10_620, 13_776, 16_932, 20_088, 23_244] ∧
-      (List.range 5).map (fun a => decide (sumFiveLimits.WithinLimits nu8Layout
+      (List.range 5).map (fun a => decide (sumThreeLimits.WithinLimits nu8Layout
         (nu8Layout.layout transparentContext ironwoodOne
-          (positionFamily.member a).candidate.counts))) = [true, true, true, false, false] ∧
+          (positionFamily.member a).candidate.counts))) = [false, true, true, false, false] ∧
       (List.range 5).map (fun a => decide (sizeLimits.WithinLimits nu8Layout
         (nu8Layout.layout transparentContext ironwoodOne
           (positionFamily.member a).candidate.counts))) = [true, true, true, false, false] ∧
-      sumFiveLimits.firstBreak? nu8Layout (nu8Layout.layout transparentContext ironwoodOne
+      sumThreeLimits.firstBreak? nu8Layout (nu8Layout.layout transparentContext ironwoodOne
         (positionFamily.member 3).candidate.counts) = some .global ∧
       sizeLimits.firstBreak? nu8Layout (nu8Layout.layout transparentContext ironwoodOne
         (positionFamily.member 3).candidate.counts) = some .size := by
@@ -273,10 +276,10 @@ theorem twoValuable_counts :
   cases p <;> rfl
 
 /-- The selection `twoValuable` is sufficient in one change output in Ironwood, and its layout is
-within the limits `sumFiveLimits` and within the limits `sizeLimits`. -/
+within the limits `sumThreeLimits` and within the limits `sizeLimits`. -/
 example :
     Sufficient transparentContext twoValuable.candidate ironwoodOne ∧
-      sumFiveLimits.WithinLimits nu8Layout
+      sumThreeLimits.WithinLimits nu8Layout
         (nu8Layout.layout transparentContext ironwoodOne twoValuable.candidate.counts) ∧
       sizeLimits.WithinLimits nu8Layout
         (nu8Layout.layout transparentContext ironwoodOne twoValuable.candidate.counts) := by
@@ -295,14 +298,14 @@ example :
     nu8Layout_monotone twoValuable_counts (by decide) (by decide) (by decide) (by decide)
 
 /-- The family in the order of the positions has no such count. The selection `twoValuable` is
-sufficient and within the limits `sumFiveLimits`, with the earlier counts of the family and the
-count 2 in Ironwood. No count that the search for the family returns has a member that is
-sufficient and within those limits. -/
+sufficient and within the limits `sumThreeLimits`, with the earlier counts of the family and the
+count 2 in Ironwood. No count that the search for the family returns has a member that is sufficient
+and within those limits. -/
 example :
     ¬ ∃ a, positionFamily.leastCount nu8Layout fixedRule transparentContext ironwoodOne 4 =
         some a ∧
       Sufficient transparentContext (positionFamily.member a).candidate ironwoodOne ∧
-      sumFiveLimits.WithinLimits nu8Layout
+      sumThreeLimits.WithinLimits nu8Layout
         (nu8Layout.layout transparentContext ironwoodOne
           (positionFamily.member a).candidate.counts) := by
   intro ⟨a, ha, _, hwithin⟩

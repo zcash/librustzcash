@@ -4,21 +4,21 @@ import InputSelection.BundlePadding
 /-!
 # The layout of one shielded bundle
 
-This module defines the layout of one bundle (`BundleLayout`), and the layout of one bundle as
-a function of its style, its padding and its counts (`BundleLayout.ofCounts`).
+This module defines the layout of one bundle (`BundleLayout`), and the layout of one bundle as a
+function of its style, its form, its padding and its counts (`BundleLayout.ofCounts`).
 
 ## Real outputs, dummy outputs and padding
 
-The real outputs of a bundle are the payments and the change outputs in its value pool.
-A dummy output is an output of the bundle that is not a real output. A builder creates
-each dummy output with the value zero. The padding of a bundle is the dummy spends and
-the dummy outputs that a builder adds to the bundle. For an action bundle, the builder uses the
-padding that the caller passes for its value pool (`BundlePadding`). A non-empty action bundle
-has at least as many actions as the minimum of that padding. An action bundle without spends and
-real outputs has actions only when the padding requires the bundle. The builder takes no padding
-argument for a bundle with separate spends and outputs. A non-empty bundle of that style has at
-least `defaultPaddingMinimum` outputs, except in a value pool in the second stage of closure,
-where a builder adds no dummy output.
+The real outputs of a bundle are the payments and the change outputs in its value pool. A dummy
+output is an output of the bundle that is not a real output. A builder creates each dummy output
+with the value zero. The padding of a bundle is the dummy spends and the dummy outputs that a
+builder adds to the bundle. For an action bundle, the builder uses the padding that the caller
+passes for its value pool (`BundlePadding`). A non-empty action bundle has at least as many actions
+as the minimum of that padding. An action bundle without spends and real outputs has actions only
+when the padding requires the bundle. The builder takes no padding argument for a bundle with
+separate spends and outputs. In the form `BundleForm.padded`, a non-empty bundle of that style has
+at least `defaultPaddingMinimum` outputs. In the form `BundleForm.realOutputsOnly`, its outputs are
+its real outputs, and a builder adds no dummy output.
 
 ## The numbers of a bundle
 
@@ -65,33 +65,35 @@ def ofActions (s o a : Nat) : BundleLayout :=
   { spends := s, realOutputs := o, dummyOutputs := a - o, logicalActions := a,
     zip218Count := a }
 
-/-- The layout of one bundle. The argument `style` is the style of the bundle, `closure` is the
-closure state of its value pool, `padding` is the padding that the caller passes for its value
-pool, `s` is the number of spends, and `o` is the number of real outputs. The result has `s`
-spends and `o` real outputs. With `p = defaultPaddingMinimum`:
+/-- The layout of one bundle. The argument `style` is the style of the bundle, `form` is its form,
+`padding` is the padding that the caller passes for its value pool, `s` is the number of spends, and
+`o` is the number of real outputs. The result has `s` spends and `o` real outputs. With
+`p = defaultPaddingMinimum`:
 
 * `spendsAndOutputs`, for `s = 0` and `o = 0`: the layout `empty`;
-* `spendsAndOutputs`, non-empty, value pool not in the second stage of closure: `max o p - o`
-  dummy outputs, `max s (max o p)` logical actions, and the ZIP 218 number `s + max o p`;
-* `spendsAndOutputs`, non-empty, value pool in the second stage of closure: no dummy output,
-  `max s o` logical actions, and the ZIP 218 number `s + o`;
+* `spendsAndOutputs`, non-empty, in the form `padded`: `max o p - o` dummy outputs,
+  `max s (max o p)` logical actions, and the ZIP 218 number `s + max o p`;
+* `spendsAndOutputs`, non-empty, in the form `realOutputsOnly`: no dummy output, `max s o` logical
+  actions, and the ZIP 218 number `s + o`;
 * `sharedActions`: the layout `ofActions s o (padding.actions (max s o))`;
 * `separateActions`: the layout `ofActions s o (padding.actions (s + o))`.
 
-The result depends on the closure state only for the style `spendsAndOutputs`, and on the
-padding only for the action styles. -/
-def ofCounts (style : BundleStyle) (closure : Closure) (padding : BundlePadding) (s o : Nat) :
+The result depends on the form only for the style `spendsAndOutputs`, and on the padding only for
+the action styles. -/
+def ofCounts (style : BundleStyle) (form : BundleForm) (padding : BundlePadding) (s o : Nat) :
     BundleLayout :=
   match style with
   | .spendsAndOutputs =>
     if s = 0 ∧ o = 0 then empty
-    else if closure = .secondStage then
-      { spends := s, realOutputs := o, dummyOutputs := 0, logicalActions := max s o,
-        zip218Count := s + o }
     else
-      { spends := s, realOutputs := o, dummyOutputs := max o defaultPaddingMinimum - o,
-        logicalActions := max s (max o defaultPaddingMinimum),
-        zip218Count := s + max o defaultPaddingMinimum }
+      match form with
+      | .padded =>
+        { spends := s, realOutputs := o, dummyOutputs := max o defaultPaddingMinimum - o,
+          logicalActions := max s (max o defaultPaddingMinimum),
+          zip218Count := s + max o defaultPaddingMinimum }
+      | .realOutputsOnly =>
+        { spends := s, realOutputs := o, dummyOutputs := 0, logicalActions := max s o,
+          zip218Count := s + o }
   | .sharedActions => ofActions s o (padding.actions (max s o))
   | .separateActions => ofActions s o (padding.actions (s + o))
 
@@ -101,8 +103,8 @@ def ofCounts (style : BundleStyle) (closure : Closure) (padding : BundlePadding)
 bundle of the style `style` (`style.requiresBundle padding = false`). With no spend and no real
 output, the layout is `empty`: the bundle has 0 logical actions and the ZIP 218 number 0. -/
 theorem ofCounts_empty {style : BundleStyle} {padding : BundlePadding}
-    (hreq : style.requiresBundle padding = false) (closure : Closure) :
-    ofCounts style closure padding 0 0 = empty := by
+    (hreq : style.requiresBundle padding = false) (form : BundleForm) :
+    ofCounts style form padding 0 0 = empty := by
   cases style with
   | spendsAndOutputs => rfl
   | sharedActions =>
@@ -118,8 +120,8 @@ theorem ofCounts_empty {style : BundleStyle} {padding : BundlePadding}
 style `style` (`style.requiresBundle padding = true`). With no spend and no real output, the
 bundle has `max padding.minimum 1` actions, each with a dummy spend and a dummy output. -/
 theorem ofCounts_zero_zero_of_required {style : BundleStyle} {padding : BundlePadding}
-    (hbundle : style.requiresBundle padding = true) (closure : Closure) :
-    ofCounts style closure padding 0 0 = ofActions 0 0 (max padding.minimum 1) := by
+    (hbundle : style.requiresBundle padding = true) (form : BundleForm) :
+    ofCounts style form padding 0 0 = ofActions 0 0 (max padding.minimum 1) := by
   obtain ⟨hreq, hstyle⟩ := (BundleStyle.requiresBundle_eq_true_iff style padding).mp hbundle
   cases style with
   | spendsAndOutputs => exact absurd rfl hstyle
@@ -128,25 +130,24 @@ theorem ofCounts_zero_zero_of_required {style : BundleStyle} {padding : BundlePa
   | separateActions =>
     simp only [ofCounts, Nat.add_zero, BundlePadding.actions_zero_of_required hreq]
 
-/-- A non-empty bundle with separate spends and outputs, in a value pool that is not in
-the second stage of closure. With `s` spends and `o` real outputs, the builder pads the
-outputs to `max o defaultPaddingMinimum`. The logical actions are
-`max s (max o defaultPaddingMinimum)`, and the ZIP 218 number is
+/-- A non-empty bundle with separate spends and outputs, in the form `padded`. With `s` spends and
+`o` real outputs, the builder pads the outputs to `max o defaultPaddingMinimum`. The logical actions
+are `max s (max o defaultPaddingMinimum)`, and the ZIP 218 number is
 `s + max o defaultPaddingMinimum`. -/
-theorem ofCounts_spendsAndOutputs {closure : Closure} {s o : Nat} (hne : 0 < s + o)
-    (hclosure : closure ≠ .secondStage) (padding : BundlePadding) :
-    ofCounts .spendsAndOutputs closure padding s o =
+theorem ofCounts_spendsAndOutputs_padded {s o : Nat} (hne : 0 < s + o)
+    (padding : BundlePadding) :
+    ofCounts .spendsAndOutputs .padded padding s o =
       { spends := s, realOutputs := o, dummyOutputs := max o defaultPaddingMinimum - o,
         logicalActions := max s (max o defaultPaddingMinimum),
         zip218Count := s + max o defaultPaddingMinimum } := by
   have hnz : ¬ (s = 0 ∧ o = 0) := by omega
-  simp only [ofCounts, ite_eq_right hnz, ite_eq_right hclosure]
+  simp only [ofCounts, ite_eq_right hnz]
 
-/-- A bundle with separate spends and outputs, in a value pool in the second stage of
-closure. With `s` spends and `o` real outputs, the builder adds no dummy output. The
-logical actions are `max s o`, and the ZIP 218 number is `s + o`. -/
-theorem ofCounts_spendsAndOutputs_secondStage (padding : BundlePadding) (s o : Nat) :
-    ofCounts .spendsAndOutputs .secondStage padding s o =
+/-- A bundle with separate spends and outputs, in the form `realOutputsOnly`. With `s` spends and
+`o` real outputs, the builder adds no dummy output. The logical actions are `max s o`, and the ZIP
+218 number is `s + o`. -/
+theorem ofCounts_spendsAndOutputs_realOutputsOnly (padding : BundlePadding) (s o : Nat) :
+    ofCounts .spendsAndOutputs .realOutputsOnly padding s o =
       { spends := s, realOutputs := o, dummyOutputs := 0, logicalActions := max s o,
         zip218Count := s + o } := by
   by_cases hz : s = 0 ∧ o = 0
@@ -154,70 +155,57 @@ theorem ofCounts_spendsAndOutputs_secondStage (padding : BundlePadding) (s o : N
     subst hs
     subst ho
     rfl
-  · simp only [ofCounts, ite_eq_right hz, ↓reduceIte]
+  · simp only [ofCounts, ite_eq_right hz]
 
-/-- A bundle with separate spends and outputs, in a value pool in the second stage of
-closure, with no real output. With `s` spends, the logical actions are `s`, the ZIP 218
-number is `s`, and the bundle has no output at all. -/
-theorem ofCounts_spendsAndOutputs_secondStage_noOutputs (padding : BundlePadding) (s : Nat) :
-    ofCounts .spendsAndOutputs .secondStage padding s 0 =
+/-- A bundle with separate spends and outputs, in the form `realOutputsOnly`, with no real output.
+With `s` spends, the logical actions are `s`, the ZIP 218 number is `s`, and the bundle has no
+output at all. -/
+theorem ofCounts_spendsAndOutputs_realOutputsOnly_noOutputs (padding : BundlePadding) (s : Nat) :
+    ofCounts .spendsAndOutputs .realOutputsOnly padding s 0 =
       { spends := s, realOutputs := 0, dummyOutputs := 0, logicalActions := s,
         zip218Count := s } := by
-  rw [ofCounts_spendsAndOutputs_secondStage, Nat.max_zero, Nat.add_zero]
+  rw [ofCounts_spendsAndOutputs_realOutputsOnly, Nat.max_zero, Nat.add_zero]
 
 /-- An action bundle in which a spend and an output can share an action. With `s` spends and
 `o` real outputs, the bundle has `padding.actions (max s o)` actions. This number is both the
 logical actions and the ZIP 218 number. -/
-theorem ofCounts_sharedActions_eq_ofActions (closure : Closure) (padding : BundlePadding)
+theorem ofCounts_sharedActions_eq_ofActions (form : BundleForm) (padding : BundlePadding)
     (s o : Nat) :
-    ofCounts .sharedActions closure padding s o = ofActions s o (padding.actions (max s o)) :=
+    ofCounts .sharedActions form padding s o = ofActions s o (padding.actions (max s o)) :=
   rfl
 
 /-- An action bundle in which a spend and a real output never share an action. With `s`
 spends and `o` real outputs, the bundle has `padding.actions (s + o)` actions. This number is
 both the logical actions and the ZIP 218 number. -/
-theorem ofCounts_separateActions_eq_ofActions (closure : Closure) (padding : BundlePadding)
+theorem ofCounts_separateActions_eq_ofActions (form : BundleForm) (padding : BundlePadding)
     (s o : Nat) :
-    ofCounts .separateActions closure padding s o = ofActions s o (padding.actions (s + o)) :=
+    ofCounts .separateActions form padding s o = ofActions s o (padding.actions (s + o)) :=
   rfl
 
 /-- A non-empty action bundle in which a spend and an output can share an action. With `s`
 spends and `o` real outputs, the bundle has `max (max s o) padding.minimum` actions. This
 number is both the logical actions and the ZIP 218 number. -/
-theorem ofCounts_sharedActions (closure : Closure) (padding : BundlePadding) {s o : Nat}
+theorem ofCounts_sharedActions (form : BundleForm) (padding : BundlePadding) {s o : Nat}
     (hne : 0 < s + o) :
-    ofCounts .sharedActions closure padding s o =
+    ofCounts .sharedActions form padding s o =
       ofActions s o (max (max s o) padding.minimum) := by
   rw [ofCounts_sharedActions_eq_ofActions, BundlePadding.actions_of_pos padding (by omega)]
 
 /-- A non-empty action bundle in which a spend and a real output never share an action.
 With `s` spends and `o` real outputs, the bundle has `max (s + o) padding.minimum` actions.
 This number is both the logical actions and the ZIP 218 number. -/
-theorem ofCounts_separateActions (closure : Closure) (padding : BundlePadding) {s o : Nat}
+theorem ofCounts_separateActions (form : BundleForm) (padding : BundlePadding) {s o : Nat}
     (hne : 0 < s + o) :
-    ofCounts .separateActions closure padding s o =
+    ofCounts .separateActions form padding s o =
       ofActions s o (max (s + o) padding.minimum) := by
   rw [ofCounts_separateActions_eq_ofActions, BundlePadding.actions_of_pos padding hne]
 
-/-- The layout of an action bundle does not depend on the closure state of its value pool.
-If `style` is not `spendsAndOutputs`, then the layout is the same for every two closure
-states `closure` and `closure'`, for every padding. -/
-theorem ofCounts_closure_of_action {style : BundleStyle}
-    (hstyle : style ≠ .spendsAndOutputs) (closure closure' : Closure) (padding : BundlePadding)
-    (s o : Nat) :
-    ofCounts style closure padding s o = ofCounts style closure' padding s o := by
-  cases style with
-  | spendsAndOutputs => exact absurd rfl hstyle
-  | sharedActions => rfl
-  | separateActions => rfl
-
 /-- An action bundle with `s` spends and no real output, for `0 < s`. The bundle has
-`max s padding.minimum` actions in both action styles. The minimum of the padding holds also
-in a value pool in the second stage of closure. -/
+`max s padding.minimum` actions in both action styles. -/
 theorem ofCounts_action_noOutputs {style : BundleStyle} {s : Nat}
-    (hstyle : style ≠ .spendsAndOutputs) (closure : Closure) (padding : BundlePadding)
+    (hstyle : style ≠ .spendsAndOutputs) (form : BundleForm) (padding : BundlePadding)
     (hpos : 0 < s) :
-    ofCounts style closure padding s 0 = ofActions s 0 (max s padding.minimum) := by
+    ofCounts style form padding s 0 = ofActions s 0 (max s padding.minimum) := by
   cases style with
   | spendsAndOutputs => exact absurd rfl hstyle
   | sharedActions =>
@@ -229,10 +217,10 @@ theorem ofCounts_action_noOutputs {style : BundleStyle} {s : Nat}
 `style` is not `spendsAndOutputs`, then the ZIP 218 number of the bundle equals its logical
 actions. -/
 theorem zip218Count_eq_logicalActions_of_action {style : BundleStyle}
-    (hstyle : style ≠ .spendsAndOutputs) (closure : Closure) (padding : BundlePadding)
+    (hstyle : style ≠ .spendsAndOutputs) (form : BundleForm) (padding : BundlePadding)
     (s o : Nat) :
-    (ofCounts style closure padding s o).zip218Count =
-      (ofCounts style closure padding s o).logicalActions := by
+    (ofCounts style form padding s o).zip218Count =
+      (ofCounts style form padding s o).logicalActions := by
   cases style with
   | spendsAndOutputs => exact absurd rfl hstyle
   | sharedActions => rfl
@@ -242,8 +230,8 @@ theorem zip218Count_eq_logicalActions_of_action {style : BundleStyle}
 
 /-- The layout of a bundle with `s` spends and `o` real outputs has `s` spends. -/
 @[simp]
-theorem spends_ofCounts (style : BundleStyle) (closure : Closure) (padding : BundlePadding)
-    (s o : Nat) : (ofCounts style closure padding s o).spends = s := by
+theorem spends_ofCounts (style : BundleStyle) (form : BundleForm) (padding : BundlePadding)
+    (s o : Nat) : (ofCounts style form padding s o).spends = s := by
   cases style with
   | spendsAndOutputs =>
     by_cases hz : s = 0 ∧ o = 0
@@ -251,16 +239,15 @@ theorem spends_ofCounts (style : BundleStyle) (closure : Closure) (padding : Bun
       subst hs
       subst ho
       rfl
-    · by_cases hc : closure = .secondStage <;>
-        simp only [ofCounts, ite_eq_right hz, hc, ite_true, ite_false]
+    · cases form <;> simp only [ofCounts, ite_eq_right hz]
   | sharedActions => rfl
   | separateActions => rfl
 
 /-- The layout of a bundle with `s` spends and `o` real outputs has `o` real outputs. -/
 @[simp]
-theorem realOutputs_ofCounts (style : BundleStyle) (closure : Closure)
+theorem realOutputs_ofCounts (style : BundleStyle) (form : BundleForm)
     (padding : BundlePadding) (s o : Nat) :
-    (ofCounts style closure padding s o).realOutputs = o := by
+    (ofCounts style form padding s o).realOutputs = o := by
   cases style with
   | spendsAndOutputs =>
     by_cases hz : s = 0 ∧ o = 0
@@ -268,28 +255,26 @@ theorem realOutputs_ofCounts (style : BundleStyle) (closure : Closure)
       subst hs
       subst ho
       rfl
-    · by_cases hc : closure = .secondStage <;>
-        simp only [ofCounts, ite_eq_right hz, hc, ite_true, ite_false]
+    · cases form <;> simp only [ofCounts, ite_eq_right hz]
   | sharedActions => rfl
   | separateActions => rfl
 
-/-- The outputs of a non-empty bundle with separate spends and outputs, in a value pool that
-is not in the second stage of closure: the real outputs plus the dummy outputs are
-`max o defaultPaddingMinimum`, for `o` real outputs. -/
-theorem outputs_ofCounts_spendsAndOutputs {closure : Closure} {s o : Nat}
-    (hne : 0 < s + o) (hclosure : closure ≠ .secondStage) (padding : BundlePadding) :
-    (ofCounts .spendsAndOutputs closure padding s o).realOutputs +
-        (ofCounts .spendsAndOutputs closure padding s o).dummyOutputs =
+/-- The outputs of a non-empty bundle with separate spends and outputs, in a form `padded`: the real
+outputs plus the dummy outputs are `max o defaultPaddingMinimum`, for `o` real outputs. -/
+theorem outputs_ofCounts_spendsAndOutputs_padded {s o : Nat}
+    (hne : 0 < s + o) (padding : BundlePadding) :
+    (ofCounts .spendsAndOutputs .padded padding s o).realOutputs +
+        (ofCounts .spendsAndOutputs .padded padding s o).dummyOutputs =
       max o defaultPaddingMinimum := by
-  rw [ofCounts_spendsAndOutputs hne hclosure]
+  rw [ofCounts_spendsAndOutputs_padded hne]
   dsimp only
   omega
 
 /-- The spends of an action bundle are at most its actions. For an action style `style`, the
 spends `s` of the bundle are at most its logical actions. -/
 theorem spends_le_logicalActions_of_action {style : BundleStyle}
-    (hstyle : style ≠ .spendsAndOutputs) (closure : Closure) (padding : BundlePadding)
-    (s o : Nat) : s ≤ (ofCounts style closure padding s o).logicalActions := by
+    (hstyle : style ≠ .spendsAndOutputs) (form : BundleForm) (padding : BundlePadding)
+    (s o : Nat) : s ≤ (ofCounts style form padding s o).logicalActions := by
   cases style with
   | spendsAndOutputs => exact absurd rfl hstyle
   | sharedActions => exact Nat.le_trans (Nat.le_max_left s o) (padding.le_actions _)
@@ -298,8 +283,8 @@ theorem spends_le_logicalActions_of_action {style : BundleStyle}
 /-- The real outputs of an action bundle are at most its actions. For an action style `style`,
 the real outputs `o` of the bundle are at most its logical actions. -/
 theorem realOutputs_le_logicalActions_of_action {style : BundleStyle}
-    (hstyle : style ≠ .spendsAndOutputs) (closure : Closure) (padding : BundlePadding)
-    (s o : Nat) : o ≤ (ofCounts style closure padding s o).logicalActions := by
+    (hstyle : style ≠ .spendsAndOutputs) (form : BundleForm) (padding : BundlePadding)
+    (s o : Nat) : o ≤ (ofCounts style form padding s o).logicalActions := by
   cases style with
   | spendsAndOutputs => exact absurd rfl hstyle
   | sharedActions => exact Nat.le_trans (Nat.le_max_right s o) (padding.le_actions _)
@@ -308,11 +293,11 @@ theorem realOutputs_le_logicalActions_of_action {style : BundleStyle}
 /-- The outputs of an action bundle: the real outputs plus the dummy outputs are the
 actions, which are the logical actions of the bundle. -/
 theorem outputs_ofCounts_action {style : BundleStyle} (hstyle : style ≠ .spendsAndOutputs)
-    (closure : Closure) (padding : BundlePadding) (s o : Nat) :
-    (ofCounts style closure padding s o).realOutputs +
-        (ofCounts style closure padding s o).dummyOutputs =
-      (ofCounts style closure padding s o).logicalActions := by
-  have ho := realOutputs_le_logicalActions_of_action hstyle closure padding s o
+    (form : BundleForm) (padding : BundlePadding) (s o : Nat) :
+    (ofCounts style form padding s o).realOutputs +
+        (ofCounts style form padding s o).dummyOutputs =
+      (ofCounts style form padding s o).logicalActions := by
+  have ho := realOutputs_le_logicalActions_of_action hstyle form padding s o
   cases style with
   | spendsAndOutputs => exact absurd rfl hstyle
   | sharedActions =>
@@ -322,22 +307,21 @@ theorem outputs_ofCounts_action {style : BundleStyle} (hstyle : style ≠ .spend
     simp only [ofCounts, ofActions] at ho ⊢
     omega
 
-/-- A bundle with separate spends and outputs, in a value pool in the second stage of
-closure, has no dummy output. -/
-theorem dummyOutputs_ofCounts_secondStage (padding : BundlePadding) (s o : Nat) :
-    (ofCounts .spendsAndOutputs .secondStage padding s o).dummyOutputs = 0 := by
-  rw [ofCounts_spendsAndOutputs_secondStage]
+/-- A bundle with separate spends and outputs, in the form `realOutputsOnly`, has no dummy output.
+-/
+theorem dummyOutputs_ofCounts_realOutputsOnly (padding : BundlePadding) (s o : Nat) :
+    (ofCounts .spendsAndOutputs .realOutputsOnly padding s o).dummyOutputs = 0 := by
+  rw [ofCounts_spendsAndOutputs_realOutputsOnly]
 
-/-- The logical actions of a bundle are the larger of its spends and its outputs with
-padding. For every style, closure state, padding, `s` spends and `o` real outputs, the logical
-actions of the layout are `max` of its spends and of its real outputs plus its dummy
-outputs. -/
-theorem logicalActions_ofCounts (style : BundleStyle) (closure : Closure)
+/-- The logical actions of a bundle are the larger of its spends and its outputs with padding. For
+every style, form, padding, `s` spends and `o` real outputs, the logical actions of the layout are
+`max` of its spends and of its real outputs plus its dummy outputs. -/
+theorem logicalActions_ofCounts (style : BundleStyle) (form : BundleForm)
     (padding : BundlePadding) (s o : Nat) :
-    (ofCounts style closure padding s o).logicalActions =
-      max (ofCounts style closure padding s o).spends
-        ((ofCounts style closure padding s o).realOutputs +
-          (ofCounts style closure padding s o).dummyOutputs) := by
+    (ofCounts style form padding s o).logicalActions =
+      max (ofCounts style form padding s o).spends
+        ((ofCounts style form padding s o).realOutputs +
+          (ofCounts style form padding s o).dummyOutputs) := by
   cases style with
   | spendsAndOutputs =>
     by_cases hz : s = 0 ∧ o = 0
@@ -346,26 +330,27 @@ theorem logicalActions_ofCounts (style : BundleStyle) (closure : Closure)
       subst ho
       rfl
     · have hne : 0 < s + o := by omega
-      by_cases hc : closure = .secondStage
-      · subst hc
-        rw [ofCounts_spendsAndOutputs_secondStage]
+      cases form with
+      | realOutputsOnly =>
+        rw [ofCounts_spendsAndOutputs_realOutputsOnly]
         dsimp only
         omega
-      · rw [ofCounts_spendsAndOutputs hne hc]
+      | padded =>
+        rw [ofCounts_spendsAndOutputs_padded hne]
         dsimp only
         omega
   | sharedActions =>
-    have hs := spends_le_logicalActions_of_action (style := .sharedActions) (by decide) closure
+    have hs := spends_le_logicalActions_of_action (style := .sharedActions) (by decide) form
       padding s o
     have ho := realOutputs_le_logicalActions_of_action (style := .sharedActions) (by decide)
-      closure padding s o
+      form padding s o
     simp only [ofCounts, ofActions] at hs ho ⊢
     omega
   | separateActions =>
-    have hs := spends_le_logicalActions_of_action (style := .separateActions) (by decide) closure
+    have hs := spends_le_logicalActions_of_action (style := .separateActions) (by decide) form
       padding s o
     have ho := realOutputs_le_logicalActions_of_action (style := .separateActions) (by decide)
-      closure padding s o
+      form padding s o
     simp only [ofCounts, ofActions] at hs ho ⊢
     omega
 
@@ -373,40 +358,40 @@ theorem logicalActions_ofCounts (style : BundleStyle) (closure : Closure)
 
 /-- The ZIP 218 number of a bundle is at least its spends: with `s` spends and `o` real
 outputs, `s` is at most the ZIP 218 number, for every padding. -/
-theorem spends_le_zip218Count_ofCounts (style : BundleStyle) (closure : Closure)
+theorem spends_le_zip218Count_ofCounts (style : BundleStyle) (form : BundleForm)
     (padding : BundlePadding) (s o : Nat) :
-    s ≤ (ofCounts style closure padding s o).zip218Count := by
+    s ≤ (ofCounts style form padding s o).zip218Count := by
   cases style with
   | spendsAndOutputs =>
     by_cases hz : s = 0 ∧ o = 0
     · omega
     · have hne : 0 < s + o := by omega
-      by_cases hc : closure = .secondStage
-      · subst hc
-        rw [ofCounts_spendsAndOutputs_secondStage]
+      cases form with
+      | realOutputsOnly =>
+        rw [ofCounts_spendsAndOutputs_realOutputsOnly]
         dsimp only
         omega
-      · rw [ofCounts_spendsAndOutputs hne hc]
+      | padded =>
+        rw [ofCounts_spendsAndOutputs_padded hne]
         dsimp only
         omega
   | sharedActions =>
     rw [zip218Count_eq_logicalActions_of_action (by decide)]
-    exact spends_le_logicalActions_of_action (by decide) closure padding s o
+    exact spends_le_logicalActions_of_action (by decide) form padding s o
   | separateActions =>
     rw [zip218Count_eq_logicalActions_of_action (by decide)]
-    exact spends_le_logicalActions_of_action (by decide) closure padding s o
+    exact spends_le_logicalActions_of_action (by decide) form padding s o
 
 /-- When a builder pads the outputs of a bundle, the ZIP 218 number of the bundle is at
 least its spends plus `defaultPaddingMinimum`, or the bundle is empty. With `s` spends and
 `o` real outputs, `s` is at most the ZIP 218 number minus `defaultPaddingMinimum`. -/
-theorem spends_le_zip218Count_sub_ofCounts {style : BundleStyle} {closure : Closure}
-    (hpads : style.padsOutputs closure = true) (padding : BundlePadding) (s o : Nat) :
-    s ≤ (ofCounts style closure padding s o).zip218Count - defaultPaddingMinimum := by
-  obtain ⟨hstyle, hc⟩ := (BundleStyle.padsOutputs_eq_true_iff style closure).mp hpads
-  subst hstyle
+theorem spends_le_zip218Count_sub_ofCounts {style : BundleStyle} {form : BundleForm}
+    (hpads : style.padsOutputs form = true) (padding : BundlePadding) (s o : Nat) :
+    s ≤ (ofCounts style form padding s o).zip218Count - defaultPaddingMinimum := by
+  obtain ⟨rfl, rfl⟩ := (BundleStyle.padsOutputs_eq_true_iff style form).mp hpads
   by_cases hz : s = 0 ∧ o = 0
   · omega
-  · rw [ofCounts_spendsAndOutputs (by omega) hc]
+  · rw [ofCounts_spendsAndOutputs_padded (by omega)]
     dsimp only
     omega
 

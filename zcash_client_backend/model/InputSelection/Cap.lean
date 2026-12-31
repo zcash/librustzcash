@@ -8,11 +8,14 @@ This module defines the cap of a value pool (`Limits.cap`), from the limit of it
 class (`Limits.transparentCap`), from the byte budget and from the size bound, for the limits of the
 module `InputSelection.Limits`.
 
-The cap of a value pool is an upper bound on the spend count of that value pool in every
-layout within the limits (`Limits.counts_le_cap`). The wallet passes the cap to its
-storage as the greatest length of a list of notes. The cap does not depend on the outputs,
-on the other bundles, or on the paddings of the layout context (`Limits.cap_withPadding`). A
-layout whose spend counts are at most the caps can still break a limit.
+The cap of a value pool is an upper bound on the spend count of that value pool in every layout
+within the limits, for a size estimate that covers the spends (`LayoutContext.EstimateCoversSpends`)
+and a positive number of bytes for each spend of the value pool (`Limits.counts_le_cap`). The bound
+from the limit of the bundle alone needs neither condition (`Limits.counts_le_bundleCap`). The
+wallet passes the cap to its storage as the greatest length of a list of notes. The cap does not
+depend on the outputs, on the other bundles, or on the paddings of the layout context
+(`Limits.cap_withPadding`). A layout whose spend counts are at most the caps can still break a
+limit.
 
 The cap of a transparent input class is an upper bound on the spend count of that class in every
 layout within the limits, for a class with a positive size and a size estimate that covers the
@@ -26,15 +29,19 @@ namespace Limits
 
 /-! ## The cap -/
 
-/-- The cap of a value pool from the limit of its bundle. The argument `limits` is the
-limits, `lctx` is the layout context, `closures` is the closure state of each value
-pool, and `x` is the value pool. When a builder pads the outputs of the bundle of `x`
-(`BundleStyle.padsOutputs`), the result is `limits.bundleLimit x - defaultPaddingMinimum`,
+/-- The cap of a value pool from the limit of its bundle. The argument `limits` is the limits,
+`lctx` is the layout context, `closures` is the closure state of each value pool, and `x` is the
+value pool. When a builder pads the outputs of the bundle of `x` in every transaction
+(`BundleStyle.alwaysPadsOutputs`), the result is `limits.bundleLimit x - defaultPaddingMinimum`,
 which is 0 when the limit is less than `defaultPaddingMinimum`. Otherwise the result is
-`limits.bundleLimit x`. -/
+`limits.bundleLimit x`, for one of two reasons. A bundle with separate spends and outputs can then
+be without dummy outputs, and its ZIP 218 number is then its spends plus its real outputs. The ZIP
+218 number of an action bundle is its number of actions, each action counts once, and a bundle with
+`s` spends can have `s` actions. In the first stage of closure, a transaction without an input from
+outside `x` can break the limit with fewer spends than the cap. -/
 def bundleCap (limits : Limits) (lctx : LayoutContext) (closures : PoolClosures)
     (x : Pool) : Nat :=
-  if (lctx.style x).padsOutputs (closures x) then
+  if (lctx.style x).alwaysPadsOutputs (closures x) then
     limits.bundleLimit x - defaultPaddingMinimum
   else
     limits.bundleLimit x
@@ -69,13 +76,15 @@ theorem counts_le_bundleCap {limits : Limits} {lctx : LayoutContext} {ctx : Rule
     counts (.notes x) ≤ limits.bundleCap lctx ctx.closures x := by
   rw [LayoutContext.layout_apply] at h
   unfold bundleCap
-  by_cases hpads : (lctx.style x).padsOutputs (ctx.closures x) = true
+  by_cases hpads : (lctx.style x).alwaysPadsOutputs (ctx.closures x) = true
   · rw [ite_eq_left hpads]
-    have hle := BundleLayout.spends_le_zip218Count_sub_ofCounts hpads (lctx.padding x)
+    have hform : (lctx.style x).padsOutputs (lctx.form ctx counts x) = true :=
+      (BundleStyle.alwaysPadsOutputs_eq_true_iff _ _).mp hpads _
+    have hle := BundleLayout.spends_le_zip218Count_sub_ofCounts hform (lctx.padding x)
       (counts (.notes x)) (ctx.payouts.outputCountIn m.destination x)
     omega
   · rw [ite_eq_right hpads]
-    have hle := BundleLayout.spends_le_zip218Count_ofCounts (lctx.style x) (ctx.closures x)
+    have hle := BundleLayout.spends_le_zip218Count_ofCounts (lctx.style x) (lctx.form ctx counts x)
       (lctx.padding x) (counts (.notes x)) (ctx.payouts.outputCountIn m.destination x)
     omega
 

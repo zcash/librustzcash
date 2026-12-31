@@ -49,6 +49,17 @@ theorem sumPools_le_sumPools {f g : Pool → Nat} (h : ∀ x, f x ≤ g x) :
     sumPools f ≤ sumPools g :=
   ListSum.sum_map_le_sum_map h Pool.all
 
+/-- If `f y ≤ g y` for every value pool `y` other than `x`, then the sum of `f` over the value pools
+other than `x` is at most the sum of `g` over them. -/
+theorem sumExcept_le_sumExcept {f g : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → f y ≤ g y) :
+    sumExcept f x ≤ sumExcept g x :=
+  sumPools_le_sumPools fun y => by
+    by_cases hy : y = x
+    · rw [ite_eq_left hy, ite_eq_left hy]
+      exact Nat.le_refl 0
+    · rw [ite_eq_right hy, ite_eq_right hy]
+      exact h y hy
+
 /-- If `f y = g y` for every value pool `y` other than `x`, then the sum of `f` over the
 value pools other than `x` equals the sum of `g` over those value pools. -/
 theorem sumExcept_congr {f g : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → f y = g y) :
@@ -105,6 +116,35 @@ other than `k` is 0, then so is the sum of `g` over them. -/
 theorem sumClassesExcept_eq_zero_of_imp {f g : InputClass → Nat} {k : InputClass}
     (h : ∀ j, f j = 0 → g j = 0) (hf : sumClassesExcept f k = 0) : sumClassesExcept g k = 0 :=
   sumClassesExcept_eq_zero fun j hj => h j ((sumClassesExcept_eq_zero_iff f k).mp hf j hj)
+
+/-- If `f j = g j` for every input class `j` other than `k`, then the sums of `f` and of `g` over
+the input classes other than `k` are equal. -/
+theorem sumClassesExcept_congr {f g : InputClass → Nat} {k : InputClass}
+    (h : ∀ j, j ≠ k → f j = g j) : sumClassesExcept f k = sumClassesExcept g k :=
+  ListSum.sum_map_ite_congr h InputClass.all
+
+/-- If `f j ≤ g j` for every input class `j`, then the sum of `f` over the input classes other than
+`k` is at most the sum of `g` over them. -/
+theorem sumClassesExcept_le_sumClassesExcept {f g : InputClass → Nat} (h : ∀ j, f j ≤ g j)
+    (k : InputClass) : sumClassesExcept f k ≤ sumClassesExcept g k :=
+  sumClasses_le_sumClasses fun j => by
+    by_cases hj : j = k
+    · rw [ite_eq_left hj, ite_eq_left hj]
+      exact Nat.le_refl 0
+    · rw [ite_eq_right hj, ite_eq_right hj]
+      exact h j
+
+/-- For two functions with the same sources, the sum over the input classes other than `k` is
+positive for both functions or for neither. For spend counts, the two sets of inputs both have an
+input from outside the input class `k`, or both have none. -/
+theorem SameSources.sumClassesExcept_pos_iff {f g : InputClass → Nat} (h : SameSources f g)
+    (k : InputClass) : 0 < sumClassesExcept f k ↔ 0 < sumClassesExcept g k := by
+  have hzero : ∀ j, f j = 0 ↔ g j = 0 := fun j => by
+    have := h j
+    omega
+  rw [Nat.pos_iff_ne_zero, Nat.pos_iff_ne_zero, ne_eq, ne_eq, sumClassesExcept_eq_zero_iff,
+    sumClassesExcept_eq_zero_iff]
+  exact not_congr (forall_congr' fun j => imp_congr_right fun _ => hzero j)
 
 /-- If `g` equals `f` at every input class other than `k`, and `g k = f k + v`, then the sum of
 `g` over all input classes is the sum of `f` over all input classes plus `v`. -/
@@ -174,12 +214,19 @@ theorem le_addOne (counts : SpendCounts) (k j : InputClass) : counts j ≤ count
   rw [addMany_zero] at h
   exact h
 
-/-- With more further spends in a source class, the source classes stay the same. Let
-`0 < counts k`, and let `i ≤ n`. Then `counts.addMany k i` is at most `counts.addMany k n`, with the
-same source classes. -/
-theorem leSameSources_addMany {counts : SpendCounts} {k : InputClass} (hpos : 0 < counts k)
-    {i n : Nat} (h : i ≤ n) : LeSameSources (counts.addMany k i) (counts.addMany k n) :=
-  .update (Nat.lt_of_lt_of_le hpos (Nat.le_add_right _ _)) (Nat.add_le_add_left h _) counts k
+/-- With one more spend in the input class `k`, the sum of the spend counts over the input classes
+other than `k` stays the same. -/
+theorem sumClassesExcept_addOne_self (counts : SpendCounts) (k : InputClass) :
+    sumClassesExcept (counts.addOne k) k = sumClassesExcept counts k :=
+  sumClassesExcept_congr fun _ hj => addOne_of_ne hj counts
+
+/-- With more further spends in the input class `k`, the source classes stay the same, when `k` is a
+source class with the lower number of further spends. Let `0 < counts k + i`, and let `i ≤ n`. Then
+`counts.addMany k i` is at most `counts.addMany k n`, with the same source classes. -/
+theorem leSameSources_addMany {counts : SpendCounts} {k : InputClass} {i n : Nat}
+    (hpos : 0 < counts k + i) (h : i ≤ n) :
+    LeSameSources (counts.addMany k i) (counts.addMany k n) :=
+  .update hpos (Nat.add_le_add_left h _) counts k
 
 /-- With one more spend in a source class, the source classes stay the same: if `0 < counts k`, then
 `counts` is at most `counts.addOne k`, with the same source classes. -/

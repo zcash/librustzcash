@@ -4,23 +4,22 @@ import InputSelection.Examples.Fixtures
 /-!
 # Examples for the fee rules and the mode fee
 
-The fees of the ZIP 317 rule and of a fixed rule for a few numbers of logical actions; the
-minimum fee with the cap `maxSurplusToFee`, and the cap of a fixed rule against the cap of
-the standard rule; the mode fee of a context with the closure states from NU8 for Ironwood
-spends with one and with two change outputs; the first spend of an empty bundle next to
-one more spend in a source value pool; a rule with more grace actions than the padding of
-a bundle, with and without transparent outputs; the checked mode
-fee at the boundary of the range, with `balanceInModeUnder`; and one more note in a source
-value pool. The root module `InputSelection` and the model modules import no example
-module. `lake build` checks every example module.
--/
+The fees of the ZIP 317 rule and of a fixed rule for a few numbers of logical actions; the minimum
+fee with the cap `maxSurplusToFee`, and the cap of a fixed rule against the cap of the standard
+rule; the mode fee of a context with the closure states from NU8 for Ironwood spends with one and
+with two change outputs; the first spend of an empty bundle next to one more spend in a source value
+pool; a rule with more grace actions than the padding of a bundle, with and without transparent
+outputs; a mode fee that falls with a first spend; the checked mode fee at the boundary of the
+range, with `balanceInModeUnder`; and one more note in a source value pool. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module. -/
 
 namespace InputSelection.Examples.FeeCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (ironwoodOne ironwoodSplit countsOf ironwoodCounts ironwoodCandidate nu8Context stylesFromNU6_3
-    partialContext nu8Layout fee5000Context zat oneNoteInputs)
+  (fromNU6_3 ironwoodOne ironwoodSplit countsOf ironwoodCounts ironwoodCandidate nu8Context
+    stylesFromNU6_3 partialContext nu8Layout fee5000Context zat oneNoteInputs)
 
 /-! ## The fee of a rule -/
 
@@ -112,31 +111,36 @@ example :
 
 /-! ## One more spend -/
 
-/-- The first spend of an empty bundle next to one more spend in a source value pool, with
-the marginal fee 5,000. From three Ironwood spends, a first Sapling spend adds 2 logical
-actions, because the builder pads the Sapling outputs to 2: the mode fee is 10,000 more,
-twice the floor. A fourth Ironwood spend adds 1 logical action: the mode fee is 5,000
-more, the floor. -/
+/-- The first spend of an empty bundle next to one more spend in a source value pool, with the
+marginal fee 5,000. With Sapling open, from three Ironwood spends, a first Sapling spend adds 2
+logical actions, because the builder pads the Sapling outputs to 2: the mode fee is 10,000 more,
+twice the floor. In the first stage of closure, the Ironwood spends are inputs from outside Sapling,
+the Sapling bundle has no output, and a first Sapling spend adds 1 logical action: the mode fee is
+5,000 more, the floor. A fourth Ironwood spend adds 1 logical action too. -/
 example :
     nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
         (ironwoodCounts 3) =
         15_000 ∧
-      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
+      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8)
+        { nu8Context with closures := fromNU6_3 } ironwoodOne
         ((ironwoodCounts 3).addOne (.notes .sapling)) = 25_000 ∧
+      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
+        ((ironwoodCounts 3).addOne (.notes .sapling)) = 20_000 ∧
       nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
         ((ironwoodCounts 3).addOne (.notes .ironwood)) = 20_000 := by
   decide
 
-/-- The first spend of a value pool whose bundle is not empty costs at most the floor. With
-one Sapling spend and no Ironwood spend, the Ironwood bundle holds the payment and the
-change output. A first Ironwood spend shares an action with an output, and the mode fee
-does not change. -/
+/-- The first spend of a value pool whose bundle is not empty costs at most the floor. With one
+Sapling spend and no Ironwood spend, the Ironwood bundle holds the payment and the change output. A
+first Ironwood spend and an output share an action. The spend is also the first input from outside
+Sapling, which is in the first stage of closure, so a builder adds no dummy output to the Sapling
+bundle, and the bundle has one logical action in place of two. The mode fee falls by 5,000. -/
 example :
     nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne (countsOf 1 0
         0) =
         20_000 ∧
       nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
-        ((countsOf 1 0 0).addOne (.notes .ironwood)) = 20_000 := by
+        ((countsOf 1 0 0).addOne (.notes .ironwood)) = 15_000 := by
   decide
 
 /-- A ZIP 317 rule with the marginal fee 1,000 and 5 grace actions. With one, two, three
@@ -158,7 +162,7 @@ actions and the standard rates from NU8. Without transparent outputs, a transact
 Ironwood spend has 2 logical actions, below the grace actions, and a first Sapling spend leaves the
 mode fee at 5,000. With three transparent outputs of 34 bytes (`threeOutputContext`), the
 transparent part has 3 output actions, and the same transaction has 5 logical actions. A first
-Sapling spend then adds 2 logical actions, and the mode fee is 2,000 more, twice the floor. -/
+Sapling spend then adds 1 logical action, and the mode fee is 1,000 more, the floor. -/
 example :
     nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne (ironwoodCounts
         1) =
@@ -168,7 +172,7 @@ example :
       nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) threeOutputContext ironwoodOne
         (ironwoodCounts 1) = 5_000 ∧
       nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) threeOutputContext ironwoodOne
-        ((ironwoodCounts 1).addOne (.notes .sapling)) = 7_000 := by
+        ((ironwoodCounts 1).addOne (.notes .sapling)) = 6_000 := by
   decide
 
 /-- The context `nu8Context` with a transparent payment of 20,000 with an output of 34 bytes, and
@@ -204,15 +208,15 @@ example :
   rw [FeeRule.standard, FeeRule.transparentActions_zip317]
   decide
 
-/-- With the standard 2 grace actions, a transaction with shielded change in a value pool
-outside the second stage of closure is never below the grace actions. Its mode fee is the
-marginal fee times its total logical actions. -/
+/-- With the standard 2 grace actions, a transaction with shielded change in a bundle in the form
+`BundleForm.padded`, as every Ironwood bundle has it, is never below the grace actions. Its mode fee
+is the marginal fee times its total logical actions. -/
 example (counts : SpendCounts) :
     nu8Layout.modeFeeUnder (.standard 1_000 .standardFromNU8) nu8Context ironwoodOne counts =
       1_000 * (nu8Layout.layout nu8Context ironwoodOne counts).totalLogicalActions
         (.standard 1_000 .standardFromNU8) :=
   LayoutContext.modeFeeUnder_zip317_of_graceActions_le .standardFromNU8 (lctx := nu8Layout)
-    (y := .ironwood) (fun _ => Nat.le_refl _) (fun _ => Nat.le_refl _) (by decide) .one counts
+    (y := .ironwood) (counts := counts) (fun _ => Nat.le_refl _) (fun _ => Nat.le_refl _) rfl .one
 
 /-- A fixed rule with the fee 7,000: one more spend never changes the mode fee, also the
 first Sapling spend. -/

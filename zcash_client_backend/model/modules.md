@@ -393,7 +393,15 @@ number of actions of an action bundle for a padding (`BundlePadding.actions`) wi
 
 ### [`InputSelection/BundleStyle.lean`](InputSelection/BundleStyle.lean)
 
-- The styles of a bundle (`BundleStyle`, `BundleStyle.padsOutputs`).
+- The styles of a bundle (`BundleStyle`) and its forms (`BundleForm`).
+- The form for a style, a closure state and the number of inputs from outside the value pool
+  (`BundleStyle.form`), with its values for an action bundle, for an open value pool, and in the
+  first stage of closure without an input from outside (`BundleStyle.form_of_action`,
+  `BundleStyle.form_notClosed`, `BundleStyle.form_firstStage_zero`). It depends on that number only
+  through whether it is positive (`BundleStyle.form_congr`), and more inputs from outside add no
+  dummy output (`BundleStyle.form_eq_padded_of_le`).
+- Whether a builder pads the outputs of a bundle in a form (`BundleStyle.padsOutputs`), and in every
+  transaction (`BundleStyle.alwaysPadsOutputs`, `BundleStyle.alwaysPadsOutputs_eq_true_iff`).
 - Whether a builder must build a bundle with its outputs enabled (`outputsEnabled`).
 - Whether a builder takes a padding argument for a style (`BundleStyle.takesPadding`).
 - Whether a padding requires a bundle of a style (`BundleStyle.requiresBundle`).
@@ -401,7 +409,7 @@ number of actions of an action bundle for a padding (`BundlePadding.actions`) wi
 
 ### [`InputSelection/BundleLayout.lean`](InputSelection/BundleLayout.lean)
 
-The layout of one bundle (`BundleLayout`) as a function of its counts and its padding
+The layout of one bundle (`BundleLayout`) as a function of its form, its counts and its padding
 (`BundleLayout.ofCounts`), the numbers of each style with the empty bundle that a padding requires
 (`BundleLayout.ofCounts_zero_zero_of_required`), and the logical actions as the larger of the spends
 and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
@@ -410,13 +418,14 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
 
 - The comparison of the numbers of two bundle layouts (`BundleLayout.NumbersLe`).
 - The theorem that the numbers of a bundle do not fall when its counts grow
-  (`BundleLayout.numbersLe_ofCounts`).
+  (`BundleLayout.numbersLe_ofCounts`), and that the numbers without dummy outputs are at most those
+  with them, for the same counts (`BundleLayout.numbersLe_realOutputsOnly_padded`).
 - The change of the numbers with one more spend (`BundleLayout.logicalActions_ofCounts_succ_le` and
   the lemmas after it).
 - The logical actions that the first spend adds to a bundle without spends and real outputs
   (`BundleLayout.firstSpendActions`) with the bound on one more spend for every padding
   (`BundleLayout.logicalActions_ofCounts_succ_le_firstSpend`).
-- The least logical actions of a non-empty bundle outside the second stage of closure
+- The least logical actions of a non-empty bundle in the form `BundleForm.padded`
   (`BundleLayout.padding_le_logicalActions_ofCounts`).
 - One more spend in a non-empty bundle adds no logical action or one
   (`BundleLayout.logicalActions_ofCounts_succ_eq_or`), and the condition under which it adds one for
@@ -436,6 +445,10 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
 - The layout context (`LayoutContext`) with the padding of each value pool (`LayoutContext.padding`)
   and the size of a transparent input of each kind and size slot (`LayoutContext.inputSize`,
   `LayoutContext.classSize`).
+- The form of the bundle of each value pool for the spend counts (`LayoutContext.form`), which is
+  the same for two spend counts with the same source classes
+  (`LayoutContext.form_eq_of_sameSources`) and is `BundleForm.padded` for fewer inputs when it is
+  for more (`LayoutContext.form_eq_padded_of_counts_le`).
 - The layout function (`LayoutContext.layout`) with its transparent part
   (`LayoutContext.transparentPart`) and the projections of the transparent part
   (`LayoutContext.layout_transparent_inputs`, `LayoutContext.layout_transparent_inputSize`,
@@ -464,17 +477,26 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
 - The theorems about the layout that use the rules and the guarantees of the context:
   - The condition that no bundle with separate actions holds a payment
     (`LayoutContext.NoPaymentInSeparateActions`).
+  - The form under rule V2: a bundle in the form `BundleForm.realOutputsOnly` has no output
+    (`LayoutContext.outputCountIn_eq_zero_of_realOutputsOnly`,
+    `LayoutContext.layout_of_realOutputsOnly`), and the bundle of a shielded change has the form
+    `BundleForm.padded` (`LayoutContext.form_eq_padded_of_changePool`).
   - The layout of value pools in the second stage of closure, not usable and not active, the last
     two for a padding that does not require the bundle (`LayoutContext.layout_notUsable`,
     `LayoutContext.layout_notActive`).
 
 ### [`InputSelection/LayoutSpend.lean`](InputSelection/LayoutSpend.lean)
 
+- With one more input of a class, the numbers of the bundles of the other value pools do not rise
+  (`LayoutContext.layout_addOne_numbersLe`), and the bundles stay the same when the forms do
+  (`LayoutContext.layout_addOne_of_ne`), as for a source class (`LayoutContext.form_addOne_of_pos`).
 - The change of the numbers of a transaction with one more spend in one value pool
-  (`LayoutContext.logicalActions_layout_addOne` and the lemmas after it), with the transparent part
-  unchanged (`LayoutContext.layout_transparent_addOne_notes`).
-- The least shielded logical actions of a transaction with shielded change outside the second stage
-  of closure (`LayoutContext.padding_le_logicalActions_layout`).
+  (`LayoutContext.logicalActions_layout_addOne`, when the forms stay the same, and the upper bounds
+  `LayoutContext.logicalActions_layout_addOne_add_le` and
+  `LayoutContext.zip218Total_layout_addOne_add_le`, with the lemmas after them), with the
+  transparent part unchanged (`LayoutContext.layout_transparent_addOne_notes`).
+- The least shielded logical actions of a transaction with shielded change in a bundle in the form
+  `BundleForm.padded` (`LayoutContext.padding_le_logicalActions_layout`).
 - The logical actions that the first spend adds to the bundle of a value pool
   (`LayoutContext.firstSpendActions`) with the bound on one more spend for every padding
   (`LayoutContext.logicalActions_layout_addOne_le_firstSpend`,
@@ -496,7 +518,8 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
   output (`LayoutContext.layout_of_required`), with its actions in the logical actions and in the
   sum of the ZIP 218 numbers of the transaction (`LayoutContext.logicalActions_layout_of_required`,
   `LayoutContext.zip218Total_layout_of_required`).
-- The first spend of such a bundle, which changes neither the logical actions nor the mode fee
+- The first spend of such a bundle, which changes neither the logical actions nor the mode fee when
+  the forms of the bundles stay the same, and raises neither in any case
   (`LayoutContext.logicalActions_layout_addOne_of_required`,
   `LayoutContext.modeFeeUnder_addOne_of_required`).
 
@@ -575,8 +598,6 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
     not fall when a spend count grows and the source classes stay the same, or when the number of
     change outputs grows (`LayoutContext.modeFeeUnder_le_of_counts_le`,
     `LayoutContext.modeFeeUnder_le_of_count_le`).
-  - It does not fall with further spends in one input class, also from the first input of the class,
-    for the layout of the model (`LayoutContext.modeFeeUnder_addMany_le_addMany`).
   - One more spend in a source value pool costs at most the floor
     (`LayoutContext.modeFeeUnder_addOne_le_of_pos`).
 - It also holds the mode fee with the first spend of an empty bundle for every padding
@@ -593,8 +614,10 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
 ### [`InputSelection/ClassFloor.lean`](InputSelection/ClassFloor.lean)
 
 - The layout with one more input of a transparent input class
-  (`LayoutContext.layout_shielded_addOne_transparent`, `LayoutContext.layout_transparent_addOne`)
-  and its transparent input bytes (`LayoutContext.layout_totalInputBytes_addOne`).
+  (`LayoutContext.layout_shielded_addOne_transparent`, when the forms of the bundles stay the same,
+  `LayoutContext.logicalActions_layout_addOne_transparent_le`,
+  `LayoutContext.layout_transparent_addOne`) and its transparent input bytes
+  (`LayoutContext.layout_totalInputBytes_addOne`).
 - The mode fee with it under the ZIP 317 rule
   (`LayoutContext.modeFeeUnder_addOne_transparent_zip317`).
 - The floor of an input class (`LayoutContext.classFloor`, `LayoutContext.classFloor_notes`,
@@ -2668,13 +2691,12 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
   (`AdmitsFee.refl`), and with a mode fee that passes it at most that mode fee (`AdmitsFee.le`) and
   equal to it (`AdmitsFee.eq`).
 - Whether the mode fee with a number of further spends in an input class passes the fee test
-  (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`,
-  `SearchContext.sameModeFee_zero_iff`, `SearchContext.sameModeFee_of_le`), the greatest such number
-  (`SearchContext.freeCount`) with its bound and, when 0 further spends pass, the initial segment of
-  the counts that pass (`SearchContext.freeCount_le`, `SearchContext.sameModeFee_iff_le_freeCount`,
-  `SearchContext.sameModeFee_freeCount_of_pos`, `SearchContext.sameModeFee_freeCount`).
-- The number 0 when 0 further spends pass and one further spend does not
-  (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`).
+  (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`), and the greatest such
+  number (`SearchContext.freeCount`) with its bound and its property (`SearchContext.freeCount_le`,
+  `SearchContext.sameModeFee_freeCount_of_pos`).
+- For numbers with an input of the class in the transaction, a number between two that pass also
+  passes (`SearchContext.sameModeFee_of_between`), and from a number that passes on, the numbers
+  that pass are those up to the greatest one (`SearchContext.sameModeFee_iff_le_freeCount`).
 
 ### [`InputSelection/FreeInputStep.lean`](InputSelection/FreeInputStep.lean)
 
@@ -2692,10 +2714,8 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
     candidate that passes the tests and pays at most the fee of the unswept proposal
     (`SearchContext.freeInputBalance?`, `SearchContext.freeInputBalance?_eq_some_iff`).
   - For any test, the search of one step (`SearchContext.keptSearch`, with
-    `SearchContext.keptSearch_eq_some_iff` and `SearchContext.keptSearch_eq_none_iff`), which is the
-    same without the fee test at each count when the kept proposal has the mode fee of the unswept
-    proposal (`SearchContext.keptSearch_eq_firstSome`), and the step on a proposal
-    (`SearchContext.freeInputStep`, `SearchContext.freeInputStep_of_some`,
+    `SearchContext.keptSearch_eq_some_iff` and `SearchContext.keptSearch_eq_none_iff`), and the step
+    on a proposal (`SearchContext.freeInputStep`, `SearchContext.freeInputStep_of_some`,
     `SearchContext.freeInputStep_of_none`), which leaves the notes of every value pool of another
     input class unchanged (`SearchContext.freeInputStep_notes_of_ne`).
 
@@ -3356,15 +3376,17 @@ functions for an all-funds request share (`AllFundsRequest.choiceOutcome`,
 ### [`InputSelection/Sums.lean`](InputSelection/Sums.lean)
 
 - Sums over the value pools (`sumPools`, `sumExcept`), with the sum of a sum of two functions over
-  the value pools (`sumPools_add`).
+  the value pools (`sumPools_add`) and the comparison of two sums over all value pools but one
+  (`sumExcept_le_sumExcept`).
 - Sums over the input classes (`sumClasses`, `sumClassesExcept`) with their lemmas
   (`sumClasses_eq_add_sumClassesExcept`, `le_sumClasses`, `sumClasses_le_sumClasses`,
   `sumClassesExcept_eq_zero`, `sumClassesExcept_eq_zero_iff`, `sumClassesExcept_eq_zero_of_imp`,
-  `sumClasses_eq_add_of_eq_add`).
+  `sumClasses_eq_add_of_eq_add`, `sumClassesExcept_congr`, `sumClassesExcept_le_sumClassesExcept`,
+  `SameSources.sumClassesExcept_pos_iff`).
 - Spend counts with one value for each input class (`SpendCounts`), with more spends in one input
   class (`SpendCounts.addMany`, `SpendCounts.addMany_self`, `SpendCounts.addMany_of_ne`,
   `SpendCounts.addMany_zero`, `SpendCounts.addMany_le_addMany`) and with one more
-  (`SpendCounts.addOne`, `SpendCounts.addOne_le_of_lt`).
+  (`SpendCounts.addOne`, `SpendCounts.addOne_le_of_lt`, `SpendCounts.sumClassesExcept_addOne_self`).
 - The same spend counts or less in some input class (`SpendCounts.eq_or_exists_lt_of_le`).
 - The spend counts in one input class alone (`SpendCounts.single`, with `SpendCounts.single_self`
   and `SpendCounts.single_of_ne`).
@@ -3504,9 +3526,9 @@ values for `n * d + a` and for a common factor (`ceilDiv_mul_add`, `ceilDiv_mul_
     `DownwardSearch.firstSome_eq_none_iff` and `DownwardSearch.firstSome_congr`).
   - The greatest count up to a bound that satisfies a predicate (`DownwardSearch.greatest`, with
     `Option.guard`), with its bound and its property (`DownwardSearch.greatest_le`,
-    `DownwardSearch.greatest_spec_of_pos`, `DownwardSearch.greatest_spec`,
-    `DownwardSearch.eq_false_of_greatest_lt`) and the initial segment of the counts with a predicate
-    that holds below each count at which it holds (`DownwardSearch.eq_true_iff_le_greatest`).
+    `DownwardSearch.greatest_spec_of_pos`, `DownwardSearch.eq_false_of_greatest_lt`) and the initial
+    segment of the counts with a predicate that holds below each count at which it holds
+    (`DownwardSearch.eq_true_iff_le_greatest`).
 - Both searches are compositions of the core functions `List.findSome?` and `List.find?` over the
   reversed range (`DownwardSearch.firstSome_eq_findSome?`, `DownwardSearch.greatest_eq_find?`).
 
@@ -3925,6 +3947,24 @@ dust action, two of them with a change memo, for a split and with a ZIP 233 amou
 
 ### Examples: Layout, limits and fees
 
+#### [`InputSelection/Examples/BundleFormCases.lean`](InputSelection/Examples/BundleFormCases.lean)
+
+- The form of a bundle for each style, each closure state and an input from outside, and the numbers
+  of a bundle with separate spends and outputs in the two forms.
+- The Sapling bundle, the mode fee and the sum of the ZIP 218 numbers of a transaction with one
+  Sapling note for each closure state of Sapling (`withSapling`, `valuesOf`), with another input for
+  the states in which a transaction can spend the note, and without a Sapling note while Sapling is
+  not active.
+- The Orchard and Ironwood bundles, which are the same for each closure state of Orchard.
+- The first Sapling spend beside Ironwood notes, by
+  `BundleLayout.firstSpendActions_spendsAndOutputs_realOutputsOnly`.
+- The form under rule V2, by `LayoutContext.layout_of_realOutputsOnly` and
+  `LayoutContext.form_eq_padded_of_changePool`.
+- A mode fee that falls with the first input from outside Sapling.
+- The caps for each closure state, and 299 Sapling notes that break the limit alone and not beside
+  an Ironwood note.
+- A Sapling output beside an input from outside, which rule V2 refuses.
+
 #### [`InputSelection/Examples/LayoutCases.lean`](InputSelection/Examples/LayoutCases.lean)
 
 - The styles of the bundles from NU5 until NU6.3 and from NU6.3.
@@ -3962,7 +4002,9 @@ dust action, two of them with a change memo, for a split and with a ZIP 233 amou
 - A transparent payment with the ephemeral output of ZIP 320 from the payouts to the fee
   (`zip320Context`).
 - The mode fee for Ironwood spends with one and with two change outputs.
-- The first spend of an empty bundle next to one more spend in a source value pool.
+- The first spend of an empty bundle next to one more spend in a source value pool, with Sapling
+  open and in the first stage of closure.
+- A mode fee that falls with a first Ironwood spend.
 - A rule with more grace actions than the padding of a bundle.
 - The checked mode fee at the boundary of the range with `balanceInModeUnder`.
 - An admissible candidate with `balanceInModeUnder`.
@@ -3974,11 +4016,11 @@ dust action, two of them with a change memo, for a split and with a ZIP 233 amou
 - An empty bundle that the padding requires with the fee and the ZIP 218 numbers of a transaction
   that has it.
 - The logical actions that the first spend adds for each padding.
-- An action bundle in the second stage of closure with another padding.
+- An action bundle without a real output for two paddings.
 - The cap of Ironwood under two paddings with a candidate at the cap.
 - Counterexamples for theorems whose hypothesis on the padding is left out.
 - The grace theorem with the minimum 0 and 1 grace action.
-- The first spend of a required bundle under every fee rule.
+- The first spend of a required bundle under every fee rule, and a mode fee that falls with it.
 
 #### [`InputSelection/Examples/PaddingSearchCases.lean`](InputSelection/Examples/PaddingSearchCases.lean)
 
@@ -4081,6 +4123,8 @@ actions in Ironwood, which is not active, and which fails the check of the requi
   - A member whose inputs pay exactly for the change output of the successor, which the wallet
     evaluates only as the all-notes candidate, so that a further note makes the request fail
     (`successorPayment`).
+  - A payment from a Sapling note and two Orchard notes with change in Ironwood, with the notes, the
+    fee and the change of the result.
   - A least covering count of 2.
   - A member with the surplus 0 that does not cover.
   - The theorem about the result of a family, instantiated for an exact payment.
@@ -4834,9 +4878,11 @@ sufficient count of the family by value with the outputs and without them.
   `twoPoolSearch`, each with its guarantees) and written-out note lists.
 - A bundle with separate actions with one spend and one change output, with no further spend under
   two grace actions and the free input under five grace actions or a padding with the minimum three.
-- The hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`.
-- The fee test at each count, for mode fees that fall and rise again, and a search of the model that
-  is the same without it.
+- The hypothesis of `SearchContext.sameModeFee_iff_le_freeCount` that a count passes, and an
+  instance.
+- A transaction with 4, 3, 3 and 4 logical actions for 0 to 3 free inputs (`skipSearch`), for which
+  the fee test passes at 0 and 3 alone, and a search that keeps no count where a search without the
+  fee test at each count returns 2.
 - One more spend in a bundle of each style, by the theorems of `BundleGrowth`, a bundle with
   separate actions with one real output and no spend, which has room for a spend, and the mode fee
   with a free input by `LayoutContext.modeFeeUnder_zip317_eq_iff`.

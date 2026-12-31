@@ -11,9 +11,10 @@ This module defines when two counts have the same sources (`SameSources`), and w
 most others with the same sources (`LeSameSources`). For two transactions, `LeSameSources` holds
 when the second has the inputs of the first or more, and no new source class. Within one attempt,
 the source classes are fixed. A comparison of two transactions with the hypothesis `LeSameSources`
-is for this case alone. With the first input of a class, the class is a new source class. The
-theorems on such an input have other hypotheses, for example
-`LayoutContext.modeFeeUnder_addMany_le_addMany` and `LayoutContext.totalInputBytes_layout_le`.
+is for this case alone. With the first input of a class, the class is a new source class. With that
+input, a builder can stop adding dummy outputs to the bundle of another value pool, and some numbers
+of the transaction can then fall. The transparent input bytes do not fall
+(`LayoutContext.totalInputBytes_layout_le`).
 
 The module holds these theorems: counts that are at most others have the same sources when each
 source of the greater counts is a source of the smaller ones (`LeSameSources.of_le`); the relation

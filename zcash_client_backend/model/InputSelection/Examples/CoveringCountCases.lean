@@ -28,6 +28,8 @@ The examples are:
 * a member that covers and that the wallet refuses, after which the search goes on;
 * a member whose inputs pay exactly for the change output of the successor, which the wallet
   evaluates when it is the all-notes candidate, and not beside a further note (`successorPayment`);
+* a payment from a Sapling note and two Orchard notes with change in Ironwood, for the same fixed
+  context;
 * the least covering count of a family (`SearchContext.IsLeastCoveringCount`), and the theorems
   about it, instantiated.
 
@@ -86,34 +88,35 @@ def largerPayments (action : DustAction) : SearchContext :=
       { (listedPayments action).settings with
         dustPolicy := { action := action, dustThreshold := 500 } } }
 
-/-- A surplus paid as fee. The notes are 20,000 in Sapling, and 24,300 and 10,000 in Ironwood. With
-one Ironwood note, the mode fee is 4,000 without a change output and 5,000 with one. The inputs of
-44,300 cover the payments of 40,000 and the mode fee without a change output, and the surplus is
+/-- A surplus paid as fee. The notes are 20,000 in Sapling, and 23,300 and 10,000 in Ironwood. With
+one Ironwood note, the mode fee is 3,000 without a change output and 4,000 with one. The inputs of
+43,300 cover the payments of 40,000 and the mode fee without a change output, and the surplus is
 300. The least covering count is 1. The least sufficient count with a change output is 2. The wallet
-evaluates the member with one Ironwood note first. Under `addDustToFee` it admits the surplus, and
-the transaction pays 4,300, with no change output. Under `reject` and `allowDustChange`, it refuses
-that member in both change modes. The result then has both Ironwood notes, and 9,300 of change. -/
+     evaluates the member with one Ironwood note first. Under `addDustToFee` it admits the surplus,
+     and the transaction pays 3,300, with no change output. Under `reject` and `allowDustChange`, it
+     refuses that member in both change modes. The result then has both Ironwood notes, and 9,300 of
+     change. -/
 example :
-    let lists := twoPoolLists 20_000 24_300 10_000
+    let lists := twoPoolLists 20_000 23_300 10_000
     let pay := fun action => (largerPayments action).proposeRequest lists noSplits none
     let withChange :=
-      spent 20_000 [note 24_300 0, note 10_000 1] ironwoodOne [zat 9_300] (zat 5_000)
+      spent 20_000 [note 23_300 0, note 10_000 1] ironwoodOne [zat 9_300] (zat 4_000)
     leastCounts (largerPayments .addDustToFee) lists = .ok [some 1, some 2] ∧
-      pay .addDustToFee = spent 20_000 [note 24_300 0] noChangeThenIronwood [] (zat 4_300) ∧
+      pay .addDustToFee = spent 20_000 [note 23_300 0] noChangeThenIronwood [] (zat 3_300) ∧
       pay .reject = withChange ∧ pay .allowDustChange = withChange := by
   decide
 
-/-- A fixed Sapling contribution of 10,000 with Ironwood notes of 14,500 and 1,500, for two payments
+/-- A fixed Sapling contribution of 10,000 with Ironwood notes of 13,500 and 1,500, for two payments
 of 10,000 and the policy dust threshold 1,000. The least covering count is 1, with the surplus 500.
 The least sufficient count with a change output is 2: all three notes would leave 1,000 of change
-after the mode fee 5,000. Under `addDustToFee`, the wallet evaluates the member with the count 1
-first. The transaction spends 24,500, pays 4,500 as fee, and has no change output. -/
+after the mode fee 4,000. Under `addDustToFee`, the wallet evaluates the member with the count 1
+first. The transaction spends 23,500, pays 3,500 as fee, and has no change output. -/
 example :
     let sc := listedPayments .addDustToFee
-    let lists := twoPoolLists 10_000 14_500 1_500
+    let lists := twoPoolLists 10_000 13_500 1_500
     leastCounts sc lists = .ok [some 1, some 2] ∧
       sc.proposeRequest lists noSplits none =
-        spent 10_000 [note 14_500 0] noChangeThenIronwood [] (zat 4_500) := by
+        spent 10_000 [note 13_500 0] noChangeThenIronwood [] (zat 3_500) := by
   decide
 
 /-! ## An exact payment -/
@@ -198,15 +201,15 @@ def orchardLists (notes : List Note) : SearchLists :=
   unlockedLists (notesOf [note 10_000 0] notes []) (notesOf [note 10_000 0] notes [])
 
 /-- A member that the wallet does not evaluate, although it would pass. The Orchard notes are
-35,300, 1,700 and 1,050, in this order by age and by value. No single value pool pays the payment
+34,300, 1,700 and 1,050, in this order by age and by value. No single value pool pays the payment
 and the fee, so no earlier attempt has a result, and the wallet comes to the attempt in Sapling and
-Orchard. With one or two Orchard notes, the mode fee is 5,000 without a change output and 7,000 with
-one in Ironwood. With three, it is 6,000 and 8,000.
+Orchard. With one or two Orchard notes, the mode fee is 4,000 without a change output and 6,000 with
+one in Ironwood. With three, it is 5,000 and 7,000.
 
-* With one Orchard note, the inputs of 45,300 cover, and the surplus 300 is refused.
-* With two, the inputs of 47,000 pay exactly for the change output of the successor, which would
-  hold 0. The wallet would admit the candidate without a change output, with the fee 7,000.
-* With three, the inputs of 48,050 leave 50 for the change output, below the policy dust threshold.
+* With one Orchard note, the inputs of 44,300 cover, and the surplus 300 is refused.
+* With two, the inputs of 46,000 pay exactly for the change output of the successor, which would
+  hold 0. The wallet would admit the candidate without a change output, with the fee 6,000.
+* With three, the inputs of 47,050 leave 50 for the change output, below the policy dust threshold.
 
 The least covering count is 1, and no member is sufficient with a change output. The wallet makes no
 search for a member whose inputs pay exactly for the change output of the successor. It evaluates
@@ -214,27 +217,46 @@ such a member only when a search returns its count, or as the all-notes candidat
 the members with one and with three Orchard notes alone, and the report is "change would be dust"
 with 50. -/
 example :
-    let lists := orchardLists [note 35_300 0, note 1_700 1, note 1_050 2]
+    let lists := orchardLists [note 34_300 0, note 1_700 1, note 1_050 2]
     successorPayment.familyLeastCounts lists generalSaplingOrchard (noteCountsOf 1 0 0) .orchard
         .byAge = .ok [some 1, none] ∧
       (successorPayment.severalSourceCandidates lists generalSaplingOrchard .orchard).map
         (fun notes => (notes .orchard).length) = [1, 1, 3] ∧
       successorPayment.candidateOutcome generalSaplingOrchard
-          (notesOf [note 10_000 0] [note 35_300 0, note 1_700 1] []) =
-        .passes noChangeThenIronwood { changeValues := [], feePaid := zat 7_000 } ∧
+          (notesOf [note 10_000 0] [note 34_300 0, note 1_700 1] []) =
+        .passes noChangeThenIronwood { changeValues := [], feePaid := zat 6_000 } ∧
       successorPayment.proposeRequest lists noSplits none =
         .ok (.failure (some (.changeWouldBeDust (zat 50) (some (zat 1_000))))) := by
   decide
 
 /-- The same request without the Orchard note of 1,050. The member with both Orchard notes is the
-all-notes candidate, and the payment succeeds with the fee 7,000 and no change output. -/
+all-notes candidate, and the payment succeeds with the fee 6,000 and no change output. -/
 example :
-    successorPayment.proposeRequest (orchardLists [note 35_300 0, note 1_700 1]) noSplits none =
+    successorPayment.proposeRequest (orchardLists [note 34_300 0, note 1_700 1]) noSplits none =
       .ok (.result
         { attempt := generalSaplingOrchard
-          notes := notesOf [note 10_000 0] [note 35_300 0, note 1_700 1] []
+          notes := notesOf [note 10_000 0] [note 34_300 0, note 1_700 1] []
           changeMode := noChangeThenIronwood
-          balance := { changeValues := [], feePaid := zat 7_000 } }) := by
+          balance := { changeValues := [], feePaid := zat 6_000 } }) := by
+  decide
+
+/-- A payment from two value pools with change in a third. The notes are 10,000 in Sapling, and
+35,300, 1,700 and 1,050 in Orchard. Sapling and Orchard are in the first stage of closure. With the
+Sapling note of 10,000 and the first two Orchard notes, the inputs are 47,000. The Sapling bundle
+has one spend and no output, the Orchard bundle has two actions, the Ironwood bundle of the change
+has two, and the transparent payment is one logical action. The transaction has 6 logical actions,
+with the mode fee 6,000. The change is 1,000, at least the policy dust threshold. The least
+sufficient count of the family is 2, and the wallet does not spend the Orchard note of 1,050. -/
+example :
+    let lists := orchardLists [note 35_300 0, note 1_700 1, note 1_050 2]
+    successorPayment.familyLeastCounts lists generalSaplingOrchard (noteCountsOf 1 0 0) .orchard
+        .byAge = .ok [some 1, some 2] ∧
+      successorPayment.proposeRequest lists noSplits none =
+        .ok (.result
+          { attempt := generalSaplingOrchard
+            notes := notesOf [note 10_000 0] [note 35_300 0, note 1_700 1] []
+            changeMode := ironwoodOne
+            balance := { changeValues := [zat 1_000], feePaid := zat 6_000 } }) := by
   decide
 
 /-! ## The theorems about the least covering count -/
