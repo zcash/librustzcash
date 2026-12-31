@@ -10,6 +10,78 @@ workspace.
 
 ## [Unreleased]
 
+## [0.16.0-pre.0] - 2026-12-31
+
+### Added
+- `zcash_address::unified`:
+  - `Zip273Fvk`, `Zip273FvkError` and `Zip273ScriptPattern`
+  - `Zip273IndexMapping`, `Zip273IndexMappingError` and `Zip273IndexRecord`
+  - `Fvk::Zip273`
+  - `MetadataItem::{BirthdayHeight, Zip273IndexMapping}`
+  - `MetadataTypecode::{BirthdayHeight, Zip273IndexMapping}`
+  - `ParseError::{BirthdayAfterExpiry, NotPermittedInAddress, InvalidZip273Fvk,
+    InvalidZip273IndexMapping, MissingZip273IndexMapping,
+    UnexpectedZip273IndexMapping}`
+  - `testing::{arb_zip273_index_mapping, arb_zip273_fvk, arb_zip273_single_key_fvk,
+    arb_zip273_unknown_pattern_fvk}` (under the `test-dependencies` feature)
+- `zcash_address::testing::{bech32_with_excess_padding, bech32_with_nonzero_padding}`
+
+### Changed
+- Migrated to `zcash_protocol 0.13.0-pre.0`.
+- MSRV is now 1.92.
+- The items of `zcash_address::unified` for ZIP 273 receivers are renamed:
+  - `PqP2shReceiver` -> `Zip273Receiver`
+  - `PqP2shReceivers` -> `Zip273Receivers`
+  - `PqScheme` -> `Zip273Scheme`
+  - `Receiver::PqP2sh` -> `Receiver::Zip273`
+  - `Ivk::PqP2sh` -> `Ivk::Zip273`
+  - `DataTypecode::PqP2sh` -> `DataTypecode::Zip273`
+  - `Typecode::PQ_P2SH` -> `Typecode::ZIP273`
+  - `ParseError::NotPermittedBesidePqP2sh` -> `ParseError::NotPermittedBesideZip273`
+  - `testing::{arb_pq_scheme, arb_pq_p2sh_receiver, arb_pq_p2sh_receivers,
+    arb_r2_pq_p2sh_address}` -> `testing::{arb_zip273_scheme,
+    arb_zip273_receiver, arb_zip273_receivers, arb_r2_zip273_address}`
+- `zcash_address::unified::Encoding::{decode, try_from_items}` interpret the ZIP 316
+  Viewing Key Birthday Height item (typecode `0xC0`):
+  - The typecode parses as `MetadataTypecode::BirthdayHeight` instead of
+    `MetadataTypecode::Unknown(0xC0)`.
+  - For a `Ufvk` or `Uivk`, `decode` returns `ParseError::InvalidMetadataLength` if
+    the data of the item is not 4 bytes. Both functions return
+    `ParseError::BirthdayAfterExpiry` if the birthday height is greater than the
+    expiry height.
+  - For an `Address`, `decode` omits the item from the result, and `try_from_items`
+    returns `ParseError::NotPermittedInAddress`.
+- `zcash_address::unified::Encoding::{decode, try_from_items}` interpret the ZIP 316
+  post-quantum viewing key items:
+  - In a Revision 2 `Ufvk`, an item of typecode `0x04` is an `Fvk::Zip273` instead
+    of an `Fvk::Unknown`. An item with invalid data is rejected with
+    `ParseError::InvalidZip273Fvk`.
+  - In a Revision 2 `Ufvk` or `Uivk`, a metadata item of typecode `0xE2` is a
+    `MetadataItem::Zip273IndexMapping`. Both functions previously returned
+    `ParseError::NotUnderstood` for this typecode. Copy this item whenever you copy
+    a viewing key: a key without it authorizes more addresses.
+  - A Revision 0 `Ufvk` or `Uivk` that holds an item of typecode `0x04` is rejected
+    with `ParseError::NotDefinedInRevision`. The item was previously returned as an
+    unknown item.
+  - A Revision 2 `Ufvk` that holds an item of typecode `0x04` is rejected with
+    `ParseError::NotPermittedBesideZip273` if it also holds an Orchard item and the
+    post-quantum item is for ZIP 48 threshold receivers.
+  - A Revision 2 `Uivk` can hold a Sapling item beside an `Ivk::Zip273`. Both
+    functions previously returned `ParseError::NotPermittedBesidePqP2sh`.
+  - A Revision 2 `Uivk` can hold a P2PKH or P2SH item beside an `Ivk::Zip273`, if it
+    also holds a `MetadataItem::Zip273IndexMapping`. Without the mapping, the error is
+    `ParseError::MissingZip273IndexMapping`. Both functions previously returned
+    `ParseError::NotPermittedBesidePqP2sh`. The same rule applies to a `Ufvk`.
+  - An `Address` that holds a metadata item of typecode `0xE2` is rejected with
+    `ParseError::NotPermittedInAddress` instead of `ParseError::NotUnderstood`.
+- `zcash_address::unified::Address::has_receiver_of_type` and
+  `zcash_address::ZcashAddress::can_receive_as`:
+  - return `true` for `PoolType::IRONWOOD` for an address that holds an Orchard
+    receiver;
+  - return `true` for `PoolType::LEGACY_TRANSPARENT` only for a P2PKH, P2SH or TEX
+    address, or an address that holds a P2PKH or P2SH receiver;
+  - return `true` for `PoolType::ZIP273_TRANSPARENT` only for an address that holds a
+    post-quantum P2SH receiver.
 ## [0.15.1] - 2026-12-16
 
 ### Added
