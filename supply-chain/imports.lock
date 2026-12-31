@@ -13,6 +13,10 @@ audited_as = "0.15.1"
 version = "0.27.0-pre.0"
 audited_as = "0.26.0"
 
+[[unpublished.zcash_client_sqlite]]
+version = "0.25.0-pre.0"
+audited_as = "0.24.0"
+
 [[unpublished.zcash_encoding]]
 version = "0.6.1"
 audited_as = "0.6.0"

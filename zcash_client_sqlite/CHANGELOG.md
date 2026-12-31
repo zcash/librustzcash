@@ -10,6 +10,107 @@ workspace.
 
 ## [Unreleased]
 
+## [0.25.0-pre.0] - 2026-12-31
+
+### Added
+- `zcash_client_sqlite::error`:
+  - `SqliteClientError::{AccountBirthdayAfterKeyBirthday, UnsupportedViewingKey,
+    UnsupportedViewingKeyItem}`
+  - `Zip48Error::{CosignerNotParticipant, InvalidStoredCosigner}`
+- `zcash_client_sqlite::pool_migration::sapling_ironwood`
+- `zcash_client_sqlite::wallet::init::WalletMigrator::pending_migrations`
+
+### Changed
+- Migrated to `zcash_protocol 0.13.0-pre.0`, `zcash_address 0.16.0-pre.0`,
+  `zcash_primitives 0.33.0-pre.0`, `zcash_keys 0.19.0-pre.0`, `pczt 0.12.0-pre.0`,
+  `zcash_client_backend 0.27.0-pre.0`, `zcash_pool_migration 0.4.0-pre.0`,
+  `sapling-crypto 0.10.1`, `rusqlite 0.42`, `schemerz-rusqlite 0.420`.
+- MSRV is now 1.92.
+- The following now require `P` to implement `zcash_protocol::zip315::Parameters` in
+  addition to `zcash_protocol::consensus::Parameters`. The network types of
+  `zcash_protocol` implement it. An application that defines its own network type must
+  implement it for that type.
+  - The implementations of `WalletRead`, `WalletTest` and `WalletWrite` for
+    `WalletDb<_, P, _, _>`
+  - `zcash_client_sqlite::wallet::init::init_wallet_db`
+  - `zcash_client_sqlite::wallet::init::WalletMigrator::init_or_migrate`
+  - `zcash_client_sqlite::zewif::import_wallet`
+- The default address of a new account has the default receivers of the epoch that
+  `zcash_protocol::zip315::Parameters::epoch` returns for the account birthday. On
+  Mainnet and Testnet, the default address of an account whose birthday is at or
+  after NU8 activation has no Sapling receiver, unless the viewing key of the
+  account has no Orchard item.
+- `zcash_client_sqlite::WalletDb::import_account_ufvk` now returns
+  `SqliteClientError::AccountBirthdayAfterKeyBirthday` if the supplied birthday
+  or the birthday retained on upgrade is later than the UFVK's birthday height.
+  Use the key's birthday height or an earlier height.
+- `zcash_client_sqlite::WalletDb` now returns an error when it imports or loads an
+  account whose UFVK holds a post-quantum P2SH item (typecode `0x04`). It previously
+  stored the account without the post-quantum receivers of that item. The error is
+  `SqliteClientError::UnsupportedViewingKeyItem`, or
+  `SqliteClientError::UnsupportedViewingKey` if `zcash_keys` cannot derive an incoming
+  viewing key from the UFVK.
+- The methods of `zcash_client_sqlite::pool_migration::orchard_ironwood::PoolMigrations`
+  take and return `zcash_pool_migration::engine::MigrationState<OrchardToIronwood>`.
+  Reading a migration fails with `Error::Corrupt` if a stored nullifier is not a
+  canonical Orchard nullifier.
+- For a transparent outpoint with the wrong pool, `OutputLockStore::lock_outputs`
+  returns `LockError::LockFailure` and `OutputLockStore::unlock_output` returns
+  `Ok(false)`.
+- The `output_pool` column of the `v_tx_outputs` view, and the `pool` column of the
+  `v_received_outputs` and `v_received_output_spends` views, hold `5` for a
+  post-quantum transparent output, where they held `0`. Code `0` now means a legacy
+  transparent output only. A migration changes the stored pool of each existing sent
+  post-quantum output to `5`.
+- The `v_migration_transactions` and `v_transactions_with_pending_migrations` views also
+  report the scheduled transactions of Sapling to Ironwood migrations. A transaction
+  that is not built yet, in the state `planned`, has no row. A transaction that spends a
+  note of the migration itself stays in that state until the note is mined, and can
+  return to it when the wallet is truncated, by a reorg or by a rewind on an unchanged
+  chain. `v_migration_transactions` has a new `crossing` column, which is
+  `orchard_ironwood` or `sapling_ironwood`: the submodule of
+  `zcash_client_sqlite::pool_migration` whose store reads the migration of the row.
+- Schema: a migration renames the `orchard_change` column of the
+  `orchard_ironwood_migration_transactions` table to `source_change`. Its values do not
+  change. A query that reads the column directly must use the new name.
+- Schema: the `scan_queue` table stores `ScanPriority::PriorityRecovery` as priority
+  code 45.
+
+### Fixed
+- `zcash_client_sqlite::pool_migration::orchard_ironwood::PoolMigrations::take_transaction_for_broadcast`
+  records a broadcast migration transaction in the wallet with its scheduled
+  height as its target height. It previously recorded the height one above it.
+- The progress that `WalletRead::get_wallet_summary` reports no longer counts
+  Orchard notes as expected in blocks before NU5 activation. Previously a wallet
+  that had no Orchard tree sizes for such blocks could report recovery as
+  incomplete after it had scanned every block below the recover-until height.
+- The progress that `WalletRead::get_wallet_summary` reports now counts Ironwood
+  notes, for both scanning and recovery. Previously it counted only Sapling and
+  Orchard notes, so progress could appear complete while blocks that contain
+  Ironwood notes were still unscanned.
+- The recovery progress that `WalletRead::get_wallet_summary` reports is now
+  complete once the wallet has scanned every block below the recover-until height.
+  Previously it could remain incomplete until the wallet also scanned the block at
+  the recover-until height.
+- The progress that `WalletRead::get_wallet_summary` reports now uses a corrected
+  estimate of the notes in unscanned blocks, for a pool with fewer than two
+  complete subtrees. Previously the estimate was slightly too high.
+- `WalletDb`'s implementation of `WalletRead::get_account_ids` now returns the
+  accounts in the order in which they were created. Previously the order was
+  unspecified, and an account could precede one created before it.
+- An import that adds an item to the viewing key of an existing account now updates
+  the addresses of the account. A migration does the same for each account that an
+  earlier version upgraded.
+  - If a new Sapling item changes the default address, the wallet records that
+    address as an exposed address of the account. Previously,
+    `WalletRead::list_addresses` omitted the address, and
+    `WalletWrite::get_next_available_address` could return it as a new address.
+  - If the key gains a transparent item, the wallet watches the transparent
+    addresses of the account, including the transparent receiver of the default
+    address. Previously, the wallet did not detect payments to them.
+  - If the key gains a list of post-quantum P2SH receivers,
+    `WalletWrite::get_next_available_address` does not return the receiver that the
+    default address holds.
 ## [0.24.0] - 2026-12-16
 
 ### Added

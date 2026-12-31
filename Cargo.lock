@@ -7776,7 +7776,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_client_sqlite"
-version = "0.24.0"
+version = "0.25.0-pre.0"
 dependencies = [
  "ambassador",
  "assert_matches",
