@@ -1591,9 +1591,11 @@ pub(crate) fn store_address_range<P: consensus::Parameters>(
     // The import may have been made under a *different* account: deriving the address is itself
     // proof that the deriving account owns it, so in that case the row's account attribution
     // (and that of any outputs received at the address) moves to the deriving account. The
-    // receiver-uniqueness index guarantees at most one row per receiver, and the deriving
-    // account cannot already hold a row at this (key scope, child index) — such a row would be
-    // this same receiver — so retargeting the row cannot violate the address-tuple constraint.
+    // receiver-uniqueness index guarantees at most one row per receiver. The deriving account can
+    // already hold a row at this (key scope, child index) only if that row has no transparent
+    // receiver, because the wallet stored it before the viewing key gained its transparent item.
+    // In that case the derived row takes over the receiver and the outputs of the imported row,
+    // and the imported row is deleted.
     //
     // The lookup below reads only columns present at every schema version at which
     // `store_address_range` runs, so it is safe when this function is called from a migration.
@@ -1618,7 +1620,18 @@ pub(crate) fn store_address_range<P: consensus::Parameters>(
             :transparent_child_index, :transparent_address,
             :receiver_flags
          )
-         ON CONFLICT (account_id, diversifier_index_be, key_scope) DO NOTHING",
+         -- An existing row keeps its address, but the wallet must also watch the transparent
+         -- receiver at its index.
+         ON CONFLICT (account_id, diversifier_index_be, key_scope) DO UPDATE
+         SET transparent_child_index = :transparent_child_index,
+             cached_transparent_receiver_address = :transparent_address
+         WHERE cached_transparent_receiver_address IS NULL",
+    )?;
+    let mut stmt_lookup_derived = conn.prepare_cached(
+        "SELECT id FROM addresses
+         WHERE account_id = :account_id
+           AND key_scope = :key_scope
+           AND diversifier_index_be = :diversifier_index_be",
     )?;
 
     for (address, transparent_address, transparent_child_index) in address_list {
@@ -1645,7 +1658,27 @@ pub(crate) fn store_address_range<P: consensus::Parameters>(
             )
             .optional()?;
 
-        if let Some((foreign_id, foreign_account)) = foreign_row {
+        let derived_row: Option<i64> = stmt_lookup_derived
+            .query_row(
+                named_params![
+                    ":account_id": account_id.0,
+                    ":key_scope": derived_scope,
+                    ":diversifier_index_be": diversifier_index_be,
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let (Some((foreign_id, _)), Some(derived_id)) = (foreign_row, derived_row) {
+            merge_imported_receiver(
+                conn,
+                foreign_id,
+                derived_id,
+                account_id,
+                child_index,
+                &transparent_address_enc,
+            )?;
+        } else if let Some((foreign_id, foreign_account)) = foreign_row {
             conn.execute(
                 "UPDATE addresses
                  SET account_id = :account_id,
@@ -1682,12 +1715,7 @@ pub(crate) fn store_address_range<P: consensus::Parameters>(
             // whereas these statements cost nothing on a path that only runs when an import is
             // upgraded across accounts.
             if foreign_account != account_id.0 {
-                for table in [
-                    "transparent_received_outputs",
-                    "sapling_received_notes",
-                    "orchard_received_notes",
-                    "ironwood_received_notes",
-                ] {
+                for table in RECEIVED_OUTPUT_TABLES {
                     conn.execute(
                         &format!(
                             "UPDATE {table} SET account_id = :account_id
@@ -1712,6 +1740,82 @@ pub(crate) fn store_address_range<P: consensus::Parameters>(
             ])?;
         }
     }
+    Ok(())
+}
+
+/// The tables whose rows refer to the address at which the wallet received an output.
+const RECEIVED_OUTPUT_TABLES: [&str; 4] = [
+    "transparent_received_outputs",
+    "sapling_received_notes",
+    "orchard_received_notes",
+    "ironwood_received_notes",
+];
+
+/// Moves the transparent receiver of a standalone import to the row of a derived address, and
+/// deletes the row of the import.
+///
+/// Preconditions: the row `derived_id` belongs to `account_id` and holds no transparent receiver.
+/// The account derives the transparent receiver at `child_index`.
+///
+/// Inputs:
+/// - `foreign_id`: the row of the standalone import.
+/// - `derived_id`: the row that gets the receiver.
+/// - `account_id`: the account that derives the receiver.
+/// - `child_index`: the transparent child index of the receiver.
+/// - `transparent_address`: the encoding of the receiver.
+///
+/// Outputs: `Ok(())`. Returns [`SqliteClientError::DbError`] if a statement fails.
+///
+/// Side effects: each output that the wallet received at the import now belongs to `account_id` and
+/// to the row `derived_id`. That row keeps its address and gets the check time of the import. The
+/// row also keeps its exposure height, because the height applies to the whole address, which can
+/// hold receivers that the wallet did not expose with the import. The row gets the exposure height
+/// of the import only if the wallet has not exposed the row. The row `foreign_id` is deleted. The
+/// caller's transaction makes these writes atomic.
+fn merge_imported_receiver(
+    conn: &rusqlite::Transaction,
+    foreign_id: i64,
+    derived_id: i64,
+    account_id: AccountRef,
+    child_index: u32,
+    transparent_address: &str,
+) -> Result<(), SqliteClientError> {
+    for table in RECEIVED_OUTPUT_TABLES {
+        conn.execute(
+            &format!(
+                "UPDATE {table} SET account_id = :account_id, address_id = :derived_id
+                 WHERE address_id = :foreign_id"
+            ),
+            named_params![
+                ":account_id": account_id.0,
+                ":derived_id": derived_id,
+                ":foreign_id": foreign_id,
+            ],
+        )?;
+    }
+
+    let (exposed_at_height, next_check_time) = conn.query_row(
+        "DELETE FROM addresses WHERE id = :foreign_id
+         RETURNING exposed_at_height, transparent_receiver_next_check_time",
+        named_params![":foreign_id": foreign_id],
+        |row| Ok((row.get::<_, Option<u32>>(0)?, row.get::<_, Option<i64>>(1)?)),
+    )?;
+
+    conn.execute(
+        "UPDATE addresses
+         SET transparent_child_index = :child_index,
+             cached_transparent_receiver_address = :transparent_address,
+             transparent_receiver_next_check_time = :next_check_time,
+             exposed_at_height = COALESCE(exposed_at_height, :exposed_at_height)
+         WHERE id = :derived_id",
+        named_params![
+            ":child_index": child_index,
+            ":transparent_address": transparent_address,
+            ":next_check_time": next_check_time,
+            ":exposed_at_height": exposed_at_height,
+            ":derived_id": derived_id,
+        ],
+    )?;
     Ok(())
 }
 

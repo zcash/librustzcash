@@ -2663,6 +2663,62 @@ pub trait WalletRead {
         address_filter: UnifiedAddressRequest,
     ) -> Result<Option<UnifiedAddress>, Self::Error>;
 
+    /// Returns the default address of an account at a block height.
+    ///
+    /// The receivers of the address depend on the wallet defaults that apply at `height`, and not
+    /// on the account birthday. The diversifier index is the same at every height. An observer can
+    /// therefore link the default addresses that this method returns for different heights. Use
+    /// [`WalletWrite::get_next_available_address`] to get an address that shares no receiver with
+    /// the default address.
+    ///
+    /// - **Preconditions:** None.
+    /// - **Inputs:**
+    ///   - `account` is the account.
+    ///   - `height` is the height at which the application shows the address. Use the height of the
+    ///     next block for an address to show now. The caller gives the height because the chain tip
+    ///     that the wallet stores can be out of date.
+    /// - **Outputs:** The address. The result is a bare Sapling address, or a bare transparent
+    ///   address for a transparent-only account, at a height at which Unified Addresses did not
+    ///   exist. Returns `Ok(None)` if the account has no default address at the height. Returns an
+    ///   error if the account is unknown.
+    /// - **Side effects:** None.
+    fn get_default_address(
+        &self,
+        account: Self::AccountId,
+        height: BlockHeight,
+    ) -> Result<Option<Address>, Self::Error>;
+
+    /// Returns the default-type address that the wallet most recently exposed for an account, with
+    /// the receivers of the wallet defaults at a block height.
+    ///
+    /// A default-type address is an address that a [`UnifiedAddressRequest::AllAvailableKeys`]
+    /// request for the current viewing key of the account gives in some epoch. The default address
+    /// of the account is one of them.
+    ///
+    /// The viewing key of an account can gain an item, such as an Orchard item. An address that the
+    /// wallet exposed before that change can then lack a receiver that the current key gives by
+    /// default in every epoch. This method ignores such an address, unless the address is at the
+    /// default diversifier index. The method can therefore return an address that the wallet
+    /// exposed earlier than the ignored one. The wallet does not record the request for each
+    /// address, so it cannot tell such an address from one for which the caller chose to omit the
+    /// receiver.
+    ///
+    /// - **Preconditions:** None.
+    /// - **Inputs:**
+    ///   - `account` is the account.
+    ///   - `height` is the height at which the application shows the address. This method ignores
+    ///     each address that the wallet first exposed above this height.
+    /// - **Outputs:** The address. Its receivers can differ from those that the wallet recorded.
+    ///   [`Self::get_last_generated_address_matching`] returns the recorded address. Returns
+    ///   `Ok(None)` if the wallet exposed no such address, or if the address has no form for the
+    ///   wallet defaults at the height. Returns an error if the account is unknown.
+    /// - **Side effects:** None.
+    fn get_last_generated_address(
+        &self,
+        account: Self::AccountId,
+        height: BlockHeight,
+    ) -> Result<Option<Address>, Self::Error>;
+
     /// Returns the birthday height for the given account, or an error if the account is not known
     /// to the wallet.
     fn get_account_birthday(&self, account: Self::AccountId) -> Result<BlockHeight, Self::Error>;
@@ -4658,7 +4714,13 @@ pub trait WalletWrite:
     ///
     /// Address generation should fail if an address has already been exposed for the given
     /// diversifier index and the given request produced an address having different receivers than
-    /// what was originally exposed.
+    /// what was originally exposed. There is one exception. If the request is
+    /// [`UnifiedAddressRequest::AllAvailableKeys`], and the exposed address has the default
+    /// receivers of another epoch, this method returns the address with the default receivers of
+    /// the epoch in the request. The address that the wallet recorded does not change.
+    ///
+    /// The operation is atomic: implementations must apply the whole update or none of it. After
+    /// an error, the caller may assume that this method exposed no address.
     ///
     /// With the `transparent-inputs` feature, a request that requires a post-quantum P2SH
     /// receiver, which the account's UIVK lacks at `diversifier_index`, gives out the receiver

@@ -1122,7 +1122,8 @@ pub(crate) fn store_uivk_receivers<P: consensus::Parameters>(
 /// The issue window is [`Window::compute`] applied to the key indices of the account in
 /// [`KeyScope::PqExternal`] whose receivers have received a settled payment, that is, a payment
 /// with [`SETTLEMENT_DEPTH`] confirmations at the chain tip. Its size is
-/// [`GapLimits::pq_external`].
+/// [`GapLimits::pq_external`]. The receiver that the default address of the account holds counts as
+/// issued.
 ///
 /// Preconditions: None.
 ///
@@ -1163,6 +1164,17 @@ pub(crate) fn issue_address<P: consensus::Parameters>(
     let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
     let window = issue_window(conn, gap_limits, account_id, chain_tip)?;
 
+    // The default address holds the receiver at its index, also if the wallet exposed the address
+    // before the viewing key gained its post-quantum list.
+    let default_key_index = account
+        .uivk()
+        .default_address(zcash_keys::keys::UnifiedAddressRequest::AllAvailableKeys(
+            zcash_protocol::zip315::Epoch::Zip252,
+        ))
+        .ok()
+        .filter(|(address, _)| address.has_zip273())
+        .and_then(|(_, index)| u32::try_from(index).ok());
+
     let mut stmt_candidate = conn.prepare_cached(
         "SELECT a.id, a.pq_key_index, a.cached_pq_p2sh_receiver
          FROM addresses a
@@ -1170,6 +1182,7 @@ pub(crate) fn issue_address<P: consensus::Parameters>(
          AND a.key_scope = :key_scope
          AND a.pq_key_index BETWEEN :first AND :last
          AND a.exposed_at_height IS NULL
+         AND a.pq_key_index IS NOT :default_key_index
          AND NOT EXISTS (
              SELECT 1 FROM addresses ext
              WHERE ext.account_id = a.account_id
@@ -1192,6 +1205,7 @@ pub(crate) fn issue_address<P: consensus::Parameters>(
                 ":account_id": account_id.0,
                 ":key_scope": KeyScope::PqExternal.encode(),
                 ":external_key_scope": KeyScope::EXTERNAL.encode(),
+                ":default_key_index": default_key_index,
                 ":pq_p2sh_flag": ReceiverFlags::PQ_P2SH.bits(),
                 ":first": window.start().to_u32(),
                 ":last": window.last().to_u32(),
@@ -2715,7 +2729,77 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(looked_up.encode(st.network()), issued.encode(st.network()));
+
+            // The receiver at index 2 is not in the UIVK, so the wallet cannot derive this address
+            // from the UIVK.
+            let height = st.wallet().chain_height().unwrap().unwrap();
+            let last_at_tip = st
+                .wallet()
+                .get_last_generated_address(account, height)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                last_at_tip.encode(st.network()),
+                issued.encode(st.network())
+            );
         }
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn when_a_post_quantum_key_gains_an_orchard_item_the_last_address_has_an_orchard_receiver() {
+        let mut st = setup();
+        let receivers = [receiver(0), receiver(1)];
+        let pq_only = pq_only_uivk(&st, &receivers);
+        let account = import_uivk_account(&mut st, pq_only);
+        let with_orchard = orchard_uivk(&st, 5, Some(&receivers));
+
+        let upgraded = import_uivk_account(&mut st, with_orchard);
+
+        let height = st.wallet().chain_height().unwrap().unwrap();
+        let default_address = st.wallet().get_default_address(account, height).unwrap();
+        assert_eq!(upgraded, account);
+        assert_matches!(
+            &default_address,
+            Some(Address::Unified(ua)) if ua.has_orchard() && ua.has_zip273()
+        );
+        assert_eq!(
+            st.wallet()
+                .get_last_generated_address(account, height)
+                .unwrap(),
+            default_address
+        );
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn when_a_key_gains_a_post_quantum_list_the_wallet_does_not_issue_the_default_receiver_again() {
+        let mut st = setup();
+        let without_list = orchard_uivk(&st, 5, None);
+        let with_list = orchard_uivk(&st, 5, Some(&[receiver(0)]));
+        let account = import_uivk_account(&mut st, without_list);
+        let upgraded = import_uivk_account(&mut st, with_list);
+        let height = st.wallet().chain_height().unwrap().unwrap();
+
+        let default_address = st.wallet().get_default_address(account, height).unwrap();
+        let last_generated = st
+            .wallet()
+            .get_last_generated_address(account, height)
+            .unwrap();
+        let issued = st
+            .wallet_mut()
+            .get_next_available_address(account, UnifiedAddressRequest::ZIP273_ONLY);
+
+        assert_eq!(account, upgraded);
+        assert_matches!(
+            &default_address,
+            Some(Address::Unified(ua)) if ua.zip273() == Some(&receiver(0))
+        );
+        assert_eq!(last_generated, default_address);
+        assert_matches!(
+            issued,
+            Err(SqliteClientError::PqWindowFull(indices)) if indices == (index(0)..=index(0))
+        );
     }
 
     #[test]

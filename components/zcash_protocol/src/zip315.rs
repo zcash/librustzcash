@@ -26,6 +26,11 @@ use crate::local_consensus::LocalNetwork;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Epoch {
+    /// The epoch that began with the deployment of the Sapling protocol ([ZIP 205]). By default, a
+    /// new address is a bare Sapling address. Unified Addresses did not exist in this epoch.
+    ///
+    /// [ZIP 205]: https://zips.z.cash/zip-0205
+    Zip205,
     /// The epoch that began with the deployment of the Orchard protocol and of Unified Addresses
     /// ([ZIP 252]). By default, a new Unified Address has a receiver for each item of the viewing
     /// key.
@@ -40,10 +45,21 @@ pub enum Epoch {
 }
 
 impl Epoch {
+    /// Every epoch, in the order of the heights at which the epochs apply.
+    pub const ALL: &'static [Epoch] = &[Epoch::Zip205, Epoch::Zip252, Epoch::Zip219];
+
+    /// Returns whether a new address is a Unified Address by default.
+    pub const fn has_unified_addresses(&self) -> bool {
+        match self {
+            Epoch::Zip205 => false,
+            Epoch::Zip252 | Epoch::Zip219 => true,
+        }
+    }
+
     /// Returns whether a new Unified Address omits the Sapling receiver by default.
     pub const fn omits_sapling_receiver(&self) -> bool {
         match self {
-            Epoch::Zip252 => false,
+            Epoch::Zip205 | Epoch::Zip252 => false,
             Epoch::Zip219 => true,
         }
     }
@@ -53,8 +69,9 @@ impl Epoch {
 ///
 /// This trait is independent of [`consensus::Parameters`], because wallet defaults can change
 /// without a change to the consensus rules. The implementations for the network types of this
-/// crate return no epoch below the activation height of NU5, [`Epoch::Zip252`] from that height,
-/// and [`Epoch::Zip219`] from the activation height of NU8.
+/// crate return no epoch below the activation height of Sapling, [`Epoch::Zip205`] from that
+/// height, [`Epoch::Zip252`] from the activation height of NU5, and [`Epoch::Zip219`] from the
+/// activation height of NU8.
 pub trait Parameters {
     /// Returns the epoch whose wallet defaults apply at the given height.
     ///
@@ -65,8 +82,8 @@ pub trait Parameters {
     /// - **Preconditions:** None.
     /// - **Inputs:** `height` is the block height at which the wallet applies the defaults, such
     ///   as the height at which it first gives out an address.
-    /// - **Outputs:** The epoch, or `None` if `height` is below the first epoch. Unified Addresses
-    ///   did not exist at such a height.
+    /// - **Outputs:** The epoch, or `None` if `height` is below the first epoch. A wallet has no
+    ///   default address at such a height.
     /// - **Side effects:** None.
     ///
     /// [ZIP 315]: https://zips.z.cash/zip-0315#wallet-recovery
@@ -89,6 +106,8 @@ fn epoch_from_activation_heights(
         Some(Epoch::Zip219)
     } else if network.is_nu_active(NetworkUpgrade::Nu5, height) {
         Some(Epoch::Zip252)
+    } else if network.is_nu_active(NetworkUpgrade::Sapling, height) {
+        Some(Epoch::Zip205)
     } else {
         None
     }
@@ -241,14 +260,14 @@ pub fn default_tx_expiry_delta(consensus_branch_id: BranchId) -> u32 {
 
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
-    use proptest::{prelude::Just, prop_oneof, strategy::Strategy};
+    use proptest::{sample::select, strategy::Strategy};
 
     use super::{Epoch, TargetHeight};
     use crate::consensus::testing::arb_block_height;
 
     /// An arbitrary [`Epoch`].
     pub fn arb_epoch() -> impl Strategy<Value = Epoch> {
-        prop_oneof![Just(Epoch::Zip252), Just(Epoch::Zip219)]
+        select(Epoch::ALL)
     }
 
     /// An arbitrary [`TargetHeight`], over the same range as [`arb_block_height`].
@@ -277,19 +296,18 @@ mod tests {
                 .activation_height(upgrade)
                 .is_some_and(|activation| activation <= height)
         };
-        match (
-            is_active(NetworkUpgrade::Nu5),
-            is_active(NetworkUpgrade::Nu8),
-        ) {
-            (_, true) => Some(Epoch::Zip219),
-            (true, false) => Some(Epoch::Zip252),
-            (false, false) => None,
-        }
+        [
+            (NetworkUpgrade::Nu8, Epoch::Zip219),
+            (NetworkUpgrade::Nu5, Epoch::Zip252),
+            (NetworkUpgrade::Sapling, Epoch::Zip205),
+        ]
+        .into_iter()
+        .find_map(|(upgrade, epoch)| is_active(upgrade).then_some(epoch))
     }
 
     proptest! {
         #[test]
-        fn a_public_network_changes_epoch_at_nu5_and_at_nu8(height in arb_block_height()) {
+        fn a_public_network_changes_epoch_at_sapling_and_at_nu5_and_at_nu8(height in arb_block_height()) {
             let main_epoch = exp_epoch(&MAIN_NETWORK, height);
             let test_epoch = exp_epoch(&TEST_NETWORK, height);
 
@@ -304,7 +322,12 @@ mod tests {
     fn each_epoch_begins_at_the_activation_height_of_its_upgrade() {
         for network in [Network::MainNetwork, Network::TestNetwork] {
             for (upgrade, exp_before, exp_from) in [
-                (NetworkUpgrade::Nu5, None, Some(Epoch::Zip252)),
+                (NetworkUpgrade::Sapling, None, Some(Epoch::Zip205)),
+                (
+                    NetworkUpgrade::Nu5,
+                    Some(Epoch::Zip205),
+                    Some(Epoch::Zip252),
+                ),
                 (
                     NetworkUpgrade::Nu8,
                     Some(Epoch::Zip252),

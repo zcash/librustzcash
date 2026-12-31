@@ -1108,7 +1108,7 @@ pub(crate) mod tests {
 
     /// Reads the transparent outputs the wallet has recorded as received, as
     /// `(address, value, is_spent)`.
-    fn received_outputs(conn: &rusqlite::Connection) -> Vec<(String, i64, bool)> {
+    pub(crate) fn received_outputs(conn: &rusqlite::Connection) -> Vec<(String, i64, bool)> {
         let mut stmt = conn
             .prepare(
                 "SELECT tro.address, tro.value_zat,

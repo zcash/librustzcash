@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use zcash_client_backend::data_api::{SeedRelevance, WalletRead};
 use zcash_keys::{encoding::UnifiedEncodingError, keys::AddressGenerationError};
-use zcash_protocol::{consensus, value::BalanceError};
+use zcash_protocol::{consensus, value::BalanceError, zip315};
 
 use self::migrations::verify_network_compatibility;
 
@@ -416,7 +416,7 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
 // library *not* compiled with the `transparent-inputs` feature flag, and fail if any are present.
 pub fn init_wallet_db<
     C: BorrowMut<rusqlite::Connection>,
-    P: consensus::Parameters + 'static,
+    P: consensus::Parameters + zip315::Parameters + 'static,
     CL: Clock + Clone + 'static,
     R: Rng + Clone + 'static,
 >(
@@ -644,7 +644,7 @@ impl WalletMigrator {
     /// this library version.
     pub fn init_or_migrate<
         C: BorrowMut<rusqlite::Connection>,
-        P: consensus::Parameters + 'static,
+        P: consensus::Parameters + zip315::Parameters + 'static,
         CL: Clock + Clone + 'static,
         R: Rng + Clone + 'static,
     >(
@@ -658,7 +658,7 @@ impl WalletMigrator {
     /// this library version.
     pub(crate) fn init_or_migrate_to<
         C: BorrowMut<rusqlite::Connection>,
-        P: consensus::Parameters + 'static,
+        P: consensus::Parameters + zip315::Parameters + 'static,
         CL: Clock + Clone + 'static,
         R: Rng + Clone + 'static,
     >(
@@ -691,7 +691,7 @@ fn applied_migrations(conn: &rusqlite::Connection) -> Result<HashSet<Uuid>, rusq
 
 fn init_wallet_db_internal<
     C: BorrowMut<rusqlite::Connection>,
-    P: consensus::Parameters + 'static,
+    P: consensus::Parameters + zip315::Parameters + 'static,
     CL: Clock + Clone + 'static,
     R: Rng + Clone + 'static,
 >(
@@ -744,6 +744,8 @@ fn init_wallet_db_internal<
                 wdb.clock.clone(),
                 wdb.rng.clone(),
                 seed.clone(),
+                #[cfg(feature = "transparent-inputs")]
+                wdb.gap_limits,
             )
             .into_iter(),
         )
@@ -854,7 +856,7 @@ pub(crate) mod testing {
     use super::WalletMigrationError;
 
     pub(crate) fn init_wallet_db<
-        P: consensus::Parameters + 'static,
+        P: consensus::Parameters + zcash_protocol::zip315::Parameters + 'static,
         CL: Clock + Clone + 'static,
         R: Rng + Clone + 'static,
     >(

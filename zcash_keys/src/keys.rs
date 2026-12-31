@@ -14,11 +14,15 @@ use {
 use zcash_address::unified::{
     self, Container, Encoding, MetadataItem, MetadataTypecode, Revision, Typecode, Uitem,
 };
-use zcash_protocol::{PoolType, consensus, zip315::Epoch};
+use zcash_protocol::{
+    PoolType,
+    consensus::{self, BlockHeight},
+    zip315::{self, Epoch},
+};
 use zip32::{AccountId, DiversifierIndex};
 
 use crate::{
-    address::UnifiedAddress,
+    address::{Address, UnifiedAddress},
     encoding::{UnifiedDecodingError, UnifiedEncodingError},
     keys::zip273::{Mapped, PqKeyIndex},
 };
@@ -675,6 +679,11 @@ impl UnifiedSpendingKey {
     /// along with that diversifier index.
     ///
     /// See [`UnifiedFullViewingKey::default_address`] for additional details.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`UnifiedFullViewingKey::default_address`] returns an error. One such case is an
+    /// [`UnifiedAddressRequest::AllAvailableKeys`] request for an epoch without Unified Addresses.
     #[cfg(any(test, feature = "test-dependencies"))]
     pub fn default_address(
         &self,
@@ -837,6 +846,9 @@ pub enum ReceiverRequirementError {
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     IncompatibleWithZip273,
+    /// Unified Addresses did not exist in the given [`Epoch`], so a Unified Address has no
+    /// default receivers in it.
+    NoUnifiedAddresses(Epoch),
 }
 
 impl Display for ReceiverRequirementError {
@@ -844,6 +856,9 @@ impl Display for ReceiverRequirementError {
         match self {
             ReceiverRequirementError::Conflict => {
                 write!(f, "Require and Omit receiver requirements are incompatible")
+            }
+            ReceiverRequirementError::NoUnifiedAddresses(epoch) => {
+                write!(f, "Unified Addresses did not exist in the epoch {epoch:?}")
             }
             ReceiverRequirementError::NoShieldedReceiver => {
                 write!(
@@ -902,6 +917,11 @@ pub enum UnifiedAddressRequest {
     ///
     /// See [`UnifiedIncomingViewingKey::to_receiver_requirements`] for the receivers that the
     /// request requires. Use the [`zip315::Parameters`] trait to get the epoch at a block height.
+    ///
+    /// The epoch must be one in which Unified Addresses exist: [`Epoch::has_unified_addresses`]
+    /// returns `true` for it. For any other epoch, such as [`Epoch::Zip205`], each method that
+    /// generates an address for this request returns an error. For a height in such an epoch, use
+    /// [`UnifiedIncomingViewingKey::default_address_at_height`].
     ///
     /// [`zip315::Parameters`]: zcash_protocol::zip315::Parameters
     AllAvailableKeys(Epoch),
@@ -2097,20 +2117,53 @@ impl UnifiedFullViewingKey {
             .find_address(j, request)
     }
 
-    /// Find the Unified Address corresponding to the smallest valid diversifier index, along with
-    /// that index.
+    /// Returns the default Unified Address of this key for the given request, and its diversifier
+    /// index.
     ///
-    /// Returns an `Err(AddressGenerationError)` if no valid diversifier exists or if the features
-    /// required to satisfy the unified address request are not properly enabled.
-    ///
-    /// The search starts at index 0. If the request requires a post-quantum P2SH receiver, and this
-    /// key has a list of such receivers but authorizes none at index 0, this method returns
-    /// [`AddressGenerationError::Zip273IndexNotAuthorized`].
+    /// - **Preconditions:** None.
+    /// - **Inputs:** `request` selects the receivers. For
+    ///   [`UnifiedAddressRequest::AllAvailableKeys`], the diversifier index is the smallest index
+    ///   that is valid for every item of this key, so the index is the same in every epoch. The
+    ///   index is 0 for a key that authorizes an address with a post-quantum P2SH receiver, also if
+    ///   index 0 is not valid for the Sapling item. For [`UnifiedAddressRequest::Custom`], the index is the
+    ///   smallest index that is valid for the receivers that the request requires.
+    /// - **Outputs:** The address and its diversifier index. Returns an error if no valid
+    ///   diversifier exists, or if the features required to satisfy the request are not enabled.
+    ///   Returns [`AddressGenerationError::NoSatisfiableReceiver`] for an
+    ///   [`UnifiedAddressRequest::AllAvailableKeys`] request if [`Epoch::has_unified_addresses`]
+    ///   returns `false` for its epoch. Returns
+    ///   [`AddressGenerationError::Zip273IndexNotAuthorized`] if the address requires a
+    ///   post-quantum P2SH receiver, and this key authorizes such receivers but none at index 0.
+    /// - **Side effects:** None.
     pub fn default_address(
         &self,
         request: UnifiedAddressRequest,
     ) -> Result<(UnifiedAddress, DiversifierIndex), AddressGenerationError> {
-        self.find_address(DiversifierIndex::new(), request)
+        self.to_unified_incoming_viewing_key()?
+            .default_address(request)
+    }
+
+    /// Returns the default address of this key at a block height, and its diversifier index.
+    ///
+    /// - **Preconditions:** None.
+    /// - **Inputs:**
+    ///   - `params` gives the epoch at each height.
+    ///   - `height` is the height at which the wallet gives out the address. Use the height of the
+    ///     next block for an address that the wallet gives out now.
+    /// - **Outputs:** The address, with the receivers that
+    ///   [`UnifiedIncomingViewingKey::address_in_epoch`] defines for the epoch at `height`, and its
+    ///   diversifier index, which is the same at every height. Returns
+    ///   [`AddressGenerationError::NoSatisfiableReceiver`] if `height` is below the first epoch, or
+    ///   if this key has no default address in the epoch. Returns the error of
+    ///   [`Self::to_unified_incoming_viewing_key`] at every height if this key has no UIVK.
+    /// - **Side effects:** None.
+    pub fn default_address_at_height<P: zip315::Parameters>(
+        &self,
+        params: &P,
+        height: BlockHeight,
+    ) -> Result<(Address, DiversifierIndex), AddressGenerationError> {
+        self.to_unified_incoming_viewing_key()?
+            .default_address_at_height(params, height)
     }
 
     /// Returns the default external transparent address using the transparent account pubkey.
@@ -3018,21 +3071,151 @@ impl UnifiedIncomingViewingKey {
         self.address(j, request).map(|ua| (ua, j))
     }
 
-    /// Find the Unified Address corresponding to the smallest valid diversifier index, along with
-    /// that index.
+    /// Returns whether this key authorizes its holder to issue an address with a post-quantum P2SH
+    /// receiver at one or more diversifier indices.
+    fn authorizes_zip273_address(&self) -> bool {
+        self.zip273
+            .as_ref()
+            .is_some_and(Mapped::authorizes_an_address)
+    }
+
+    /// Returns the smallest diversifier index that is valid for every item of this key.
     ///
-    /// Returns an error if this key does not produce a valid receiver for a required receiver
-    /// type at any diversifier index.
+    /// - **Preconditions:** None.
+    /// - **Inputs:** None.
+    /// - **Outputs:** The index. The index is 0 for a key that authorizes an address with a
+    ///   post-quantum P2SH receiver, also if the key authorizes none at index 0. Only a Sapling item can make an index invalid, so the index is also 0 for a
+    ///   key that has no Sapling item, and in a build without the `sapling` feature. Returns
+    ///   [`AddressGenerationError::DiversifierSpaceExhausted`] if no index is valid.
+    /// - **Side effects:** None.
+    fn default_diversifier_index(&self) -> Result<DiversifierIndex, AddressGenerationError> {
+        #[cfg(feature = "sapling")]
+        if let (Some(ivk), false) = (&self.sapling, self.authorizes_zip273_address()) {
+            return ivk
+                .find_address(DiversifierIndex::new())
+                .map(|(j, _)| j)
+                .ok_or(AddressGenerationError::DiversifierSpaceExhausted);
+        }
+
+        Ok(DiversifierIndex::new())
+    }
+
+    /// Returns the default Unified Address of this key for the given request, and its diversifier
+    /// index.
     ///
-    /// The search starts at index 0. If the request requires a post-quantum P2SH receiver, and this
-    /// key has a list of such receivers but authorizes none at index 0, this method returns
-    /// [`AddressGenerationError::Zip273IndexNotAuthorized`], even if the key authorizes one at a
-    /// greater index. Use [`Self::address`] to get the address at that index.
+    /// - **Preconditions:** None.
+    /// - **Inputs:** `request` selects the receivers. It also determines how this method chooses
+    ///   the diversifier index:
+    ///   - For [`UnifiedAddressRequest::AllAvailableKeys`], the index is the smallest index that is
+    ///     valid for every item of this key, including a Sapling item whose receiver the epoch
+    ///     omits. The index is therefore the same in every epoch. The index is 0 for a key that
+    ///     authorizes an address with a post-quantum P2SH receiver, also if index 0 is not valid
+    ///     for the Sapling item, because such an address has no Sapling receiver. In a build
+    ///     without the `sapling` feature, this method cannot examine a Sapling item, and starts at index 0.
+    ///   - For [`UnifiedAddressRequest::Custom`], the index is the smallest index that is valid for
+    ///     the receivers that the request requires.
+    /// - **Outputs:** The address and its diversifier index. Returns an error if this key does not
+    ///   produce a valid receiver for a required receiver type at any diversifier index. Returns
+    ///   [`AddressGenerationError::NoSatisfiableReceiver`] for an
+    ///   [`UnifiedAddressRequest::AllAvailableKeys`] request if [`Epoch::has_unified_addresses`]
+    ///   returns `false` for its epoch. Returns
+    ///   [`AddressGenerationError::Zip273IndexNotAuthorized`] if the address requires a
+    ///   post-quantum P2SH receiver, and this key authorizes such receivers but none at index 0.
+    ///   Use [`Self::address`] to get the address at an index that the key authorizes.
+    /// - **Side effects:** None.
     pub fn default_address(
         &self,
         request: UnifiedAddressRequest,
     ) -> Result<(UnifiedAddress, DiversifierIndex), AddressGenerationError> {
-        self.find_address(DiversifierIndex::new(), request)
+        let start = match request {
+            UnifiedAddressRequest::AllAvailableKeys(_) => self.default_diversifier_index()?,
+            UnifiedAddressRequest::Custom(_) => DiversifierIndex::new(),
+        };
+        self.find_address(start, request)
+    }
+
+    /// Returns the address of this key at a diversifier index, with the receivers that a new
+    /// address has by default in the given epoch.
+    ///
+    /// - **Preconditions:** None.
+    /// - **Inputs:**
+    ///   - `j` is the diversifier index.
+    ///   - `epoch` selects the receivers. If [`Epoch::has_unified_addresses`] returns `false`, the
+    ///     result is a bare Sapling address, or a bare transparent address for a key that has only
+    ///     a transparent item. Otherwise the result is a Unified Address.
+    /// - **Outputs:** The address. Returns [`AddressGenerationError::NoSatisfiableReceiver`] if this
+    ///   key has no default address in the epoch, and another error if a receiver that the address
+    ///   requires is not valid at `j`.
+    /// - **Side effects:** None.
+    pub fn address_in_epoch(
+        &self,
+        j: DiversifierIndex,
+        epoch: Epoch,
+    ) -> Result<Address, AddressGenerationError> {
+        if epoch.has_unified_addresses() {
+            return self
+                .address(j, UnifiedAddressRequest::AllAvailableKeys(epoch))
+                .map(Address::from);
+        }
+
+        #[cfg(feature = "sapling")]
+        if let Some(ivk) = &self.sapling {
+            return ivk
+                .address_at(j)
+                .map(Address::from)
+                .ok_or(AddressGenerationError::InvalidSaplingDiversifierIndex(j));
+        }
+
+        #[cfg(feature = "transparent-inputs")]
+        if !self.has_orchard() && !self.has_zip273() && !self.has_uninterpretable_data_item() {
+            return self
+                .address(j, UnifiedAddressRequest::TRANSPARENT_ONLY)?
+                .transparent()
+                .and_then(|receiver| receiver.legacy().copied())
+                .map(Address::from)
+                .ok_or(AddressGenerationError::NoSatisfiableReceiver);
+        }
+
+        Err(AddressGenerationError::NoSatisfiableReceiver)
+    }
+
+    /// Returns the default address of this key at a block height, and its diversifier index.
+    ///
+    /// The diversifier index depends only on this key, and the receivers depend only on the epoch
+    /// at the height. When the epoch changes, the default address gains or loses receivers, and
+    /// its other receivers do not change. An observer can therefore link the default addresses of
+    /// two epochs.
+    ///
+    /// - **Preconditions:** None.
+    /// - **Inputs:**
+    ///   - `params` gives the epoch at each height.
+    ///   - `height` is the height at which the wallet gives out the address. Use the height of the
+    ///     next block for an address that the wallet gives out now.
+    /// - **Outputs:** The address, as [`Self::address_in_epoch`] defines it, and its diversifier
+    ///   index. Returns [`AddressGenerationError::NoSatisfiableReceiver`] if `height` is below the
+    ///   first epoch, or if this key has no default address in the epoch. Returns
+    ///   [`AddressGenerationError::Zip273IndexNotAuthorized`] if the address requires a
+    ///   post-quantum P2SH receiver, and this key authorizes such receivers but none at index 0.
+    /// - **Side effects:** None.
+    pub fn default_address_at_height<P: zip315::Parameters>(
+        &self,
+        params: &P,
+        height: BlockHeight,
+    ) -> Result<(Address, DiversifierIndex), AddressGenerationError> {
+        let epoch = params
+            .epoch(height)
+            .ok_or(AddressGenerationError::NoSatisfiableReceiver)?;
+        let j = self.default_diversifier_index()?;
+        match self.address_in_epoch(j, epoch) {
+            Ok(address) => Ok((address, j)),
+            // A key that authorizes an address with a post-quantum P2SH receiver has default index
+            // 0, at which its Sapling item can have no address.
+            #[cfg(feature = "sapling")]
+            Err(AddressGenerationError::InvalidSaplingDiversifierIndex(_)) => {
+                Err(AddressGenerationError::NoSatisfiableReceiver)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Attempts to recover a diversifier index for each of the receivers of the given
@@ -3149,6 +3332,9 @@ impl UnifiedIncomingViewingKey {
     /// yields [`ReceiverRequirements::TRANSPARENT_ONLY`]; addresses generated from it are
     /// representable as [ZIP 316] Revision 2 transparent-including (`tu`) unified addresses.
     ///
+    /// Returns [`ReceiverRequirementError::NoUnifiedAddresses`] if
+    /// [`Epoch::has_unified_addresses`] returns `false` for the epoch.
+    ///
     /// Returns an error if this key has no item for which a receiver can be derived, and also
     /// if the only receiver it can derive is legacy transparent but the key has a data item
     /// that this build cannot interpret. For a key with a post-quantum P2SH list, this method
@@ -3163,6 +3349,10 @@ impl UnifiedIncomingViewingKey {
         &self,
         epoch: Epoch,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
+        if !epoch.has_unified_addresses() {
+            return Err(ReceiverRequirementError::NoUnifiedAddresses(epoch));
+        }
+
         let orchard = if self.has_orchard() { Require } else { Omit };
         let epoch_omits_sapling = epoch.omits_sapling_receiver() && self.has_orchard();
         let sapling = if self.has_sapling() && !epoch_omits_sapling {
@@ -3180,11 +3370,7 @@ impl UnifiedIncomingViewingKey {
         // only an Orchard receiver beside a post-quantum P2SH receiver. If the `orchard`
         // feature is disabled, an Orchard item must not silently become a request for a
         // post-quantum P2SH receiver alone.
-        if self
-            .zip273
-            .as_ref()
-            .is_some_and(Mapped::authorizes_an_address)
-        {
+        if self.authorizes_zip273_address() {
             let has_uninterpretable_orchard_item = self
                 .unknown
                 .iter()
@@ -5618,19 +5804,24 @@ mod tests {
         feature = "transparent-inputs"
     ))]
     mod epochs {
+        use alloc::vec;
         use proptest::prelude::*;
-        use zcash_address::unified::testing::arb_zip273_receiver;
+        use zcash_address::unified::{
+            Zip273IndexMapping, Zip273Receivers, testing::arb_zip273_receiver,
+        };
         use zcash_protocol::{
-            consensus::{Network, testing::arb_block_height},
-            zip315::{Epoch, testing::arb_epoch},
+            consensus::{BlockHeight, Network, testing::arb_block_height},
+            zip315::{self, Epoch, testing::arb_epoch},
         };
         use zip32::DiversifierIndex;
 
         use crate::{
-            address::UnifiedAddress,
+            address::{Address, UnifiedAddress},
             keys::{
+                AddressGenerationError,
                 ReceiverRequirement::{self, Allow, Omit, Require},
-                UnifiedAddressRequest, UnifiedFullViewingKey,
+                ReceiverRequirementError, UnifiedAddressRequest, UnifiedFullViewingKey,
+                UnifiedIncomingViewingKey,
                 testing::arb_unified_spending_key,
             },
         };
@@ -5638,6 +5829,40 @@ mod tests {
         fn arb_requirement() -> impl Strategy<Value = ReceiverRequirement> {
             prop_oneof![Just(Allow), Just(Omit), Just(Require)]
         }
+
+        /// An arbitrary epoch in which Unified Addresses exist.
+        pub(super) fn arb_unified_address_epoch() -> impl Strategy<Value = Epoch> {
+            arb_epoch().prop_filter("the epoch has Unified Addresses", |epoch| {
+                epoch.has_unified_addresses()
+            })
+        }
+
+        /// Wallet defaults that change from [`Epoch::Zip205`] to [`Epoch::Zip252`] at height
+        /// `nu5`, and to [`Epoch::Zip219`] at height `nu8`. The first epoch begins at height
+        /// `sapling`.
+        struct Defaults {
+            sapling: BlockHeight,
+            nu5: BlockHeight,
+            nu8: BlockHeight,
+        }
+
+        impl zip315::Parameters for Defaults {
+            fn epoch(&self, height: BlockHeight) -> Option<Epoch> {
+                [
+                    (self.nu8, Epoch::Zip219),
+                    (self.nu5, Epoch::Zip252),
+                    (self.sapling, Epoch::Zip205),
+                ]
+                .into_iter()
+                .find_map(|(start, epoch)| (height >= start).then_some(epoch))
+            }
+        }
+
+        const DEFAULTS: Defaults = Defaults {
+            sapling: BlockHeight::from_u32(10),
+            nu5: BlockHeight::from_u32(20),
+            nu8: BlockHeight::from_u32(30),
+        };
 
         fn arb_custom_request() -> impl Strategy<Value = UnifiedAddressRequest> {
             (arb_requirement(), arb_requirement(), arb_requirement()).prop_filter_map(
@@ -5652,7 +5877,7 @@ mod tests {
             #[test]
             fn a_new_address_omits_the_sapling_receiver_only_in_the_zip_219_epoch(
                 usk in arb_unified_spending_key(Network::MainNetwork),
-                epoch in arb_epoch(),
+                epoch in arb_unified_address_epoch(),
             ) {
                 let ufvk = usk.to_unified_full_viewing_key();
 
@@ -5666,9 +5891,207 @@ mod tests {
             }
 
             #[test]
+            fn the_default_address_has_the_same_diversifier_index_in_every_epoch(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
+                let (exp_index, _) = ufvk.sapling().unwrap().default_address();
+
+                for epoch in [Epoch::Zip252, Epoch::Zip219] {
+                    let request = UnifiedAddressRequest::AllAvailableKeys(epoch);
+                    let (address, index) = ufvk.default_address(request).unwrap();
+
+                    prop_assert_eq!(index, exp_index);
+                    prop_assert_eq!(uivk.default_address(request).unwrap(), (address, index));
+                }
+                for height in [DEFAULTS.sapling, DEFAULTS.nu5, DEFAULTS.nu8] {
+                    let (_, index) = ufvk.default_address_at_height(&DEFAULTS, height).unwrap();
+
+                    prop_assert_eq!(index, exp_index);
+                }
+            }
+
+            #[test]
+            fn when_an_epoch_begins_the_default_address_changes_to_the_receivers_of_the_epoch(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let default_at = |height| {
+                    ufvk.default_address_at_height(&DEFAULTS, height).map(|(address, _)| address)
+                };
+                let (_, sapling) = ufvk.sapling().unwrap().default_address();
+                let (all_receivers, _) = ufvk
+                    .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
+                    .unwrap();
+                let without_sapling = all_receivers
+                    .prune_to_request(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip219))
+                    .unwrap();
+
+                prop_assert_eq!(all_receivers.sapling(), Some(&sapling));
+                prop_assert!(matches!(
+                    default_at(DEFAULTS.sapling - 1),
+                    Err(AddressGenerationError::NoSatisfiableReceiver)
+                ));
+                for height in [DEFAULTS.sapling, DEFAULTS.nu5 - 1] {
+                    prop_assert_eq!(default_at(height).unwrap(), Address::from(sapling));
+                }
+                for height in [DEFAULTS.nu5, DEFAULTS.nu8 - 1] {
+                    prop_assert_eq!(
+                        default_at(height).unwrap(),
+                        Address::from(all_receivers.clone())
+                    );
+                }
+                prop_assert_eq!(
+                    default_at(DEFAULTS.nu8).unwrap(),
+                    Address::from(without_sapling)
+                );
+            }
+
+            #[test]
+            fn before_unified_addresses_a_transparent_only_key_has_a_bare_transparent_address(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let transparent_only =
+                    UnifiedFullViewingKey::new(ufvk.p2pkh().cloned(), None, None).unwrap();
+
+                let (address, index) = transparent_only
+                    .default_address_at_height(&DEFAULTS, DEFAULTS.sapling)
+                    .unwrap();
+                let (unified, unified_index) = transparent_only
+                    .default_address_at_height(&DEFAULTS, DEFAULTS.nu5)
+                    .unwrap();
+
+                let Address::Unified(unified) = unified else {
+                    return Err(TestCaseError::fail("the default address is a Unified Address"));
+                };
+                let exp_receiver = unified.transparent().and_then(|r| r.legacy().copied());
+                prop_assert!(exp_receiver.is_some());
+                prop_assert_eq!(Some(address), exp_receiver.map(Address::from));
+                prop_assert_eq!(index, unified_index);
+            }
+
+            #[test]
+            fn before_unified_addresses_a_key_without_a_sapling_item_that_has_an_orchard_item_has_no_default_address(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let without_sapling = UnifiedFullViewingKey::new(
+                    ufvk.p2pkh().cloned(),
+                    None,
+                    ufvk.orchard().cloned(),
+                )
+                .unwrap();
+
+                prop_assert!(matches!(
+                    without_sapling.default_address_at_height(&DEFAULTS, DEFAULTS.sapling),
+                    Err(AddressGenerationError::NoSatisfiableReceiver)
+                ));
+            }
+
+            #[test]
+            fn a_key_with_a_post_quantum_list_has_default_index_0_if_its_sapling_item_rejects_the_index(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                zip273 in arb_zip273_receiver(),
+            ) {
+                let index = DiversifierIndex::new();
+                let uivk = usk
+                    .to_unified_full_viewing_key()
+                    .to_unified_incoming_viewing_key()
+                    .unwrap();
+                let sapling_at_index = uivk.sapling().as_ref().unwrap().address_at(index);
+                let with_list = UnifiedIncomingViewingKey::new(
+                    None,
+                    uivk.sapling().clone(),
+                    None,
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                )
+                .with_zip273_receivers(Zip273Receivers::from_receivers(&[zip273]).unwrap(), None)
+                .unwrap();
+
+                let (_, unified_index) = with_list
+                    .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
+                    .unwrap();
+                let before_unified =
+                    with_list.default_address_at_height(&DEFAULTS, DEFAULTS.sapling);
+
+                prop_assert_eq!(unified_index, index);
+                match sapling_at_index {
+                    Some(exp_address) => prop_assert_eq!(
+                        before_unified.unwrap(),
+                        (Address::from(exp_address), index)
+                    ),
+                    None => prop_assert!(matches!(
+                        before_unified,
+                        Err(AddressGenerationError::NoSatisfiableReceiver)
+                    )),
+                }
+            }
+
+            #[test]
+            fn a_key_that_authorizes_no_post_quantum_address_has_the_default_address_of_its_sapling_item(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                zip273 in arb_zip273_receiver(),
+            ) {
+                let sapling = usk
+                    .to_unified_full_viewing_key()
+                    .to_unified_incoming_viewing_key()
+                    .unwrap()
+                    .sapling()
+                    .clone();
+                let (index, exp_receiver) = sapling
+                    .as_ref()
+                    .unwrap()
+                    .find_address(DiversifierIndex::new())
+                    .unwrap();
+                let monitoring_only =
+                    UnifiedIncomingViewingKey::new(None, sapling, None, vec![], None, None, vec![])
+                        .with_zip273_receivers(
+                            Zip273Receivers::from_receivers(&[zip273]).unwrap(),
+                            Some(Zip273IndexMapping::empty()),
+                        )
+                        .unwrap();
+
+                let before_unified = monitoring_only
+                    .default_address_at_height(&DEFAULTS, DEFAULTS.sapling)
+                    .unwrap();
+                let (unified, unified_index) = monitoring_only
+                    .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
+                    .unwrap();
+
+                prop_assert_eq!(before_unified, (Address::from(exp_receiver), index));
+                prop_assert_eq!(unified_index, index);
+                prop_assert_eq!(unified.sapling(), Some(&exp_receiver));
+                prop_assert!(unified.zip273().is_none());
+            }
+
+            #[test]
+            fn before_unified_addresses_a_unified_address_request_has_no_result(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
+                let request = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip205);
+                let (address, _) = ufvk
+                    .default_address(UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252))
+                    .unwrap();
+
+                prop_assert!(ufvk.default_address(request).is_err());
+                prop_assert_eq!(address.prune_to_request(request), None);
+                prop_assert!(matches!(
+                    uivk.to_receiver_requirements(Epoch::Zip205),
+                    Err(ReceiverRequirementError::NoUnifiedAddresses(Epoch::Zip205))
+                ));
+            }
+
+            #[test]
             fn a_key_without_an_orchard_item_keeps_its_sapling_receiver_in_every_epoch(
                 usk in arb_unified_spending_key(Network::MainNetwork),
-                epoch in arb_epoch(),
+                epoch in arb_unified_address_epoch(),
             ) {
                 let ufvk = usk.to_unified_full_viewing_key();
                 let without_orchard = UnifiedFullViewingKey::new(
@@ -5693,7 +6116,7 @@ mod tests {
             fn an_address_pruned_to_an_epoch_equals_the_address_derived_in_that_epoch(
                 usk in arb_unified_spending_key(Network::MainNetwork),
                 start in any::<u64>(),
-                epoch in arb_epoch(),
+                epoch in arb_unified_address_epoch(),
             ) {
                 let ufvk = usk.to_unified_full_viewing_key();
                 let earlier = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252);
@@ -5746,7 +6169,7 @@ mod tests {
                 zip273 in arb_zip273_receiver(),
                 expiry_height in proptest::option::of(arb_block_height()),
                 expiry_time in proptest::option::of(any::<u64>()),
-                epoch in arb_epoch(),
+                epoch in arb_unified_address_epoch(),
             ) {
                 let ufvk = usk.to_unified_full_viewing_key();
                 let (source, _) = ufvk.default_address(UnifiedAddressRequest::ORCHARD).unwrap();
@@ -5787,10 +6210,7 @@ mod tests {
         use zcash_address::unified::{
             self, Container, Encoding, Ivk, Zip273Receiver, Zip273Receivers, Zip273Scheme,
         };
-        use zcash_protocol::{
-            consensus::{MAIN_NETWORK, Network},
-            zip315::testing::arb_epoch,
-        };
+        use zcash_protocol::consensus::{MAIN_NETWORK, Network};
         use zip32::DiversifierIndex;
 
         use super::zip273::uivk_from_items;
@@ -5909,7 +6329,7 @@ mod tests {
                 commitments in uniform32(any::<u8>()).prop_flat_map(|a| {
                     uniform32(any::<u8>()).prop_map(move |b| [a, b])
                 }),
-                epoch in arb_epoch(),
+                epoch in super::epochs::arb_unified_address_epoch(),
             ) {
                 for (uivk, exp_transparent_only) in key_shapes(&usk, &commitments) {
                     prop_assert_eq!(uivk.is_transparent_only(), exp_transparent_only);
