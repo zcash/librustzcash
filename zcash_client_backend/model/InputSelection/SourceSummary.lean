@@ -11,7 +11,8 @@ function of the source summary, and depends on nothing else about the source cla
 
 A source summary can have a value that no candidate has: no transparent source class, and also a
 source class with coinbase outputs or with post-quantum outputs. The module defines the condition
-that excludes such a value (`SourceSummary.FactsAgree`).
+that excludes such a value (`SourceSummary.FactsAgree`). It also defines when the notes of a value
+pool are the only source class of a source summary (`SourceSummary.OnlySource`).
 
 The module defines the source summary of the notes of a set of value pools
 (`SourceSummary.ofPools`) and of a candidate (`Candidate.sourceSummary`). It holds these theorems:
@@ -24,7 +25,9 @@ The module defines the source summary of the notes of a set of value pools
   (`Candidate.NotesOnly.sourceSummary_eq`);
 * the source summary of a candidate has no transparent source class exactly when the candidate is a
   candidate of notes (`Candidate.transparent_sourceSummary_eq_false_iff`);
-* the facts of the source summary of a candidate agree (`Candidate.factsAgree_sourceSummary`).
+* the facts of the source summary of a candidate agree (`Candidate.factsAgree_sourceSummary`);
+* the notes of a value pool are the only source class of the source summary of a candidate exactly
+  when the candidate has inputs of that class and of no other (`Candidate.onlySource_iff`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -82,6 +85,28 @@ theorem factsAgree_of_any {α : Type} (U : PoolSet) (l : List α) (p q : α → 
   match l with
   | [] => fun h => h.elim (nomatch ·) (nomatch ·)
   | _ :: _ => fun _ => rfl
+
+/-- The notes of the value pool `x` are the only source class of the source summary `src`: the set
+of the source value pools of `src` is `x` alone, and `src` has no transparent source class. For the
+source summary of a candidate, this holds exactly when the candidate has inputs of the notes of `x`
+and of no other input class (`Candidate.onlySource_iff`). -/
+def OnlySource (src : SourceSummary) (x : Pool) : Prop :=
+  src.pools = PoolSet.single x ∧ src.transparent = false
+
+/-- `OnlySource` is decidable. -/
+instance (src : SourceSummary) (x : Pool) : Decidable (src.OnlySource x) :=
+  inferInstanceAs (Decidable (src.pools = PoolSet.single x ∧ src.transparent = false))
+
+/-- A value pool whose notes are the only source class is a source value pool: if
+`src.OnlySource x`, then `src.pools x = true`. -/
+theorem OnlySource.pools_eq_true {src : SourceSummary} {x : Pool} (h : src.OnlySource x) :
+    src.pools x = true :=
+  h.1 ▸ PoolSet.single_self x
+
+/-- The notes of the value pool `x` are the only source class of the source summary of the notes of
+`x` alone. -/
+theorem onlySource_ofPools_single (x : Pool) : (ofPools (PoolSet.single x)).OnlySource x :=
+  ⟨rfl, rfl⟩
 
 /-- For a decidable predicate `P` on the source summaries, the statement "`P` holds for every source
 summary" is decidable. The instance is the conjunction of `P` over the sets of value pools and the
@@ -154,6 +179,32 @@ theorem factsAgree_sourceSummary (c : Candidate) : c.sourceSummary.FactsAgree :=
     have ⟨k, hpos, hk⟩ := of_decide_eq_true h
     decide_eq_true ⟨k, hpos, InputClass.pool?_eq_none_of_any_transparent? hk⟩
   exact fun h => h.elim (hany _) (hany _)
+
+/-- The notes of the value pool `x` are the only source class of the source summary of the candidate
+`c` exactly when two facts hold: `0 < c.counts (.notes x)`, and `c.counts k = 0` for every other
+input class `k`, which is the notes of another value pool or a transparent input class. -/
+theorem onlySource_iff (c : Candidate) (x : Pool) :
+    c.sourceSummary.OnlySource x ↔
+      0 < c.counts (.notes x) ∧ ∀ k, k ≠ .notes x → c.counts k = 0 := by
+  constructor
+  · intro h
+    refine ⟨(c.sources_eq_true_iff x).mp h.pools_eq_true, InputClass.of_notes_of_pool?_eq_none
+      (fun y hy => ?_) fun k hk _ => (transparent_sourceSummary_eq_false_iff c).mp h.2 k hk⟩
+    refine Nat.eq_zero_of_not_pos fun hpos => hy ?_
+    have hsrc : c.sourceSummary.pools y = true := (c.sources_eq_true_iff y).mpr hpos
+    rw [h.1, PoolSet.single_eq_true_iff] at hsrc
+    rw [hsrc]
+  · intro ⟨hpos, hzero⟩
+    refine ⟨funext fun y => ?_, (transparent_sourceSummary_eq_false_iff c).mpr fun k hk =>
+      hzero k (InputClass.ne_notes_of_pool?_eq_none hk x)⟩
+    rw [Bool.eq_iff_iff, PoolSet.single_eq_true_iff, pools_sourceSummary, sources_eq_true_iff]
+    constructor
+    · intro hy
+      refine Decidable.byContradiction fun hne => Nat.ne_of_gt hy ?_
+      exact hzero _ (InputClass.notes_ne_notes hne)
+    · intro hy
+      rw [hy]
+      exact hpos
 
 /-- The source summary of a candidate of notes: if `c.NotesOnly` holds, then `c.sourceSummary` is
 the source summary of the notes of the source value pools of `c`,

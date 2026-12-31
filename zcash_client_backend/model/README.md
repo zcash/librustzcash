@@ -574,8 +574,13 @@ context of rules V0 to V3 for each kind of attempt are functions of the fixed co
 are the attempt in the value pool of the payments, and every other attempt.
 
 The list of change modes of a change strategy of the wallet for a payment is a function of its
-settings, whether the caller gave a change memo, the closure states, the value pools in which the
-account can receive change, the kind of the attempt and the source summary.
+settings, whether the list starts with a change mode without a change output, whether the caller
+gave a change memo, the closure states, the value pools in which the account can receive change, the
+kind of the attempt and the source summary.
+
+A list has change in a value pool in the first stage of closure only for a transaction whose inputs
+are all notes of that value pool. This is one of the guarantees, and it holds for both kinds of
+attempt.
 
 A fixed context can have these lists or any other lists. With these lists, it has the guarantees for
 every change strategy, under the four guarantees that are not about a list.

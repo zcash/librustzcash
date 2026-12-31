@@ -6,10 +6,12 @@ import InputSelection.Examples.ChangeStrategyFixtures
 # Examples for the list of change modes of a change strategy
 
 The value pools of the shielded change for both kinds of attempt and without a source value pool;
-the list of change modes for each case of `ChangeStrategy.changeOutputs`, without a change memo,
-with the lists that are a change mode without a change output alone; the list with a change memo in
-each case, also without a change mode; the post-quantum change output; the theorem of each case
-instantiated; and the fixed context with the lists of a change strategy for another dust action.
+these value pools for each closure state of one value pool, whose notes are the only source class,
+or a source class beside another value pool or beside a transparent input of each kind; the list of
+change modes for each case of `ChangeStrategy.changeOutputs`, without a change memo, with the lists
+that are a change mode without a change output alone; the list with a change memo in each case, also
+without a change mode; the post-quantum change output; the theorem of each case instantiated; and
+the fixed context with the lists of a change strategy for another dust action.
 
 Most examples have the closure states `fromNU8`: Sapling and Orchard are in the first stage of
 closure, and Ironwood is open. The change strategies are those of `strategyWith`, with the fallback
@@ -45,16 +47,17 @@ example (U : PoolSet) (x : Pool) (h : x ∈ PoolClosures.poolsIn fromNU8 .firstS
     U x = true ∧ fromNU8 x = .firstStage :=
   PoolClosures.mem_poolsIn_iff.mp h
 
-/-- An attempt of the kind `general` with the source value pool Orchard, in the first stage of
-closure. When the account can receive change in every value pool, the change goes to Ironwood, the
-only open value pool. When the account can receive change only in Orchard, the change goes to
-Orchard. When it can receive change only in Sapling, which is in the first stage of closure and no
-source value pool, there is no value pool for the change. -/
+/-- An attempt of the kind `general` with the notes of Orchard as its only source class. Orchard is
+in the first stage of closure. When the account can receive change in every value pool, the change
+goes to Ironwood, the only open value pool. When the account can receive change only in Orchard, the
+change goes to Orchard. When it can receive change only in Sapling, which is in the first stage of
+closure and no source value pool, there is no value pool for the change. -/
 example :
     let s := strategyWith .shieldChange
-    s.changePools fromNU8 allPools .general (.single .orchard) = [.ironwood] ∧
-      s.changePools fromNU8 (onlyPool .orchard) .general (.single .orchard) = [.orchard] ∧
-      s.changePools fromNU8 (onlyPool .sapling) .general (.single .orchard) = [] := by
+    let src : SourceSummary := .ofPools (.single .orchard)
+    s.changePools fromNU8 allPools .general src = [.ironwood] ∧
+      s.changePools fromNU8 (onlyPool .orchard) .general src = [.orchard] ∧
+      s.changePools fromNU8 (onlyPool .sapling) .general src = [] := by
   decide
 
 /-- An attempt of the kind `paymentPool` with the source value pool Sapling, when Sapling and
@@ -62,10 +65,11 @@ Ironwood are open. The change goes to Sapling alone when the account can receive
 When it cannot, the value pools are those of an attempt of the kind `general`. -/
 example :
     let s := strategyWith .shieldChange
-    s.changePools fromNU6_3 allPools .paymentPool (.single .sapling) = [.sapling] ∧
-      s.changePools fromNU6_3 allPools .general (.single .sapling) = [.ironwood, .sapling] ∧
-      s.changePools fromNU6_3 (onlyPool .ironwood) .paymentPool (.single .sapling) = [.ironwood] ∧
-      s.changePools fromNU6_3 (onlyPool .ironwood) .general (.single .sapling) = [.ironwood] := by
+    let src : SourceSummary := .ofPools (.single .sapling)
+    s.changePools fromNU6_3 allPools .paymentPool src = [.sapling] ∧
+      s.changePools fromNU6_3 allPools .general src = [.ironwood, .sapling] ∧
+      s.changePools fromNU6_3 (onlyPool .ironwood) .paymentPool src = [.ironwood] ∧
+      s.changePools fromNU6_3 (onlyPool .ironwood) .general src = [.ironwood] := by
   decide
 
 /-- Without a source value pool, the fallback value pool Sapling comes first when it is open and the
@@ -73,38 +77,113 @@ account can receive change there. It has no place in the list when it is closed,
 account cannot receive change there. -/
 example (k : AttemptKind) :
     let s := strategyWith .shieldChange
-    s.changePools fromNU6_3 allPools k noPools = [.sapling, .ironwood] ∧
-      s.changePools fromNU8 allPools k noPools = [.ironwood] ∧
-      s.changePools fromNU6_3 (onlyPool .ironwood) k noPools = [.ironwood] := by
+    let src := withoutNotes false
+    s.changePools fromNU6_3 allPools k src = [.sapling, .ironwood] ∧
+      s.changePools fromNU8 allPools k src = [.ironwood] ∧
+      s.changePools fromNU6_3 (onlyPool .ironwood) k src = [.ironwood] := by
   cases k <;> decide
 
 /-- The theorems about the parts of `ChangeStrategy.changePools`, for every change strategy `s`: the
 kind `paymentPool` with a receiver in the source value pool, and without one; the fallback value
 pool in the list, and not in the list. -/
 example (s : ChangeStrategy) (hs : s.fallbackPool = .sapling) :
-    s.changePools fromNU6_3 allPools .paymentPool (.single .sapling) =
-        (PoolSet.single .sapling).members.filter allPools ∧
-      s.changePools fromNU6_3 (onlyPool .ironwood) .paymentPool (.single .sapling) =
-        ChangeStrategy.generalPools fromNU6_3 (onlyPool .ironwood) (.single .sapling) ∧
-      s.changePools fromNU6_3 allPools .general noPools =
+    let src : SourceSummary := .ofPools (.single .sapling)
+    s.changePools fromNU6_3 allPools .paymentPool src =
+        ChangeStrategy.sourcePools fromNU6_3 allPools src ∧
+      s.changePools fromNU6_3 (onlyPool .ironwood) .paymentPool src =
+        ChangeStrategy.generalPools fromNU6_3 (onlyPool .ironwood) src ∧
+      s.changePools fromNU6_3 allPools .general (withoutNotes false) =
         s.fallbackPool ::
-          (ChangeStrategy.generalPools fromNU6_3 allPools noPools).erase s.fallbackPool ∧
-      s.changePools fromNU8 allPools .general noPools =
-        ChangeStrategy.generalPools fromNU8 allPools noPools :=
-  ⟨ChangeStrategy.changePools_paymentPool (by decide) (by decide),
+          (ChangeStrategy.generalPools fromNU6_3 allPools (withoutNotes false)).erase
+            s.fallbackPool ∧
+      s.changePools fromNU8 allPools .general (withoutNotes false) =
+        ChangeStrategy.generalPools fromNU8 allPools (withoutNotes false) :=
+  ⟨ChangeStrategy.changePools_paymentPool (by decide),
     ChangeStrategy.changePools_general (by decide) (Or.inr (by decide)),
     ChangeStrategy.changePools_of_fallback (by decide) (by rw [hs]; decide),
     ChangeStrategy.changePools_of_no_fallback (by decide) (by rw [hs]; decide)⟩
 
 /-- The two values of `ChangeStrategy.generalPools`, by `ChangeStrategy.generalPools_of_open` and
 `ChangeStrategy.generalPools_of_no_open`. -/
-example (U : PoolSet) :
-    ChangeStrategy.generalPools fromNU8 allPools U =
+example (src : SourceSummary) :
+    ChangeStrategy.generalPools fromNU8 allPools src =
         PoolClosures.poolsIn fromNU8 .notClosed allPools ∧
-      ChangeStrategy.generalPools fromNU8 (onlyPool .orchard) U =
-        PoolClosures.poolsIn fromNU8 .firstStage fun x => U x && onlyPool .orchard x :=
-  ⟨ChangeStrategy.generalPools_of_open (by decide) U,
-    ChangeStrategy.generalPools_of_no_open (by decide) U⟩
+      ChangeStrategy.generalPools fromNU8 (onlyPool .orchard) src =
+        PoolClosures.poolsIn fromNU8 .firstStage
+          fun x => decide (src.OnlySource x) && onlyPool .orchard x :=
+  ⟨ChangeStrategy.generalPools_of_open (by decide) src,
+    ChangeStrategy.generalPools_of_no_open (by decide) src⟩
+
+/-! ## Each closure state of a source value pool -/
+
+/-- The closure states in which Orchard has the state `state`, Sapling is in the first stage of
+closure, and Ironwood is open. -/
+def orchardIn (state : Closure) : PoolClosures
+  | .sapling => .firstStage
+  | .orchard => state
+  | .ironwood => .notClosed
+
+/-- The value pools of the shielded change for the kind `general`, for each closure state of
+Orchard, when the account can receive change in Orchard alone. The three cases are: the notes of
+Orchard are the only source class; Ironwood is a source value pool beside Orchard; and a transparent
+input of the class `t` is beside the notes of Orchard, for every class `t`, legacy or post-quantum,
+with and without the coinbase status. When Orchard is open, the change goes to Orchard in each case.
+When Orchard is in the first stage of closure, the change goes to Orchard only in the first case. In
+the two other states, there is no value pool for the change. -/
+example (state : Closure) :
+    let pools := fun src =>
+      (strategyWith .shieldChange).changePools (orchardIn state) (onlyPool .orchard) .general src
+    pools (.ofPools (.single .orchard)) =
+        (if state = .notClosed ∨ state = .firstStage then [.orchard] else []) ∧
+      pools (.ofPools (.ofBools false true true)) =
+        (if state = .notClosed then [.orchard] else []) ∧
+      ∀ t ∈ TransparentClass.all, pools (besideInput (.single .orchard) t) =
+        (if state = .notClosed then [.orchard] else []) := by
+  cases state <;> decide
+
+/-- The same three cases for the kind `paymentPool`, for the first two closure states of Orchard.
+When the account can receive change in Orchard alone, the value pools are those for the kind
+`general`. When the account can receive change in every value pool, an open Orchard comes alone in
+the first case, and so does Orchard in the first stage of closure. Beside another source class,
+Orchard in the first stage of closure is not in the list, and the change goes to Ironwood, the open
+value pool. An open Orchard stays in the list beside another source class. -/
+example :
+    let pools := fun state canReceive src =>
+      (strategyWith .shieldChange).changePools (orchardIn state) canReceive .paymentPool src
+    let withIronwood : SourceSummary := .ofPools (.ofBools false true true)
+    (∀ state ∈ [Closure.notClosed, .firstStage], ∀ canReceive ∈ [onlyPool .orchard, allPools],
+        pools state canReceive (.ofPools (.single .orchard)) = [.orchard]) ∧
+      pools .notClosed (onlyPool .orchard) withIronwood = [.orchard] ∧
+      pools .firstStage (onlyPool .orchard) withIronwood = [] ∧
+      pools .notClosed allPools withIronwood = [.orchard, .ironwood] ∧
+      pools .firstStage allPools withIronwood = [.ironwood] ∧
+      ∀ t ∈ TransparentClass.all,
+        pools .notClosed (onlyPool .orchard) (besideInput (.single .orchard) t) = [.orchard] ∧
+        pools .firstStage (onlyPool .orchard) (besideInput (.single .orchard) t) = [] ∧
+        pools .notClosed allPools (besideInput (.single .orchard) t) = [.orchard] ∧
+        pools .firstStage allPools (besideInput (.single .orchard) t) = [.ironwood] := by
+  decide
+
+/-- The source value pools that can hold the shielded change, by
+`ChangeStrategy.mem_sourcePools_iff`: Sapling, in the first stage of closure from NU8, is one of
+them for a source summary `src` with the source value pool Sapling exactly when the notes of Sapling
+are the only source class. -/
+example (src : SourceSummary) (h : src.pools .sapling = true) :
+    .sapling ∈ ChangeStrategy.sourcePools fromNU8 allPools src ↔ src.OnlySource .sapling :=
+  ChangeStrategy.mem_sourcePools_iff.trans
+    ⟨fun ⟨_, _, honly⟩ => honly rfl, fun honly => ⟨h, rfl, fun _ => honly⟩⟩
+
+/-- The list starts with a change mode without a change output exactly when `startsWithoutChange` is
+`true`, with and without a change memo. The wallet spends one P2PKH output, and the policy is
+`requireTransparentChange`, so the list has the P2PKH change output exactly without a change memo.
+-/
+example :
+    let modes := fun startsWithoutChange hasMemo =>
+      (strategyWith .requireTransparentChange).modes startsWithoutChange hasMemo fromNU8 allPools
+        .general (withoutNotes false)
+    modes true false = [noChangeThenP2pkh, p2pkhMode] ∧ modes false false = [p2pkhMode] ∧
+      modes true true = [noChangeLast] ∧ modes false true = [] := by
+  decide
 
 /-! ## A source class with coinbase outputs -/
 
@@ -118,10 +197,10 @@ coinbase outputs. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
     ∀ U ∈ [noPools, .single .orchard],
-      s.modes false fromNU8 allPools .general (coinbaseWith U) =
+      s.modes true false fromNU8 allPools .general (coinbaseWith U) =
           (if policy = .requireTransparentChange then [noChangeLast]
           else [noChangeThenIronwood, ironwoodOne]) ∧
-        s.modes false fromNU8 noPools .general (coinbaseWith U) = [noChangeLast] := by
+        s.modes true false fromNU8 noPools .general (coinbaseWith U) = [noChangeLast] := by
   cases policy <;> decide
 
 /-! ## A source value pool -/
@@ -137,15 +216,15 @@ example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
     let src : SourceSummary := .ofPools (.single .orchard)
     let p2pkhList := [noChangeThenP2pkh, p2pkhMode]
-    s.modes false fromNU8 allPools .general src =
+    s.modes true false fromNU8 allPools .general src =
         (if policy = .requireTransparentChange then p2pkhList
         else [noChangeThenIronwood, ironwoodOne]) ∧
-      s.modes false fromNU8 (onlyPool .orchard) .general src =
+      s.modes true false fromNU8 (onlyPool .orchard) .general src =
         (if policy = .requireTransparentChange then p2pkhList
         else [.noChangeOutput (some (.shielded .orchard)), orchardOne]) ∧
-      s.modes false fromNU8 noPools .general src =
+      s.modes true false fromNU8 noPools .general src =
         (if policy = .shieldChange then [noChangeLast] else p2pkhList) ∧
-      ({ s with accountTransparentChange? := none }).modes false fromNU8 noPools .general src =
+      ({ s with accountTransparentChange? := none }).modes true false fromNU8 noPools .general src =
         [noChangeLast] := by
   cases policy <;> decide
 
@@ -153,8 +232,8 @@ example (policy : TransparentChangePolicy) :
 shielded change mode, the last value pool of the pool order first. The first of them is the
 successor of the change mode without a change output. -/
 example :
-    (strategyWith .shieldChange).modes false fromNU5UntilNU6_3 (PoolSet.ofBools true true false)
-      .general (.ofPools (.single .orchard)) =
+    (strategyWith .shieldChange).modes true false fromNU5UntilNU6_3
+        (PoolSet.ofBools true true false) .general (.ofPools (.single .orchard)) =
         [.noChangeOutput (some (.shielded .orchard)), orchardOne, saplingOne] := by
   decide
 
@@ -166,9 +245,9 @@ change in every value pool. When the account has no transparent change output, t
 change mode without a change output alone. -/
 example :
     let s := strategyWith .requireTransparentChange
-    s.modes false fromNU8 allPools .general (withoutNotes false) =
+    s.modes true false fromNU8 allPools .general (withoutNotes false) =
         [noChangeThenP2pkh, p2pkhMode] ∧
-      ({ s with accountTransparentChange? := none }).modes false fromNU8 allPools .general
+      ({ s with accountTransparentChange? := none }).modes true false fromNU8 allPools .general
         (withoutNotes false) = [noChangeLast] := by
   decide
 
@@ -179,24 +258,27 @@ follows. When it has no transparent change output either, the list is the change
 change output alone. -/
 example :
     let s := strategyWith .transparentChangeAllowed
-    s.modes false fromNU8 allPools .general (withoutNotes false) =
+    s.modes true false fromNU8 allPools .general (withoutNotes false) =
         [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 noPools .general (withoutNotes false) =
+      s.modes true false fromNU8 noPools .general (withoutNotes false) =
         [noChangeThenP2pkh, p2pkhMode] ∧
-      ({ s with accountTransparentChange? := none }).modes false fromNU8 noPools .general
+      ({ s with accountTransparentChange? := none }).modes true false fromNU8 noPools .general
         (withoutNotes false) = [noChangeLast] := by
   decide
 
 /-- A value pool in the first stage of closure, with the policy `transparentChangeAllowed`. The
-account can receive change in Orchard alone. For a transaction that spends an Orchard note and a
-transparent output, the list has Orchard change. For a transaction that spends the transparent
-output alone, Orchard is no source value pool, and the list has the P2PKH change output. -/
+account can receive change in Orchard alone. When the wallet spends Orchard notes alone, the list
+has Orchard change. When the wallet spends an Orchard note and a transparent output, the notes of
+Orchard are not the only source class, and the list has the P2PKH change output. The same holds when
+the wallet spends the transparent output alone. -/
 example :
     let s := strategyWith .transparentChangeAllowed
-    s.modes false fromNU8 (onlyPool .orchard) .general
-        { withoutNotes false with pools := .single .orchard } =
-          [.noChangeOutput (some (.shielded .orchard)), orchardOne] ∧
-      s.modes false fromNU8 (onlyPool .orchard) .general (withoutNotes false) =
+    s.modes true false fromNU8 (onlyPool .orchard) .general (.ofPools (.single .orchard)) =
+        [.noChangeOutput (some (.shielded .orchard)), orchardOne] ∧
+      s.modes true false fromNU8 (onlyPool .orchard) .general
+          { withoutNotes false with pools := .single .orchard } =
+        [noChangeThenP2pkh, p2pkhMode] ∧
+      s.modes true false fromNU8 (onlyPool .orchard) .general (withoutNotes false) =
         [noChangeThenP2pkh, p2pkhMode] := by
   decide
 
@@ -207,9 +289,9 @@ a change output and then the shielded change. When the account can receive chang
 the list is the change mode without a change output alone. -/
 example :
     let s := strategyWith .shieldChange
-    s.modes false fromNU8 allPools .general (withoutNotes false) =
+    s.modes true false fromNU8 allPools .general (withoutNotes false) =
         [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 noPools .general (withoutNotes false) =
+      s.modes true false fromNU8 noPools .general (withoutNotes false) =
         [noChangeLast] := by
   decide
 
@@ -223,9 +305,9 @@ example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
     ∀ src ∈ [coinbaseWith noPools, coinbaseWith (.single .orchard), .ofPools (.single .orchard),
         withoutNotes false, withoutNotes true],
-        s.modes true fromNU8 allPools .general src =
+        s.modes false true fromNU8 allPools .general src =
             (if policy = .requireTransparentChange then [] else [ironwoodOne]) ∧
-          s.modes true fromNU8 noPools .general src = [] := by
+          s.modes false true fromNU8 noPools .general src = [] := by
   cases policy <;> decide
 
 /-! ## The post-quantum change output -/
@@ -238,13 +320,13 @@ without a change output alone. -/
 example :
     let pqMode : ChangeMode := .transparent pqChange
     let noChangeThenPq : ChangeMode := .noChangeOutput (some (.transparent pqChange))
-    (strategyWith .requireTransparentChange).modes false fromNU8 allPools
+    (strategyWith .requireTransparentChange).modes true false fromNU8 allPools
         .general (withoutNotes true) = [noChangeThenPq, pqMode] ∧
-      (strategyWith .transparentChangeAllowed).modes false fromNU8 noPools .general
+      (strategyWith .transparentChangeAllowed).modes true false fromNU8 noPools .general
         (withoutNotes true) = [noChangeThenPq, pqMode] ∧
-      (strategyWith .transparentChangeAllowed).modes false fromNU8 noPools .general
+      (strategyWith .transparentChangeAllowed).modes true false fromNU8 noPools .general
         { withoutNotes true with pools := .single .orchard } = [noChangeThenPq, pqMode] ∧
-      (strategyWith .shieldChange).modes false fromNU8 noPools .general
+      (strategyWith .shieldChange).modes true false fromNU8 noPools .general
         { withoutNotes true with pools := .single .orchard } = [noChangeLast] := by
   decide
 
@@ -271,7 +353,7 @@ the list has no transparent change output, although the account has a P2PKH chan
 change mode without a change output alone. -/
 example :
     ({ strategyWith .requireTransparentChange with
-        postQuantumChange? := none }).modes false fromNU8 allPools .general
+        postQuantumChange? := none }).modes true false fromNU8 allPools .general
       (withoutNotes true) = [noChangeLast] := by
   decide
 

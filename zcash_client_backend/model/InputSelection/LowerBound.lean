@@ -76,19 +76,20 @@ spend counts, `c.counts (.notes y) = 0` (`lowerBoundMode_iff`).
 
 A change mode whose change goes to a value pool that is not in the first stage of closure is a
 lower-bound mode for every candidate. Let `ctx.Guarantees` hold, and let rule V3 hold for `c` in
-`m`. Then the change goes to a value pool in the first stage of closure only if that value pool is a
-source value pool of `c`. Under these two conditions, a change mode `m` with a change output is not
-a lower-bound mode for `c` exactly when the change goes to a source value pool in the first stage of
-closure and `c` has another source value pool. A transparent input class is not a source value pool:
-beside a transparent input, a lower-bound mode can have rule V2 in its third form. For a candidate
-of notes (`Candidate.NotesOnly`) whose spend counts and input totals agree, a change mode `m` with a
-change output is not a lower-bound mode for `c` exactly when rule V2 has its third form for `c` in
-`m`. The definition also covers change modes that rule V3 excludes. If the change goes to a value
-pool in the first stage of closure that is not a source value pool, and another value pool is a
-source value pool, then `m` is not a lower-bound mode. Transparent change goes to no value pool, so
-a change mode with transparent change is a lower-bound mode for every candidate. A change mode
-without a change output is a lower-bound mode for no candidate: the wallet admits no greater surplus
-than the cap, so more value can make a candidate inadmissible. -/
+`m`. Then the change goes to a value pool in the first stage of closure only if the notes of that
+value pool are the only source class of `c`. The definition also covers a context without the
+guarantees, in which rule V3 can hold for change in a source value pool in the first stage of
+closure although `c` has another source value pool. The change mode `m` is then not a lower-bound
+mode for `c`. A transparent input class is not a source value pool: in such a context, a lower-bound
+mode can have rule V2 in its third form beside a transparent input. For a candidate of notes
+(`Candidate.NotesOnly`) whose spend counts and input totals agree, a change mode `m` with a change
+output is not a lower-bound mode for `c` exactly when rule V2 has its third form for `c` in `m`. The
+definition also covers change modes that rule V3 excludes. If the change goes to a value pool in the
+first stage of closure that is not a source value pool, and another value pool is a source value
+pool, then `m` is not a lower-bound mode. Transparent change goes to no value pool, so a change mode
+with transparent change is a lower-bound mode for every candidate. A change mode without a change
+output is a lower-bound mode for no candidate: the wallet admits no greater surplus than the cap, so
+more value can make a candidate inadmissible. -/
 def LowerBoundMode (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
   LowerBoundModeOn ctx.closures c.sources m
 

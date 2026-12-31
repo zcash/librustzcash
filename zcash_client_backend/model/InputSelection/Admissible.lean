@@ -270,7 +270,7 @@ theorem ruleV3_firstStage_source {ctx : RuleContext} {c : Candidate} {m : Change
       0 < c.totals (.notes x) := by
   intro x hx hdest
   obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed hv3 hdest
-  have hsource := hfirst c.sourceSummary m' hmem x hdest' hx
+  have hsource := (hfirst c.sourceSummary m' hmem x hdest' hx).pools_eq_true
   rw [Candidate.pools_sourceSummary, Candidate.sources_eq_true_iff] at hsource
   exact (hagree.totals_pos_iff (.notes x)).mpr hsource
 

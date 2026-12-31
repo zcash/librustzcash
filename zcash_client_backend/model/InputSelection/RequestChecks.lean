@@ -310,10 +310,10 @@ facts that the checks do not establish. Let the checks pass. Let no usable value
 state "not active", and let the account be able to receive change only in a usable value pool that
 is not in the second stage of closure. Let the change of each change mode that the change strategy
 lists for the kind `k` go only to a value pool in which the account can receive change, and to a
-value pool in the first stage of closure only if that value pool is a source value pool. Then the
-rule context of the kind `k` has the guarantees. The first two facts are about the usable value
-pools and the value pools in which the account can receive change, which the wallet computes. The
-last two are about the change strategy. -/
+value pool in the first stage of closure only if the notes of that value pool are the only source
+class. Then the rule context of the kind `k` has the guarantees. The first two facts are about the
+usable value pools and the value pools in which the account can receive change, which the wallet
+computes. The last two are about the change strategy. -/
 theorem ruleGuarantees_of_passesChecks (hc : sc.PassesChecks) {k : AttemptKind}
     (hactive : (sc.ruleContext k).UsableActive) (hrecv : (sc.ruleContext k).ReceiveChangeUsable)
     (hlisted : (sc.ruleContext k).ListedCanReceiveChange)

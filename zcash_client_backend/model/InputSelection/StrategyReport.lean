@@ -26,21 +26,23 @@ namespace ChangeStrategy
 /-- When the list of a change strategy has a change mode with a change output. The list for the
 change strategy `s`, the change memo, the closure states, the value pools in which the account can
 receive change, the kind `k` and the source summary `src` has one exactly when `s.changeOutputs` is
-not empty for these arguments. -/
-theorem listsChangeOutput_modes_iff (s : ChangeStrategy) (hasMemo : Bool)
+not empty for these arguments. This holds for both values of `startsWithoutChange`. -/
+theorem listsChangeOutput_modes_iff (s : ChangeStrategy) (startsWithoutChange hasMemo : Bool)
     (closures : PoolClosures) (canReceive : PoolSet) (k : AttemptKind) (src : SourceSummary) :
-    ListsChangeOutput (s.modes hasMemo closures canReceive k src) ↔
+    ListsChangeOutput (s.modes startsWithoutChange hasMemo closures canReceive k src) ↔
       s.changeOutputs hasMemo closures canReceive k src ≠ [] :=
   listsChangeOutput_baseListOf_iff ..
 
 /-- A change output in the list, and the successor of the change mode without a change output. Let
 the list of the change strategy `s` have the change mode `.noChangeOutput successor?`. Then the list
 has a change mode with a change output exactly when `successor?` is not `none`. -/
-theorem listsChangeOutput_modes_iff_successor {s : ChangeStrategy} {hasMemo : Bool}
-    {closures : PoolClosures} {canReceive : PoolSet} {k : AttemptKind} {src : SourceSummary}
-    {successor? : Option Successor}
-    (hm : .noChangeOutput successor? ∈ s.modes hasMemo closures canReceive k src) :
-    ListsChangeOutput (s.modes hasMemo closures canReceive k src) ↔ successor? ≠ none := by
+theorem listsChangeOutput_modes_iff_successor {s : ChangeStrategy}
+    {startsWithoutChange hasMemo : Bool} {closures : PoolClosures} {canReceive : PoolSet}
+    {k : AttemptKind} {src : SourceSummary} {successor? : Option Successor}
+    (hm : .noChangeOutput successor? ∈
+      s.modes startsWithoutChange hasMemo closures canReceive k src) :
+    ListsChangeOutput (s.modes startsWithoutChange hasMemo closures canReceive k src) ↔
+      successor? ≠ none := by
   rw [s.listsChangeOutput_modes_iff]
   rcases mem_baseListOf_iff.mp hm with ⟨_, heq⟩ | ⟨t, _, heq⟩
   · rw [ChangeMode.noChangeOutput.inj heq]

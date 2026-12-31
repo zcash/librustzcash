@@ -28,9 +28,10 @@ The examples of the module:
 * a free input whose input total would exceed `MAX_MONEY`, which the wallet does not keep, without
   an error;
 * a full request whose unswept proposal has a split in Orchard, a value pool in the first stage of
-  closure (`closedSourcesSearch` of the module `SplitFixtures`): the mode fee with a free input in
-  Ironwood is the mode fee of the unswept proposal, and the candidate with it passes the test of the
-  list, but rule V2 does not hold for that candidate.
+  closure and the only source value pool (`closedSourcesSearch` of the module `SplitFixtures`): the
+  wallet cannot add a dust note of Ironwood. The mode fee with that note is the mode fee of the
+  unswept proposal, but the change strategy lists no change in Orchard beside an input of another
+  value pool.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -43,7 +44,7 @@ open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood
     rejectSettings generalSapling paySearch defaultLimits)
 open InputSelection.Examples.SplitFixtures
-  (closedSourcesSearch saplingOrchardAttempt orchardSplitEleven)
+  (closedSourcesSearch orchardAttempt orchardSplitEleven)
 
 /-! ## One free input fails and two pass under `reject` -/
 
@@ -428,69 +429,66 @@ example :
           balance := { changeValues := [zat (MAX_MONEY - 50_200)], feePaid := zat 10_000 } } := by
   decide
 
-/-! ## A free input for which rule V2 does not hold -/
+/-! ## A dust note that the wallet cannot add beside change in the first stage of closure -/
 
-/-- One unlocked Sapling note of 70,000 and one unlocked Orchard note of 30,000, and one unlocked
-Ironwood note of 5,000 in the most-valuable list alone. -/
+/-- One unlocked Orchard note of 100,000, and one unlocked Ironwood note of 5,000 in the
+most-valuable list alone. -/
 def closedSourcesLists : SearchLists :=
-  unlockedLists (notesOf [note 70_000 0] [note 30_000 0] [])
-    (notesOf [note 70_000 0] [note 30_000 0] [note 5_000 0])
+  unlockedLists (notesOf [] [note 100_000 0] []) (notesOf [] [note 100_000 0] [note 5_000 0])
 
-/-- The notes of the result: the Sapling note of 70,000 and the Orchard note of 30,000. -/
-def closedSourcesNotes : Pool → List Note := notesOf [note 70_000 0] [note 30_000 0] []
+/-- The notes of the result: the Orchard note of 100,000. -/
+def closedSourcesNotes : Pool → List Note := notesOf [] [note 100_000 0] []
 
-/-- Lists with splits for every kind and source summary: two change outputs in Orchard with the
-least values 11,000 each and then one change output in Orchard, for every source summary with the
-value pool Orchard, followed by one change output in Sapling, for every source summary with the
-value pool Sapling. -/
+/-- Lists with splits for every kind and source summary. When the notes of Orchard are the only
+source class, the list has two change outputs in Orchard with the least values 11,000 each, and then
+one change output in Orchard. When the notes of Sapling are the only source class, it has one change
+output in Sapling. Otherwise it is empty. -/
 def closedSourcesSplits : AttemptKind → SourceSummary → List ChangeMode := fun _ src =>
-  (if src.pools .orchard then [orchardSplitEleven, orchardOne] else []) ++
-    (if src.pools .sapling then [saplingOne] else [])
+  if src.OnlySource .orchard then [orchardSplitEleven, orchardOne]
+  else if src.OnlySource .sapling then [saplingOne] else []
 
-/-- The attempt of a proposal with the source value pools Sapling, Orchard and Ironwood. -/
-def threePoolAttempt : Attempt := saplingOrchardAttempt.withSources (PoolSet.ofBools true true true)
+/-- The attempt of a proposal with the source value pools Orchard and Ironwood. -/
+def orchardIronwoodAttempt : Attempt :=
+  orchardAttempt.withSources (PoolSet.ofBools false true true)
 
-/-- A free input for which rule V2 does not hold. The Ironwood note of 5,000 is at most the floor
-5,000 of the standard rule, so it is a dust note and no eligible note, and the result is the result
-of the request without it: the Sapling note and the Orchard note, with one change output in Sapling.
-With the lists with splits, the unswept proposal has two change outputs in Orchard, with the mode
-fee 35,000. Ironwood holds the payment, so the wallet looks for free inputs in it, and its bundle
-has an output and a spare action, so the greatest number of further spends is 1 and the mode fee
-with the free input stays 35,000. The list for the source value pools Sapling, Orchard and Ironwood
-has the split. But Orchard is in the first stage of closure, and the change goes to Orchard. The
-inputs in the other value pools, 70,000 in Sapling and 5,000 in Ironwood, are at least the payment
-40,000 plus the fee 35,000, 75,000. So rule V2 does not hold for the candidate, and the proposal is
-the unswept proposal. -/
+/-- A dust note that the wallet cannot add, because the change strategy does not list the change
+mode beside it. The Ironwood note of 5,000 is at most the floor 5,000 of the standard rule, so it is
+a dust note and no eligible note, and the result is the result of the request without it: the
+Orchard note, with one change output in Orchard. With the lists with splits, the unswept proposal
+has two change outputs in Orchard, with the mode fee 25,000. Ironwood holds the payment, so the
+wallet looks for free inputs in it, and its bundle has an output and a spare action, so the greatest
+number of further spends is 1 and the mode fee with the dust note stays 25,000. But Orchard is in
+the first stage of closure, and with the note of Ironwood the notes of Orchard are not the only
+source class. The list for the source value pools Orchard and Ironwood does not have the split. So
+rule V3 does not hold for the candidate with the dust note. The wallet does not add the note, and
+the proposal is the unswept proposal. -/
 example :
     (closedSourcesSearch.runRequest closedSourcesLists).map SearchRun.outcome =
-        .ok (.result saplingOrchardAttempt closedSourcesNotes saplingOne
-          { changeValues := [zat 30_000], feePaid := zat 30_000 }) ∧
-      closedSourcesSearch.unsweptProposal saplingOrchardAttempt closedSourcesNotes saplingOne
-          { changeValues := [zat 30_000], feePaid := zat 30_000 }
-          (some (closedSourcesSplits saplingOrchardAttempt.kind
-            saplingOrchardAttempt.sourceSummary)) =
+        .ok (.result orchardAttempt closedSourcesNotes orchardOne
+          { changeValues := [zat 40_000], feePaid := zat 20_000 }) ∧
+      closedSourcesSearch.unsweptProposal orchardAttempt closedSourcesNotes orchardOne
+          { changeValues := [zat 40_000], feePaid := zat 20_000 }
+          (some (closedSourcesSplits orchardAttempt.kind orchardAttempt.sourceSummary)) =
         .passes orchardSplitEleven
-          { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 } ∧
-      closedSourcesSearch.searchesFreeNotes saplingOrchardAttempt orchardSplitEleven .ironwood =
-        true ∧
-      closedSourcesSearch.freeCount saplingOrchardAttempt orchardSplitEleven 35_000
+          { changeValues := [zat 17_500, zat 17_500], feePaid := zat 25_000 } ∧
+      closedSourcesSearch.searchesFreeNotes orchardAttempt orchardSplitEleven .ironwood = true ∧
+      closedSourcesSearch.freeCount orchardAttempt orchardSplitEleven 25_000
         (Candidate.ofNotes closedSourcesNotes).counts (.notes .ironwood) 1 = 1 ∧
       closedSourcesSearch.layout.modeFeeUnder closedSourcesSearch.feeRule
-          (closedSourcesSearch.attemptContext threePoolAttempt) orchardSplitEleven
-          (Candidate.ofNotes (notesOf [note 70_000 0] [note 30_000 0] [note 5_000 0])).counts =
-        35_000 ∧
-      closedSourcesSearch.ListsForSources (some closedSourcesSplits) saplingOrchardAttempt
-        (PoolSet.ofBools true true true) orchardSplitEleven ∧
-      closedSourcesSearch.balanceCall threePoolAttempt
-          (Candidate.ofNotes (notesOf [note 70_000 0] [note 30_000 0] [note 5_000 0]))
-          orchardSplitEleven =
-        .fails (.closedPoolDeposit .orchard) ∧
+          (closedSourcesSearch.attemptContext orchardIronwoodAttempt) orchardSplitEleven
+          (Candidate.ofNotes (notesOf [] [note 100_000 0] [note 5_000 0])).counts =
+        25_000 ∧
+      ¬ closedSourcesSearch.ListsForSources (some closedSourcesSplits) orchardAttempt
+        (PoolSet.ofBools false true true) orchardSplitEleven ∧
+      closedSourcesSearch.balanceCall orchardIronwoodAttempt
+          (Candidate.ofNotes (notesOf [] [note 100_000 0] [note 5_000 0])) orchardSplitEleven =
+        .fails .changeModeNotPermitted ∧
       closedSourcesSearch.addFreeInputs closedSourcesLists (some closedSourcesSplits)
-          saplingOrchardAttempt closedSourcesNotes orchardSplitEleven
-          { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 } =
-        { attempt := saplingOrchardAttempt, notes := closedSourcesNotes,
+          orchardAttempt closedSourcesNotes orchardSplitEleven
+          { changeValues := [zat 17_500, zat 17_500], feePaid := zat 25_000 } =
+        { attempt := orchardAttempt, notes := closedSourcesNotes,
           changeMode := orchardSplitEleven,
-          balance := { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 } } := by
+          balance := { changeValues := [zat 17_500, zat 17_500], feePaid := zat 25_000 } } := by
   decide
 
 end InputSelection.Examples.FreeInputRequestCases

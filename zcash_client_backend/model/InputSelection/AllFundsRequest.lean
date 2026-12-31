@@ -285,7 +285,7 @@ theorem closures_ne_firstStage {q : AllFundsRequest} (h : q.MeetsPreconditions) 
     (hx : changePool q.mode.destination = some x) : q.context.closures x ≠ .firstStage :=
   fun hc => Bool.false_ne_true
     (h.listedFirstStageSource (.ofPools fun _ => false) q.mode.withoutSplit
-      (List.mem_singleton_self _) x (q.mode.changePool_withoutSplit.trans hx) hc)
+      (List.mem_singleton_self _) x (q.mode.changePool_withoutSplit.trans hx) hc).pools_eq_true
 
 /-- Rule V3 holds for every candidate in the change mode of the request. -/
 theorem ruleV3 (q : AllFundsRequest) (c : Candidate) (r : Nat) : RuleV3 (q.rules r) c q.mode :=

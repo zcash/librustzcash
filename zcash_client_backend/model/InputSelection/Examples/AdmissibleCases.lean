@@ -5,13 +5,14 @@ import InputSelection.Examples.PoolSetFixtures
 /-!
 # Examples for rules V3 and V0, admissible and sufficient candidates
 
-Candidates on both sides of rules V3, V0, V2 and V1 in contexts with the closure states
-from NU8. With the closure states from NU8, only Ironwood is open. The change strategy of
-the context `nu8Context` lists change in Ironwood. In one context, the account can receive
-change only in Orchard, which is in the first stage of closure. Two examples show that the
-equivalence of `ruleV2_iff_forms_of_ruleV3` fails without its hypotheses about
-the candidate. In every context, the mode fee is 10,000 for every change mode and all spend
-counts.
+Candidates on both sides of rules V3, V0, V2 and V1 in contexts with the closure states from NU8.
+With the closure states from NU8, only Ironwood is open. The change strategy of the context
+`nu8Context` lists change in Ironwood. In two contexts, the account can receive change only in
+Orchard, which is in the first stage of closure: `orchardChangeContext` has the guarantees, and
+`orchardSourceContext`, which lists change in Orchard also beside another source class, does not
+have them. Two examples show that the equivalence of `ruleV2_iff_forms_of_ruleV3` fails without its
+hypotheses about the candidate. In every context, the mode fee is 10,000 for every change mode and
+all spend counts.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -23,7 +24,8 @@ open InputSelection
 open InputSelection.Examples.PoolSetFixtures (notIronwood)
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 rejectSettings onlyPool ironwoodOne orchardOne saplingOne ironwoodSplit oneNote
-    twoNotes nu8Context nu8MemoContext orchardChangeContext countsOf saplingPayment FormsHold)
+    twoNotes nu8Context nu8MemoContext orchardChangeContext orchardSourceContext countsOf
+    saplingPayment FormsHold)
 
 /-! ## A context with the closure states from NU8 -/
 
@@ -90,18 +92,18 @@ example :
 
 /-! ## Rule V2 alone fails -/
 
-/-- Rule V2 alone fails. In `orchardChangeContext`, the change goes to Orchard, which is in the
+/-- Rule V2 alone fails. In `orchardSourceContext`, the change goes to Orchard, which is in the
 first stage of closure. With a note of 20,000 in Orchard and a note of 50,000 in Ironwood, the
 surplus is 20,000. The input total 50,000 of Ironwood is not less than the payment of 40,000 plus
 the mode fee 10,000. -/
 example :
     let c := twoNotes .orchard 20_000 .ironwood 50_000
-    RuleV3 orchardChangeContext c orchardOne ∧
-      RuleV0 orchardChangeContext c orchardOne ∧
-      orchardChangeContext.surplus c orchardOne = 20_000 ∧
-      ¬ orchardChangeContext.RuleV2Holds c orchardOne ∧
-      orchardChangeContext.RuleV1Holds c orchardOne ∧
-      ¬ Admissible orchardChangeContext c orchardOne := by
+    RuleV3 orchardSourceContext c orchardOne ∧
+      RuleV0 orchardSourceContext c orchardOne ∧
+      orchardSourceContext.surplus c orchardOne = 20_000 ∧
+      ¬ orchardSourceContext.RuleV2Holds c orchardOne ∧
+      orchardSourceContext.RuleV1Holds c orchardOne ∧
+      ¬ Admissible orchardSourceContext c orchardOne := by
   decide
 
 /-! ## The surplus 0 with one change output -/
@@ -237,8 +239,20 @@ example :
 
 /-! ## Change only in a value pool in the first stage of closure -/
 
-/-- `orchardChangeContext.Guarantees` holds. -/
-example : orchardChangeContext.Guarantees := by decide
+/-- `orchardChangeContext.Guarantees` holds. `orchardSourceContext.Guarantees` does not hold: this
+context lists change in Orchard, in the first stage of closure, beside another source class. -/
+example : orchardChangeContext.Guarantees ∧ ¬ orchardSourceContext.Guarantees := by decide
+
+/-- A note of 50,000 in Orchard beside a note of 5,000 in Ironwood: the change strategy of
+`orchardChangeContext` lists no change mode, because the notes of Orchard are not the only source
+class. So rule V3 fails for one change output in Orchard. With the note in Orchard alone, rule V3
+holds. -/
+example :
+    orchardChangeContext.changeModes (twoNotes .orchard 50_000 .ironwood 5_000).sourceSummary =
+        [] ∧
+      ¬ RuleV3 orchardChangeContext (twoNotes .orchard 50_000 .ironwood 5_000) orchardOne ∧
+      RuleV3 orchardChangeContext (oneNote .orchard 60_000) orchardOne := by
+  decide
 
 /-- A note of 60,000 in Ironwood alone: the change strategy lists no change mode, so rule
 V3 fails for one change output in Ironwood and for one change output in Orchard. -/
@@ -248,35 +262,36 @@ example :
       ¬ RuleV3 orchardChangeContext (oneNote .ironwood 60_000) orchardOne := by
   decide
 
-/-- Form 3 holds. With a note of 50,000 in Orchard and a note of 5,000 in Ironwood, the
-surplus is 5,000. The input total 5,000 of Ironwood is less than the value 50,000 that leaves
-the transaction apart from the payments in Orchard. The candidate is sufficient. -/
+/-- Form 3 holds in `orchardSourceContext`. With a note of 50,000 in Orchard and a note of 5,000 in
+Ironwood, the surplus is 5,000. The input total 5,000 of Ironwood is less than the value 50,000 that
+leaves the transaction apart from the payments in Orchard. The candidate is sufficient. -/
 example :
     let c := twoNotes .orchard 50_000 .ironwood 5_000
-    orchardChangeContext.surplus c orchardOne = 5_000 ∧
-      FormsHold orchardChangeContext c orchardOne ∧
-      Sufficient orchardChangeContext c orchardOne := by
+    orchardSourceContext.surplus c orchardOne = 5_000 ∧
+      FormsHold orchardSourceContext c orchardOne ∧
+      Sufficient orchardSourceContext c orchardOne := by
   decide
 
-/-- Form 3 fails. With a note of 50,000 in Orchard and a note of 60,000 in Ironwood, the
-surplus is 60,000. Rules V3 and V0 hold. The input total 60,000 of Ironwood is not less
-than 50,000, so the forms do not hold, and rule V2 fails. -/
+/-- Form 3 fails in `orchardSourceContext`. With a note of 50,000 in Orchard and a note of 60,000 in
+Ironwood, the surplus is 60,000. Rules V3 and V0 hold. The input total 60,000 of Ironwood is not
+less than 50,000, so the forms do not hold, and rule V2 fails. -/
 example :
     let c := twoNotes .orchard 50_000 .ironwood 60_000
-    RuleV3 orchardChangeContext c orchardOne ∧
-      RuleV0 orchardChangeContext c orchardOne ∧
-      ¬ FormsHold orchardChangeContext c orchardOne ∧
-      ¬ orchardChangeContext.RuleV2Holds c orchardOne := by
+    RuleV3 orchardSourceContext c orchardOne ∧
+      RuleV0 orchardSourceContext c orchardOne ∧
+      ¬ FormsHold orchardSourceContext c orchardOne ∧
+      ¬ orchardSourceContext.RuleV2Holds c orchardOne := by
   decide
 
-/-- The same candidate. The failure of rule V2 follows by `ruleV2_iff_forms_of_ruleV3` from
-the failure of form 3. -/
+/-- The same candidate. The failure of rule V2 follows by `ruleV2_iff_forms` from the failure of
+form 3. The hypotheses of that theorem hold for this candidate, although `orchardSourceContext` does
+not have the guarantees of `ruleV2_iff_forms_of_ruleV3`. -/
 example :
-    ¬ Admissible orchardChangeContext (twoNotes .orchard 50_000 .ironwood 60_000)
+    ¬ Admissible orchardSourceContext (twoNotes .orchard 50_000 .ironwood 60_000)
       orchardOne := by
   intro h
   have hforms :=
-    (ruleV2_iff_forms_of_ruleV3 (by decide) (by decide) (by decide) h.v3 h.v0).mp
+    (ruleV2_iff_forms (ruleV0_balance h.v0) (by decide) (by decide) (by decide)).mp
       h.v2 .orchard rfl
   obtain ⟨_, hchange⟩ := hforms
   exact absurd (hchange rfl) (by decide)
@@ -284,13 +299,14 @@ example :
 /-! ## The hypotheses about the candidate in `ruleV2_iff_forms_of_ruleV3` -/
 
 /-- Without the agreement of the spend counts and the input totals, the equivalence of
-`ruleV2_iff_forms_of_ruleV3` fails. The candidate holds a note of the value 0 in Orchard
-and a note of 50,000 in Ironwood, so Orchard is a source value pool with the input total
-0. The surplus is 0. The change output in Orchard is worth 0, so rule V2 holds. The input
-total 50,000 of Ironwood is not less than 50,000, so the forms do not hold. -/
+`ruleV2_iff_forms_of_ruleV3` fails. The candidate has one spend in Orchard and no other spend, with
+the input total 0 in Orchard and 50,000 in Ironwood. The notes of Orchard are its only source class,
+so rule V3 holds for one change output in Orchard. The surplus is 0. The change output in Orchard is
+worth 0, so rule V2 holds. The input total 50,000 of Ironwood is not less than 50,000, so the forms
+do not hold. -/
 example :
     let c : Candidate :=
-      { counts := countsOf 0 1 1
+      { counts := countsOf 0 1 0
         totals := InputClass.ofPools (fun
           | .ironwood => 50_000
           | _ => 0) 0 }

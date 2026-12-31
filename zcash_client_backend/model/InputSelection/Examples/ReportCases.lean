@@ -53,7 +53,7 @@ open InputSelection.Examples.Fixtures
     ironwoodCandidate ironwoodAttempt requestSearch payIronwood generalSapling)
 open InputSelection.Examples.BoundaryFixtures (generalSaplingBoth stepSearch boundarySaplingLists)
 open InputSelection.Examples.RequestFixtures
-  (generalSaplingIronwood oneSaplingOneIronwood closedChangeSearch)
+  (generalIronwood oneIronwood closedChangeSearch)
 
 /-! ## The record before the all-notes calls -/
 
@@ -187,20 +187,19 @@ example :
         .ok (.failure (some (.limitExceeded (.bundle .orchard)))) := by
   decide
 
-/-- Closed value pool, for the fixed context `closedChangeSearch`, a Sapling note of 60,000 and an
-Ironwood note of 20,000. The only attempt has the source value pools Sapling and Ironwood, and its
-change goes to Ironwood, in the first stage of closure. The Sapling input total 60,000 is not less
-than the payment of 40,000 plus the fee 10,000, so rule V2 fails at Ironwood: the change output is
-worth 30,000, and the note of Ironwood is worth 20,000. The search has no result and no record, and
-the all-notes call fails with the error `closedPoolDeposit` for Ironwood. -/
+/-- Closed value pool, for the fixed context `closedChangeSearch` with a payment of the value zero
+in Sapling, and an Ironwood note of 60,000. The only attempt has the only source value pool
+Ironwood, and its change goes to Ironwood, in the first stage of closure. The payment and the fee
+are worth 0, so rule V2 fails at Ironwood: the change output is worth 60,000, as much as the note of
+Ironwood. The search has no result and no record, and the all-notes call fails with the error
+`closedPoolDeposit` for Ironwood. -/
 example :
-    (closedChangeSearch.runRequest (oneSaplingOneIronwood 60_000 20_000)).map
+    ((closedChangeSearch 0).runRequest (oneIronwood 60_000)).map
         (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =
         .ok (true, false) ∧
-      closedChangeSearch.allNotesCall (oneSaplingOneIronwood 60_000 20_000)
-          generalSaplingIronwood ironwoodOne =
+      (closedChangeSearch 0).allNotesCall (oneIronwood 60_000) generalIronwood ironwoodOne =
         .fails (.closedPoolDeposit .ironwood) ∧
-      closedChangeSearch.runRequestReport (oneSaplingOneIronwood 60_000 20_000) =
+      (closedChangeSearch 0).runRequestReport (oneIronwood 60_000) =
         .ok (.failure (some (.closedValuePool .ironwood))) := by
   decide
 

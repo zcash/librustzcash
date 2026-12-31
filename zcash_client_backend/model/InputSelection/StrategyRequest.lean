@@ -138,9 +138,9 @@ theorem hasPotentialChangeMode_withStrategy_iff {sc : SearchContext} (s : Change
   · intro hne
     obtain ⟨p, hp⟩ := List.exists_mem_of_ne_nil _ hne
     refine ⟨p, hp, ?_⟩
-    show s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange p.kind
+    show s.modes (!sc.settings.hasMemo) sc.settings.hasMemo sc.closures sc.canReceiveChange p.kind
       p.sourceSummary ≠ []
-    rw [h, ChangeStrategy.modes_of_not_hasMemo]
+    rw [h, Bool.not_false, ChangeStrategy.modes_of_startsWithoutChange]
     exact List.cons_ne_nil _ _
 
 /-- The error of the change modes. It is the result exactly when the checks before the check of the
@@ -218,7 +218,7 @@ theorem changePool_eq_none_of_noChangeOutputForMemo {sc : SearchContext} {s : Ch
     have hp : s.policy ≠ .requireTransparentChange := fun hp => by
       rw [ChangeStrategy.changePool_eq_none_of_mem_modes hp hm] at hc
       nomatch hc
-    have hx : x ∈ s.changePools sc.closures sc.canReceiveChange p.kind p.sourceSummary.pools :=
+    have hx : x ∈ s.changePools sc.closures sc.canReceiveChange p.kind p.sourceSummary :=
       ChangeStrategy.mem_changePools_of_mem_modes hm hc
     unfold withStrategy ChangeStrategy.modes at hempty
     dsimp only at hempty
@@ -233,7 +233,8 @@ attempt. -/
 theorem not_hasPotentialChangeMode_of_requireTransparentChange {sc : SearchContext}
     {s : ChangeStrategy} (hp : s.policy = .requireTransparentChange)
     (hmemo : sc.settings.hasMemo = true) : ¬ (sc.withStrategy s).HasPotentialChangeMode :=
-  fun ⟨_, _, hne⟩ => hne (ChangeStrategy.modes_eq_nil_of_requireTransparentChange hp hmemo)
+  fun ⟨_, _, hne⟩ => hne (ChangeStrategy.modes_eq_nil_of_requireTransparentChange hp
+    (by rw [hmemo, Bool.not_true]) hmemo)
 
 /-! ## The functions for a request with a change strategy -/
 

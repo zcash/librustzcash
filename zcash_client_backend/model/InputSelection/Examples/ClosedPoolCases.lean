@@ -15,13 +15,14 @@ Under the guarantees of a context of the rules, a closed value pool holds no pay
 * when every source value pool of the candidate is usable and rule V3 holds, rule V2 holds at every
   value pool to which the change does not go, and at every value pool when the change goes to an
   open value pool;
-* for change in a value pool in the first stage of closure, rule V2 holds for one candidate and
-  fails for another, by the input total of the other source value pool;
+* for change in a value pool in the first stage of closure whose notes are the only source class,
+  rule V2 holds when the payouts and the mode fee are worth more than 0, and fails when they are
+  worth 0;
 * when every source value pool of the candidate is usable, the error `closedPoolDeposit` of
   `balanceInMode` holds the value pool of the change;
-* a request with a payment in an open value pool and change in a source value pool in the first
-  stage of closure: one more zatoshi in the other source value pool changes a result to the report
-  "closed value pool";
+* a request with a payment in an open value pool and change in a value pool in the first stage of
+  closure whose notes are the only source class: with the fee 0, a payment of the value zero gives
+  the report "closed value pool", and one zatoshi more in the payment gives a result;
 * for that request and lists that agree with a view, a report "closed value pool" whose value pool
   is the value pool of the change of one of the entries of the all-notes calls, and a result for
   which the rule of the closure state of the value pool of the change holds;
@@ -45,12 +46,11 @@ namespace InputSelection.Examples.ClosedPoolCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (ironwoodOne orchardOne saplingOne ironwoodSplit zat note notesOf twoNotes fromNU8
+  (ironwoodOne orchardOne saplingOne ironwoodSplit zat note notesOf oneNote fromNU8 noPayouts
     ironwoodPayment nu8Context orchardChangeContext stylesFromNU6_3 partialContext_validEstimate
     requestSearch payIronwood)
 open InputSelection.Examples.RequestFixtures
-  (generalSaplingIronwood oneSaplingOneIronwood closedChangeSearch closedChangeSearch_guarantees
-    oneIronwood)
+  (generalIronwood closedChangeSearch closedChangeSearch_guarantees oneIronwood)
 open InputSelection.Examples.TransparentFixtures (p2pkhMode)
 open InputSelection.Examples.NoChangeFixtures (noChangeThenP2pkh noChangeThenIronwood)
 
@@ -88,13 +88,19 @@ example (c : Candidate) (hv3 : RuleV3 nu8Context c ironwoodOne) (r : Nat) :
     RuleV2 nu8Context.closures c.counts c.totals nu8Context.payouts ironwoodOne.destination r :=
   ruleV2_of_changePool_ne_firstStage (by decide) (fun _ _ => rfl) hv3 (by decide) r
 
+/-- The context `orchardChangeContext` with no payouts and the mode fee 0 for every change mode and
+all spend counts. -/
+def freeOrchardContext : RuleContext :=
+  { orchardChangeContext with payouts := noPayouts, modeFee := fun _ _ => 0 }
+
 /-- Change in Orchard, in the first stage of closure, by `ruleV2Holds_iff_of_changePool_firstStage`.
-The payment of 40,000 plus the mode fee 10,000 is 50,000. Both candidates hold a note of 50,000 in
-Orchard. With a note of 5,000 in Ironwood, rule V2 holds, because 5,000 is less than 50,000. With a
-note of 60,000 in Ironwood, rule V2 fails. -/
+The candidate has one note of 60,000 in Orchard and no other input, so the input totals of the other
+input classes sum to 0. In `orchardChangeContext`, rule V2 holds, because 0 is less than the payment
+of 40,000 plus the mode fee 10,000. In `freeOrchardContext`, the payouts and the mode fee are worth
+0 together, and rule V2 fails. -/
 example :
-    orchardChangeContext.RuleV2Holds (twoNotes .orchard 50_000 .ironwood 5_000) orchardOne ∧
-      ¬ orchardChangeContext.RuleV2Holds (twoNotes .orchard 50_000 .ironwood 60_000) orchardOne :=
+    orchardChangeContext.RuleV2Holds (oneNote .orchard 60_000) orchardOne ∧
+      ¬ freeOrchardContext.RuleV2Holds (oneNote .orchard 60_000) orchardOne :=
   ⟨(ruleV2Holds_iff_of_changePool_firstStage (x := .orchard) (by decide) (by decide) (by decide)
       (by decide) (by decide) rfl rfl).mpr (by decide),
     fun h => absurd ((ruleV2Holds_iff_of_changePool_firstStage (x := .orchard) (by decide)
@@ -111,101 +117,92 @@ example (m : ChangeMode) (inputs : BalanceInputs) (fee? aux? : Option Zatoshis) 
 
 /-! ## A request with its change in a value pool in the first stage of closure -/
 
-/-- The payment of 40,000 is in Sapling, which is open, and the change goes to Ironwood, which is in
-the first stage of closure and is a source value pool. The payment plus the fee is 50,000. With a
-Sapling note of 50,000, rule V2 fails at Ironwood: the change is worth 20,000, the value of the
-Ironwood note, and the report is "closed value pool" with Ironwood. With a Sapling note of 49,999,
-the change is worth 19,999, and the request has a result. -/
+/-- The payment is in Sapling, which is open, and the change goes to Ironwood, which is in the first
+stage of closure. The Ironwood note of 20,000 is the only input, and the fee is 0. With a payment of
+the value zero, the change is worth 20,000, the value of the Ironwood note, so rule V2 fails at
+Ironwood, and the report is "closed value pool" with Ironwood. With a payment of 1, the change is
+worth 19,999, and the request has a result. -/
 example :
-    closedChangeSearch.runRequestReport (oneSaplingOneIronwood 50_000 20_000) =
+    (closedChangeSearch 0).runRequestReport (oneIronwood 20_000) =
         .ok (.failure (some (.closedValuePool .ironwood))) ∧
-      closedChangeSearch.runRequestReport (oneSaplingOneIronwood 49_999 20_000) =
+      (closedChangeSearch 1).runRequestReport (oneIronwood 20_000) =
         .ok (.result
-          { attempt := generalSaplingIronwood
-            notes := notesOf [note 49_999 0] [] [note 20_000 1]
+          { attempt := generalIronwood
+            notes := notesOf [] [] [note 20_000 0]
             changeMode := ironwoodOne
-            balance := { changeValues := [zat 19_999], feePaid := zat 10_000 } }) := by
+            balance := { changeValues := [zat 19_999], feePaid := zat 0 } }) := by
   decide
 
-/-- The view: one unlocked Sapling note of the value `s`, one unlocked Ironwood note of 20,000, and
-no note in Orchard. -/
-def saplingIronwoodView (s : Nat) : WalletView where
+/-- The view: one unlocked Ironwood note of 20,000, and no note in Sapling and Orchard. -/
+def ironwoodView : WalletView where
   notes
-    | .sapling =>
-      { notes := fun
-          | .unlocked => [note s 0]
-          | .admittedLocked => []
-        distinctPositions := (by decide : ([0] : List Nat).Nodup) }
     | .ironwood =>
       { notes := fun
-          | .unlocked => [note 20_000 1]
+          | .unlocked => [note 20_000 0]
           | .admittedLocked => []
         distinctPositions := by decide }
-    | .orchard => { notes := fun _ => [], distinctPositions := by decide }
+    | _ => { notes := fun _ => [], distinctPositions := by decide }
 
-/-- The written-out lists for a Sapling note of 50,000 agree with the view, and so do the lists for
-a Sapling note of 49,999. -/
-theorem saplingIronwoodView_agreesWith :
-    ∀ s ∈ [50_000, 49_999],
-      (oneSaplingOneIronwood s 20_000).AgreesWith (saplingIronwoodView s)
-        closedChangeSearch.params := by
-  intro s hs
+/-- The written-out lists for the Ironwood note of 20,000 agree with the view, for every value of
+the payment. -/
+theorem ironwoodView_agreesWith (payment : Nat) :
+    (oneIronwood 20_000).AgreesWith ironwoodView (closedChangeSearch payment).params := by
+  show (oneIronwood 20_000).AgreesWith ironwoodView (closedChangeSearch 0).params
   refine ⟨fun x _ L hL => ?_, fun _ _ _ ht => absurd ht Bool.false_ne_true,
     fun _ ht => absurd ht Bool.false_ne_true, fun _ ht => absurd ht Bool.false_ne_true⟩
   rw [show L = { preferred := .unlocked, both := false } from List.mem_singleton.mp hL]
-  have hs' : s = 50_000 ∨ s = 49_999 := by simpa using hs
-  rcases hs' with rfl | rfl <;> cases x <;> constructor <;>
+  cases x <;> constructor <;>
     show _ = NoteList.ofSorted (List.mergeSort _ _) _ <;>
     rw [List.mergeSort_of_pairwise (by decide)] <;> decide
 
-/-- The report "closed value pool" with Ironwood for the Sapling note of 50,000, by
+/-- The report "closed value pool" with Ironwood for the payment of the value zero, by
 `SearchContext.runRequestReport_closedValuePool_facts` with the guarantees of `closedChangeSearch`.
 The all-notes calls return entries, and one of the entries has an attempt of the kind `general`, its
 change in Ironwood, and the error `closedPoolDeposit` for Ironwood. For the candidate of that entry,
 the payouts with the ZIP 233 amount plus the mode fee are at most the sum of the input totals of the
-input classes other than the notes of Ironwood. -/
+input classes other than the notes of Ironwood. Here both sides are 0. -/
 example :
     ∃ entries e,
-      closedChangeSearch.allNotesCalls (oneSaplingOneIronwood 50_000 20_000) = .ok entries ∧
+      (closedChangeSearch 0).allNotesCalls (oneIronwood 20_000) = .ok entries ∧
       e ∈ entries ∧ e.result = .error (.closedPoolDeposit .ironwood) ∧
       e.attempt.kind = .general ∧ changePool e.changeMode.destination = some .ironwood ∧
-      closedChangeSearch.payouts.total +
-          (closedChangeSearch.attemptContext e.attempt).modeFee e.changeMode e.candidate.counts ≤
+      (closedChangeSearch 0).payouts.total +
+          ((closedChangeSearch 0).attemptContext e.attempt).modeFee e.changeMode
+            e.candidate.counts ≤
         sumClassesExcept e.candidate.totals (.notes .ironwood) := by
   obtain ⟨entries, _, e, _, hf⟩ := SearchContext.runRequestReport_closedValuePool_facts
-    (x := .ironwood) (saplingIronwoodView_agreesWith 50_000 (by decide))
-    (partialContext_validEstimate stylesFromNU6_3) (by decide)
-  have hg := closedChangeSearch_guarantees
+    (x := .ironwood) (ironwoodView_agreesWith 0) (partialContext_validEstimate stylesFromNU6_3)
+    (by decide)
+  have hg := closedChangeSearch_guarantees 0
   refine ⟨entries, e, hf.calls, ?_, hf.resultEq, hf.entry.kindEq hg, hf.entry.changePoolEq hg,
     hf.entry.outflowLe hg⟩
   rw [hf.entriesEq]
   exact List.mem_append_cons_self
 
-/-- The result for the Sapling note of 49,999. The function for a request returns a result with one
-change output of 19,999 in Ironwood. By `SearchContext.runRequest_result_closureRules` for that
-result, the rule of the first stage of closure holds for the note of 20,000 that the transaction
-spends in Ironwood and for that change output, and the request has no payment in Ironwood. -/
+/-- The result for the payment of 1. The function for a request returns a result with one change
+output of 19,999 in Ironwood. By `SearchContext.runRequest_result_closureRules` for that result, the
+rule of the first stage of closure holds for the note of 20,000 that the transaction spends in
+Ironwood and for that change output, and the request has no payment in Ironwood. -/
 example :
-    (closedChangeSearch.runRequest (oneSaplingOneIronwood 49_999 20_000)).map SearchRun.outcome =
-        .ok (.result generalSaplingIronwood (notesOf [note 49_999 0] [] [note 20_000 1])
-          ironwoodOne { changeValues := [zat 19_999], feePaid := zat 10_000 }) ∧
+    ((closedChangeSearch 1).runRequest (oneIronwood 20_000)).map SearchRun.outcome =
+        .ok (.result generalIronwood (notesOf [] [] [note 20_000 0]) ironwoodOne
+          { changeValues := [zat 19_999], feePaid := zat 0 }) ∧
       Closure.firstStage.Rule
         { spendCount := 1, spendValue := 20_000, outputCount := 1, outputValue := 19_999 } ∧
-      closedChangeSearch.payouts.paymentCount .ironwood = 0 := by
-  have ho : (closedChangeSearch.runRequest (oneSaplingOneIronwood 49_999 20_000)).map
-      SearchRun.outcome =
-        .ok (.result generalSaplingIronwood (notesOf [note 49_999 0] [] [note 20_000 1])
-          ironwoodOne { changeValues := [zat 19_999], feePaid := zat 10_000 }) := by
+      (closedChangeSearch 1).payouts.paymentCount .ironwood = 0 := by
+  have ho : ((closedChangeSearch 1).runRequest (oneIronwood 20_000)).map SearchRun.outcome =
+      .ok (.result generalIronwood (notesOf [] [] [note 20_000 0]) ironwoodOne
+        { changeValues := [zat 19_999], feePaid := zat 0 }) := by
     decide
   refine ⟨ho, ?_⟩
-  cases h : closedChangeSearch.runRequest (oneSaplingOneIronwood 49_999 20_000) with
+  cases h : (closedChangeSearch 1).runRequest (oneIronwood 20_000) with
   | error err =>
     rw [h] at ho
     nomatch ho
   | ok r =>
     rw [h] at ho
-    have hrules := SearchContext.runRequest_result_closureRules closedChangeSearch_guarantees
-      (saplingIronwoodView_agreesWith 49_999 (by decide)) h (Except.ok.inj ho)
+    have hrules := SearchContext.runRequest_result_closureRules (closedChangeSearch_guarantees 1)
+      (ironwoodView_agreesWith 1) h (Except.ok.inj ho)
     exact ⟨hrules.1 .ironwood, hrules.2.1 .ironwood rfl⟩
 
 /-! ## The attempt in the value pool of the payments -/
@@ -214,15 +211,15 @@ example :
 account can receive change in every value pool. For the attempt of the kind `paymentPool`, the
 change strategy lists the change mode without a change output whose successor is one change output
 in Ironwood, and then that successor. For every other attempt, the change strategy lists one change
-output in Orchard when Orchard is a source value pool, and one change output in Ironwood
-otherwise. -/
+output in Orchard when the notes of Orchard are the only source class, and one change output in
+Ironwood otherwise. -/
 def paymentPoolSearch : SearchContext :=
   { requestSearch with
     closures := fromNU8
     policy := .exclude
     listedModes := fun k src => match k with
       | .paymentPool => [noChangeThenIronwood, ironwoodOne]
-      | .general => if src.pools .orchard then [orchardOne] else [ironwoodOne] }
+      | .general => if src.OnlySource .orchard then [orchardOne] else [ironwoodOne] }
 
 /-- The fixed context `paymentPoolSearch` has the guarantees, by `decide`. -/
 theorem paymentPoolSearch_guarantees : paymentPoolSearch.Guarantees where

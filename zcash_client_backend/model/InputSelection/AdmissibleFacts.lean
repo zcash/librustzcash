@@ -215,7 +215,7 @@ theorem admissible_changePool {ctx : RuleContext} {c : Candidate} {m : ChangeMod
   | notClosed => exact Or.inl rfl
   | firstStage =>
     obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed h.v3 hdest
-    have hsource := hfirst c.sourceSummary m' hmem x hdest' hstate
+    have hsource := (hfirst c.sourceSummary m' hmem x hdest' hstate).pools_eq_true
     exact Or.inr ⟨rfl, (Candidate.sources_eq_true_iff c x).mp hsource⟩
   | secondStage =>
     obtain ⟨_, hne⟩ := (ruleV2At_secondStage_iff hstate).mp hv2

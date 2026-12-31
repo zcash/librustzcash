@@ -20,7 +20,8 @@ are:
   and then change in Sapling for every attempt other than the attempt in the value pool of the
   payments; it has the guarantees;
 * `nonLowerBoundSearch`: the closure states from NU6.3, one transparent payment of 100,000, the
-  fixed fee 10,000, and change in Orchard alone, which is in the first stage of closure.
+  fixed fee 10,000, and change in Orchard alone, which is in the first stage of closure. Its change
+  strategy lists that change also beside another source class, so it does not have the guarantees.
 
 The examples of the module:
 
@@ -442,24 +443,22 @@ def nonLowerBoundSearch : SearchContext :=
     limits := defaultLimits
     listedModes := fun _ src => if src.pools .orchard then [orchardOne] else [] }
 
-/-- The fixed context `nonLowerBoundSearch` has the guarantees, by `decide`. -/
-theorem nonLowerBoundSearch_guarantees : nonLowerBoundSearch.Guarantees where
-  rules := fun k => by cases k <;> decide
-  baseLists := fun k => by cases k <;> decide
-  paymentPoolChange := by decide
-  paymentPoolFallback := by decide
+/-- The fixed context `nonLowerBoundSearch` does not have the guarantees: its change strategy lists
+change in Orchard, in the first stage of closure, also beside another source class. -/
+example : ¬ nonLowerBoundSearch.Guarantees := fun h =>
+  absurd (h.rules .general).listedFirstStageSource (by decide)
 
 /-- Two Sapling notes of 100,000 and one Orchard note of 30,000. -/
 def nonLowerBoundLists : SearchLists :=
   unlockedLists (notesOf [note 100_000 0, note 100_000 1] [note 30_000 0] [])
     (notesOf [note 100_000 0, note 100_000 1] [note 30_000 0] [])
 
-/-- Completeness needs a lower-bound mode. Change in Orchard is listed and has one change output,
-and it is not a lower-bound mode for the attempt in Sapling and Orchard. One Sapling note with the
-Orchard note is sufficient and within the limits with change in Orchard: the change 20,000 is less
-than the 30,000 that the transaction spends from Orchard. The wallet runs no search for a least
-count, and the all-notes candidate fails rule V2: its change 120,000 exceeds 30,000. The search has
-no result. -/
+/-- A listed change mode that is not a lower-bound mode, in a fixed context without the guarantees.
+Change in Orchard is listed and has one change output, and it is not a lower-bound mode for the
+attempt in Sapling and Orchard. One Sapling note with the Orchard note is sufficient and within the
+limits with change in Orchard: the change 20,000 is less than the 30,000 that the transaction spends
+from Orchard. The wallet runs no search for a least count, and the all-notes candidate fails rule
+V2: its change 120,000 exceeds 30,000. The search has no result. -/
 example :
     orchardOne ∈ nonLowerBoundSearch.listedModes saplingOrchard.kind saplingOrchard.sourceSummary ∧
       ¬ orchardOne.IsSplit ∧

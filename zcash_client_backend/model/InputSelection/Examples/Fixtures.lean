@@ -167,12 +167,21 @@ def nu8Context : RuleContext :=
 /-- The context `nu8Context` of a request with a change memo. -/
 def nu8MemoContext : RuleContext := nu8Context.withMemo true
 
-/-- The context `nu8Context`, with the account able to receive change only in Orchard,
-and a change strategy that lists one change output in Orchard when Orchard is a source
-value pool, and no change mode otherwise. -/
+/-- The context `nu8Context`, with the account able to receive change only in Orchard, and a change
+strategy that lists one change output in Orchard when the notes of Orchard are the only source class
+(`SourceSummary.OnlySource`), and no change mode otherwise. -/
 def orchardChangeContext : RuleContext :=
   { nu8Context with
     canReceiveChange := onlyPool .orchard
+    changeModes := fun src => if src.OnlySource .orchard then [orchardOne] else [] }
+
+/-- The context `orchardChangeContext` with one change output in Orchard listed for every source
+summary with the source value pool Orchard, also beside another source class. Orchard is in the
+first stage of closure, so this context breaks the guarantee `RuleContext.ListedFirstStageSource`.
+The examples of rule V2 use it for candidates with change in Orchard and inputs of another input
+class. -/
+def orchardSourceContext : RuleContext :=
+  { orchardChangeContext with
     changeModes := fun src => if src.pools .orchard then [orchardOne] else [] }
 
 /-! ## Bundle styles, a partial size estimate and a layout context -/

@@ -453,7 +453,8 @@ theorem ruleV2_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
   refine ruleV2_of_changePool_ne_firstStage (hg.rules a.kind) (sourcesUsable_of_mem_attempts ha hc)
     hv3 (fun y hy hfirst => ?_) r
   obtain ⟨m', hmem, hy'⟩ := ruleV3_listed hv3 hy
-  have hs := (hg.rules a.kind).listedFirstStageSource c.sourceSummary m' hmem y hy' hfirst
+  have hs :=
+    ((hg.rules a.kind).listedFirstStageSource c.sourceSummary m' hmem y hy' hfirst).pools_eq_true
   rw [Candidate.pools_sourceSummary, hc] at hs
   have hopen := closures_eq_notClosed_of_mem_attempts_of_paymentPool hg ha hk hs
   rw [ruleContext_closures, hopen] at hfirst

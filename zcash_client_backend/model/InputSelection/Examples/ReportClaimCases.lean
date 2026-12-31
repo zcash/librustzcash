@@ -8,18 +8,16 @@ import InputSelection.Examples.RequestFixtures
 # Examples for the claims about the reports of a search without a result
 
 The examples use the fixed context `requestSearch` of the module `Fixtures`, with one payment of
-40,000 in Ironwood and the fixed fee 10,000, and fixed contexts that change it. Each fixed context
-of the module has the guarantees, by `decide`. Every fixed context of the module has the policy
-`exclude`, so no attempt has both lock classes, and the search on note lists written out by hand
-reduces under `decide`.
+40,000 in Ironwood and the fixed fee 10,000, and fixed contexts that change it, among them
+`closedChangeSearch` of the module `RequestFixtures`. Each fixed context of the module has the
+guarantees, by `decide`. Every fixed context of the module has the policy `exclude`, so no attempt
+has both lock classes, and the search on note lists written out by hand reduces under `decide`.
 
 The examples of the module:
 
 * "limit exceeded": every entry covers the payouts and breaks the limit on the Ironwood bundle;
 * "closed value pool" with the change in the only source value pool: a selection with fewer notes
   passes rule V0 and fails rule V2 at the reported value pool, the conclusion of the theorem;
-* "closed value pool" with the change in the reported value pool and another source value pool: a
-  selection with fewer notes passes rule V2, so the claim of the case before does not hold here;
 * "insufficient funds": every entry has the error `valueTooLow`, and no selection passes rule V0;
   a request with the report "insufficient funds" and a selection without a note in one source value
   pool that passes rule V0, because the first spend of an empty bundle costs more than the note is
@@ -35,7 +33,7 @@ namespace InputSelection.Examples.ReportClaimCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne saplingOne ironwoodSplit defaultLimits zat note unlockedLists notesOf requestSearch
-    payIronwood onlyPool)
+    payIronwood)
 open InputSelection.Examples.RequestFixtures
   (generalSaplingIronwood closedChangeSearch)
 
@@ -82,34 +80,6 @@ example :
 
 /-! ## Closed value pool -/
 
-/-- The fixed context `requestSearch` with Ironwood in the first stage of closure, one payment of
-the value zero in Sapling, the account able to receive change in Ironwood alone, the policy
-`exclude`, the fixed fee 0, and a change strategy that lists one change output in Ironwood for every
-set of source value pools with Ironwood, and no change mode for any other set. -/
-def onlyClosedSourceSearch : SearchContext :=
-  { requestSearch with
-    closures := fun
-      | .ironwood => .firstStage
-      | _ => .notClosed
-    payouts :=
-      { payments := fun
-          | .sapling => [0]
-          | _ => []
-        transparentPayments := []
-        ephemeralOutput := none
-        zip233Amount := 0 }
-    canReceiveChange := onlyPool .ironwood
-    policy := .exclude
-    feeRule := .fixed 0
-    listedModes := fun _ src => if src.pools .ironwood then [ironwoodOne] else [] }
-
-/-- The fixed context `onlyClosedSourceSearch` has the guarantees, by `decide`. -/
-theorem onlyClosedSourceSearch_guarantees : onlyClosedSourceSearch.Guarantees where
-  rules := fun k => by cases k <;> decide
-  baseLists := fun k => by cases k <;> decide
-  paymentPoolChange := by decide
-  paymentPoolFallback := by decide
-
 /-- Two unlocked Ironwood notes, of 30,000 and 60,000. -/
 def thirtySixtyIronwoodLists : SearchLists :=
   unlockedLists (notesOf [] [] [note 30_000 0, note 60_000 1])
@@ -119,51 +89,25 @@ def thirtySixtyIronwoodLists : SearchLists :=
 def bigIronwoodNote : Candidate :=
   Candidate.ofNotes (notesOf [] [] [note 60_000 1])
 
-/-- Closed value pool, with the change in the only source value pool. The payouts and the fee are
-worth 0 together, so the change in Ironwood is worth as much as the notes of Ironwood that the
-transaction spends, and rule V2 fails at Ironwood. The report is "closed value pool" with Ironwood,
-and the only entry fails rule V2 at Ironwood. No entry covers the payouts. The selection of the note
-of 60,000 alone passes rule V0 with change in Ironwood, and fails rule V2 at Ironwood: the
-conclusion of `SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls` for an attempt whose only
-source value pool is the reported value pool. -/
+/-- Closed value pool, with the change in the only source value pool, for the fixed context
+`closedChangeSearch` with a payment of the value zero. The payouts and the fee are worth 0 together,
+so the change in Ironwood is worth as much as the notes of Ironwood that the transaction spends, and
+rule V2 fails at Ironwood. The report is "closed value pool" with Ironwood, and the only entry fails
+rule V2 at Ironwood. No entry covers the payouts. The selection of the note of 60,000 alone passes
+rule V0 with change in Ironwood, and fails rule V2 at Ironwood: the conclusion of
+`SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls` for an attempt whose only source value
+pool is the reported value pool. -/
 example :
-    onlyClosedSourceSearch.runRequestReport thirtySixtyIronwoodLists =
+    (closedChangeSearch 0).runRequestReport thirtySixtyIronwoodLists =
         .ok (.failure (some (.closedValuePool .ironwood))) ∧
-      (onlyClosedSourceSearch.allNotesCalls thirtySixtyIronwoodLists).map
+      ((closedChangeSearch 0).allNotesCalls thirtySixtyIronwoodLists).map
           (List.map fun e => (decide e.CoversPayouts, e.closedPool?)) =
         .ok [(false, some .ironwood)] ∧
-      RuleV0 (onlyClosedSourceSearch.ruleContext .general) bigIronwoodNote ironwoodOne ∧
-      ¬ RuleV2At onlyClosedSourceSearch.closures bigIronwoodNote.counts bigIronwoodNote.totals
-        onlyClosedSourceSearch.payouts ironwoodOne.destination
-        ((onlyClosedSourceSearch.ruleContext .general).surplus bigIronwoodNote ironwoodOne)
+      RuleV0 ((closedChangeSearch 0).ruleContext .general) bigIronwoodNote ironwoodOne ∧
+      ¬ RuleV2At (closedChangeSearch 0).closures bigIronwoodNote.counts bigIronwoodNote.totals
+        (closedChangeSearch 0).payouts ironwoodOne.destination
+        (((closedChangeSearch 0).ruleContext .general).surplus bigIronwoodNote ironwoodOne)
         .ironwood := by
-  decide
-
-/-- Two unlocked Sapling notes of 30,000 and one unlocked Ironwood note of 30,000. -/
-def saplingIronwoodLists : SearchLists :=
-  unlockedLists (notesOf [note 30_000 0, note 30_000 1] [] [note 30_000 2])
-    (notesOf [note 30_000 0, note 30_000 1] [] [note 30_000 2])
-
-/-- The candidate of one Sapling note of 30,000 and the Ironwood note of 30,000. -/
-def fewerNotes : Candidate :=
-  Candidate.ofNotes (notesOf [note 30_000 0] [] [note 30_000 2])
-
-/-- Closed value pool, with the change in the reported value pool and another source value pool.
-The only attempt has Sapling and Ironwood as its source value pools, and the change goes to
-Ironwood, in the first stage of closure. That change mode is not a lower-bound mode, so the wallet
-evaluates no member of a family, and evaluates the candidate of all three notes. Its Sapling notes
-are worth 60,000, which is not less than the payment of 40,000 plus the fee of 10,000, so rule V2
-fails at Ironwood. The report is "closed value pool" with Ironwood. The selection with one Sapling
-note passes rule V0 and rule V2: in this case a selection with fewer notes passes rule V2, and the
-claim for an attempt with one source value pool does not hold. -/
-example :
-    (closedChangeSearch.runRequest saplingIronwoodLists).map
-        (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =
-        .ok (true, false) ∧
-      closedChangeSearch.runRequestReport saplingIronwoodLists =
-        .ok (.failure (some (.closedValuePool .ironwood))) ∧
-      RuleV0 (closedChangeSearch.ruleContext .general) fewerNotes ironwoodOne ∧
-      (closedChangeSearch.ruleContext .general).RuleV2Holds fewerNotes ironwoodOne := by
   decide
 
 /-! ## Insufficient funds -/

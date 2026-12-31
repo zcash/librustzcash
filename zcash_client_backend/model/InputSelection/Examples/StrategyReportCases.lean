@@ -12,7 +12,8 @@ a change output for the attempt of the candidate of the report. The examples are
 * an account with a receiver for Ironwood change and none for transparent change, with each policy;
 * a coinbase output, for an account with a receiver for transparent change alone;
 * two requests whose attempts have lists with and without a change output: the record comes from the
-  first attempt, whose list has none, or from the second, whose list has one;
+  first attempt, whose list has none, while the list for another attempt has one, or from the
+  second, whose list has one;
 * the theorems about the value in the report, instantiated.
 
 The payments are 20,000 in Ironwood with the fixed fee 1,000, but for the request with two lock
@@ -89,12 +90,13 @@ def orchardAndIronwoodNote : SearchLists :=
 
 /-- The value in the report is about one attempt, and not about the request. With the policy
 `shieldChange`, the request has three attempts: the Ironwood note alone, the Orchard note alone, and
-both. The list for the first is the change mode without a change output alone, because Orchard is no
-source value pool there. The lists for the two others have Orchard change too. The Ironwood note
-alone leaves the surplus 9,000, and the wallet keeps the record. The Orchard note alone is too low.
-With both notes, the Orchard change would be 14,000, more than the Orchard note, so rule V2 fails.
-The report is about the record of the first attempt, and its value is `false`, although the change
-strategy lists a change output for the two other attempts. -/
+both. The list for the Orchard note alone has Orchard change, because the notes of Orchard are the
+only source class. The lists for the two others are the change mode without a change output alone:
+Orchard is no source value pool, or is one beside Ironwood. The Ironwood note alone leaves the
+surplus 9,000, and the wallet keeps the record. The Orchard note alone is too low. Both notes leave
+the greater surplus 14,000, and the record of the first attempt stays. The report is about that
+record, and its value is `false`, although the change strategy lists a change output for the second
+attempt. -/
 example :
     let sc := orchardChangeNotes.withStrategy (strategyWith .shieldChange)
     let withOrchardChange := [.noChangeOutput (some (.shielded .orchard)), orchardOne]
@@ -102,7 +104,7 @@ example :
         (fun a => (a.sources .orchard, a.sources .ironwood,
           sc.listedModes a.kind a.sourceSummary)) =
       [(false, true, [noChangeLast]), (true, false, withOrchardChange),
-        (true, true, withOrchardChange)] ∧
+        (true, true, [noChangeLast])] ∧
       sc.proposeRequest orchardAndIronwoodNote noSplits none =
         .ok (.failure (some (.surplusHasNoDestination (zat 9_000) false))) := by
   decide +kernel

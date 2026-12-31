@@ -22,10 +22,12 @@ family is both sufficient and within the limits. With the range `1 … 1`, the s
 family of the most valuable notes returns `none`, although the selection with two Ironwood notes
 is sufficient and within the limits.
 
-A family under the standard ZIP 317 rule with the marginal fee 5,000, in which one more note
-raises the mode fee. A family whose checked mode fee is absent at its only count. A family in a
-change mode that is not a lower-bound mode: a sufficient member, a member with a greater count
-that is not sufficient, and a binary search that returns no count.
+A family under the standard ZIP 317 rule with the marginal fee 5,000, in which one more note raises
+the mode fee. A family whose checked mode fee is absent at its only count. A family in a change mode
+that is not a lower-bound mode: a sufficient member, a member with a greater count that is not
+sufficient, and a binary search that returns no count. Its context `crossingContext` does not have
+the guarantees (`RuleContext.Guarantees`): it lists change in Orchard, in the first stage of
+closure, also beside another source class. No change strategy of the model has such a list.
 
 The root module `InputSelection` and the model modules import no example module.
 `lake build` checks every example module.
@@ -36,7 +38,7 @@ namespace InputSelection.Examples.FamilyCases
 open InputSelection
 open InputSelection.LeastCount (KeptUpward least probes)
 open InputSelection.Examples.Fixtures
-  (nu8Context orchardChangeContext fee5000Context nu8Layout stylesFromNU6_3 fromNU6_3
+  (nu8Context orchardSourceContext fee5000Context nu8Layout stylesFromNU6_3 fromNU6_3
     partialContext_validEstimate ironwoodOne orchardOne noteCountsOf note thirdRule fixedRule
     defaultLimits)
 
@@ -503,9 +505,10 @@ def crossingFamily : Family crossingNotes :=
     distinctPositions := by decide
     mem_eligible := by decide }
 
-/-- The context `orchardChangeContext` with the mode fee under `fixed5000Rule`. The account can
-receive change only in Orchard, which is in the first stage of closure. -/
-def crossingContext : RuleContext := orchardChangeContext.withModeFee nu8Layout fixed5000Rule
+/-- The context `orchardSourceContext` with the mode fee under `fixed5000Rule`. The account can
+receive change only in Orchard, which is in the first stage of closure, and the change strategy
+lists change there also beside another source class. -/
+def crossingContext : RuleContext := orchardSourceContext.withModeFee nu8Layout fixed5000Rule
 
 /-- One change output in Orchard is not a lower-bound mode for the members, because Ironwood is
 another source value pool. The member with the count 1 holds the Orchard note and the Ironwood

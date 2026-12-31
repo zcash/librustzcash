@@ -12,7 +12,7 @@ one Ironwood note and one transparent input; candidates with the same source cla
 of the rules whose change strategy lists other change modes for a source class with coinbase
 outputs, with two candidates that have the same source value pools and differ in rule V3. The module
 also has source summaries whose facts about the transparent source classes do not agree, which no
-candidate has.
+candidate has, and candidates with and without the notes of Ironwood as their only source class.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -21,7 +21,7 @@ every example module.
 namespace InputSelection.Examples.SourceSummaryCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (nu8Context oneNote saplingOne)
+open InputSelection.Examples.Fixtures (nu8Context oneNote twoNotes saplingOne)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhCoinbase pqSingle p2pkhMode countsAt oneInput)
 
@@ -106,6 +106,20 @@ example (U : PoolSet) (c : Candidate) :
     simp [SourceSummary.FactsAgree]
   exact fun src hsrc =>
     ⟨hnot src hsrc, fun h => hnot src hsrc (h ▸ c.factsAgree_sourceSummary)⟩
+
+/-- With one Ironwood note alone, the notes of Ironwood are the only source class. They are not the
+only one beside a transparent input of any class, and beside a Sapling note. -/
+example :
+    (oneNote .ironwood 60_000).sourceSummary.OnlySource .ironwood ∧
+      (∀ t ∈ TransparentClass.all, ¬ (noteAndInput t).sourceSummary.OnlySource .ironwood) ∧
+      ¬ (twoNotes .sapling 10 .ironwood 60_000).sourceSummary.OnlySource .ironwood := by
+  decide
+
+/-- When the notes of the value pool `x` are the only source class of a candidate, the candidate has
+no input of another input class, by `Candidate.onlySource_iff`. -/
+example (c : Candidate) (x : Pool) (h : c.sourceSummary.OnlySource x) (t : TransparentClass) :
+    c.counts (.transparent t) = 0 :=
+  ((c.onlySource_iff x).mp h).2 _ fun heq => InputClass.notes_ne_transparent x t heq.symm
 
 /-- Two Ironwood notes and one Ironwood note have the same source summary, by
 `Candidate.sourceSummary_eq_of_counts_eq_addOne`: the second note is in a source class. -/

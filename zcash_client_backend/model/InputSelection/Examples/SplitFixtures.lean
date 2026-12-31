@@ -5,11 +5,10 @@ import InputSelection.Examples.Fixtures
 
 Change outputs and change modes with two or more change outputs (`splitOutputs`, `splitOf`), and a
 full request whose unswept proposal has a split in Orchard (`closedSourcesSearch`,
-`seventyThirtyLists`, `saplingOrchardAttempt`, `orchardSplitEleven`). The values come from the
-module `Fixtures`, which this module imports. A change to one of these values changes the examples
-of every module that uses it. The root module `InputSelection` and the model modules import no
-example module.
--/
+`hundredOrchardLists`, `orchardAttempt`, `orchardSplitEleven`). The values come from the module
+`Fixtures`, which this module imports. A change to one of these values changes the examples of every
+module that uses it. The root module `InputSelection` and the model modules import no example
+module. -/
 
 namespace InputSelection.Examples.SplitFixtures
 
@@ -37,9 +36,9 @@ def splitOf (x : Pool) (l : List Nat)
 first stage of closure, Ironwood open), the dust action `reject` with the policy dust threshold
 11,000, an account that can receive change in Sapling and Orchard only, and the standard ZIP 317
 rule with the marginal fee 5,000. For every attempt, the change strategy lists one change output in
-Orchard when Orchard is a source value pool, and then one change output in Sapling when Sapling is a
-source value pool. The layout context `nu8Layout` of `requestSearch` has the default padding, and
-the limits are the default limits. -/
+Orchard when the notes of Orchard are the only source class, one change output in Sapling when the
+notes of Sapling are the only source class, and no change mode otherwise. The layout context
+`nu8Layout` of `requestSearch` has the default padding, and the limits are the default limits. -/
 def closedSourcesSearch : SearchContext :=
   { requestSearch with
     closures := fromNU8
@@ -48,8 +47,8 @@ def closedSourcesSearch : SearchContext :=
     canReceiveChange := PoolSet.ofBools true true false
     feeRule := .standard 5_000 .standardBeforeNU8
     listedModes := fun _ src =>
-      (if src.pools .orchard then [orchardOne] else []) ++
-        (if src.pools .sapling then [saplingOne] else []) }
+      if src.OnlySource .orchard then [orchardOne]
+      else if src.OnlySource .sapling then [saplingOne] else [] }
 
 /-- The fixed context `closedSourcesSearch` has the guarantees, by `decide`. -/
 theorem closedSourcesSearch_guarantees : closedSourcesSearch.Guarantees where
@@ -58,15 +57,14 @@ theorem closedSourcesSearch_guarantees : closedSourcesSearch.Guarantees where
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
-/-- One unlocked Sapling note of 70,000 and one unlocked Orchard note of 30,000. -/
-def seventyThirtyLists : SearchLists :=
-  unlockedLists (notesOf [note 70_000 0] [note 30_000 0] [])
-    (notesOf [note 70_000 0] [note 30_000 0] [])
+/-- One unlocked Orchard note of 100,000. -/
+def hundredOrchardLists : SearchLists :=
+  unlockedLists (notesOf [] [note 100_000 0] []) (notesOf [] [note 100_000 0] [])
 
-/-- The attempt of the kind `general` with the source value pools Sapling and Orchard and the
-unlocked lock class alone. -/
-def saplingOrchardAttempt : Attempt :=
-  { sources := PoolSet.ofBools true true false
+/-- The attempt of the kind `general` with the only source value pool Orchard and the unlocked lock
+class alone. -/
+def orchardAttempt : Attempt :=
+  { sources := PoolSet.single .orchard
     locks := { preferred := .unlocked, both := false }
     kind := .general }
 

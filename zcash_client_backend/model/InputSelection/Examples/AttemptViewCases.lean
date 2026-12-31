@@ -29,7 +29,7 @@ open InputSelection.Examples.Fixtures
     unlockedFirst)
 open InputSelection.Examples.AttemptFixtures
   (nu8Search untilNU6_3Search noIronwoodLimits listsOf oneCounts twoCounts paymentAttempt
-    generalAttempt s o i so si soi nu8With)
+    generalAttempt s o i so si nu8With)
 
 /-! ## The attempt in the value pool of the payments, and attempts without a change mode -/
 
@@ -103,17 +103,25 @@ def allUnlocked : Pool → LockClass → Nat
   | _, .unlocked => 1
   | _, .admittedLocked => 0
 
-/-- Under the closure states from NU8, with the account able to receive change only in Orchard,
-the change strategy lists one change output in Orchard when Orchard is a source value pool, and
-no change mode otherwise, for both kinds of attempt (`orchardChangeContext.changeModes`). The
-wallet leaves out the attempt in Ironwood, the value pool of the payment, and the attempt with
-Sapling alone. The attempts with Sapling and Orchard, and with all three value pools, remain. -/
+/-- One unlocked note in Orchard and one in Ironwood. -/
+def orchardAndIronwood : Pool → LockClass → Nat
+  | .sapling, _ => 0
+  | _, .unlocked => 1
+  | _, .admittedLocked => 0
+
+/-- Under the closure states from NU8, with the account able to receive change only in Orchard, the
+change strategy lists one change output in Orchard when the notes of Orchard are the only source
+class, and no change mode otherwise, for both kinds of attempt (`orchardChangeContext.changeModes`).
+With notes in Orchard and Ironwood, the wallet leaves out the attempt in Ironwood, the value pool of
+the payment, and the attempt with Orchard and Ironwood. The attempt with Orchard alone remains. With
+notes in every value pool, Sapling comes first, so no attempt has Orchard alone, and the list of the
+attempts is empty. -/
 example :
-    { nu8With .exclude with
-        canReceiveChange := onlyPool .orchard
-        listedModes := fun _ => orchardChangeContext.changeModes }.attempts
-        (listsOf allUnlocked) =
-      [generalAttempt so unlockedAlone, generalAttempt soi unlockedAlone] := by
+    let sc := { nu8With .exclude with
+      canReceiveChange := onlyPool .orchard
+      listedModes := fun _ => orchardChangeContext.changeModes }
+    sc.attempts (listsOf orchardAndIronwood) = [generalAttempt o unlockedAlone] ∧
+      sc.attempts (listsOf allUnlocked) = [] := by
   decide
 
 /-! ## A value pool with the cap 0 -/

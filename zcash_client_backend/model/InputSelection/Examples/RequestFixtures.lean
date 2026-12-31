@@ -21,7 +21,7 @@ namespace InputSelection.Examples.RequestFixtures
 open InputSelection
 open InputSelection.Examples.Fixtures
   (listWith payIronwood generalSapling unlockedLists notesOf note onlyPool ironwoodOne
-    saplingPayment requestSearch)
+    requestSearch)
 
 /-! ## Note lists with notes of both lock classes, and attempts -/
 
@@ -74,24 +74,33 @@ def generalSaplingIronwood : Attempt :=
 /-! ## A fixed context with its change in a value pool in the first stage of closure -/
 
 /-- The fixed context `requestSearch` with Ironwood in the first stage of closure, one payment of
-40,000 in Sapling, the account able to receive change in Ironwood alone, the policy `exclude`, and a
-change strategy that lists one change output in Ironwood for every set of source value pools with
-Ironwood, and no change mode for any other set. -/
-def closedChangeSearch : SearchContext :=
+the value `payment` in Sapling, the account able to receive change in Ironwood alone, the policy
+`exclude`, the fixed fee 0, and a change strategy that lists one change output in Ironwood when the
+notes of Ironwood are the only source class, and no change mode otherwise. -/
+def closedChangeSearch (payment : Nat) : SearchContext :=
   { requestSearch with
     closures := fun
       | .ironwood => .firstStage
       | _ => .notClosed
-    payouts := saplingPayment
+    payouts :=
+      { payments := fun
+          | .sapling => [payment]
+          | _ => []
+        transparentPayments := []
+        ephemeralOutput := none
+        zip233Amount := 0 }
     canReceiveChange := onlyPool .ironwood
     policy := .exclude
-    listedModes := fun _ src => if src.pools .ironwood then [ironwoodOne] else [] }
+    feeRule := .fixed 0
+    listedModes := fun _ src => if src.OnlySource .ironwood then [ironwoodOne] else [] }
 
-/-- The fixed context `closedChangeSearch` has the guarantees, by `decide`. -/
-theorem closedChangeSearch_guarantees : closedChangeSearch.Guarantees where
-  rules := fun k => by cases k <;> decide
-  baseLists := fun k => by cases k <;> decide
-  paymentPoolChange := by decide
-  paymentPoolFallback := by decide
+/-- The fixed context `closedChangeSearch payment` has the guarantees, for every value `payment` of
+the payment. -/
+theorem closedChangeSearch_guarantees (payment : Nat) :
+    (closedChangeSearch payment).Guarantees where
+  rules := fun k => by cases k <;> exact of_decide_eq_true rfl
+  baseLists := fun k => by cases k <;> exact of_decide_eq_true rfl
+  paymentPoolChange := of_decide_eq_true rfl
+  paymentPoolFallback := of_decide_eq_true rfl
 
 end InputSelection.Examples.RequestFixtures

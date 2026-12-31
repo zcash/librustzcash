@@ -6,16 +6,19 @@ import InputSelection.SearchContext
 This module defines the policy of a change strategy for transparent change
 (`TransparentChangePolicy`), a change strategy of the wallet (`ChangeStrategy`), and the list of
 change modes that it lists for a payment when it is asked for one change output
-(`ChangeStrategy.modes`). The list is a function of the change strategy, whether the caller gave a
-change memo, the closure states, the value pools in which the account can receive change, the kind
-of the attempt and the source summary.
+(`ChangeStrategy.modes`). The list is a function of the change strategy, whether the list starts
+with a change mode without a change output, whether the caller gave a change memo, the closure
+states, the value pools in which the account can receive change, the kind of the attempt and the
+source summary.
 
 The parts of the list are:
 
 * the value pools of the shielded change, most preferred first (`ChangeStrategy.changePools`), with
   one shielded change output in each (`ChangeStrategy.shieldedChange`). For a transaction with a
   source value pool, they depend on the kind of the attempt. Without a source value pool, the
-  fallback value pool comes first;
+  fallback value pool comes first when `ChangeStrategy.generalPools` holds it. They have a value
+  pool in the first stage of closure only when its notes are the only source class of the
+  transaction (`SourceSummary.OnlySource`);
 * the transparent change output, when the account has one (`ChangeStrategy.transparentChange?`). It
   is a post-quantum change output when a source class holds post-quantum outputs. The list can have
   it only without a change memo and without a source class with coinbase outputs
@@ -38,11 +41,12 @@ the shielded change with the first two policies
 with the third policy spends a coinbase output: no class with coinbase outputs is a source class of
 it (`SearchContext.isSourceClass_eq_false_of_requireTransparentChange`).
 
-A change mode without a change output comes before the change modes with these change outputs
-exactly when the caller gave no change memo.
+The list can start with a change mode without a change output, before the change modes with these
+change outputs. Whether it does is an argument of the list, `startsWithoutChange`.
 
 The module also defines the fixed context of a search with the lists of a change strategy
-(`SearchContext.withStrategy`). These lists do not depend on the dust action
+(`SearchContext.withStrategy`). In it, a list starts with a change mode without a change output
+exactly when the caller gave no change memo. These lists do not depend on the dust action
 (`SearchContext.withStrategy_withDustAction`). That fixed context also holds whether the policy is
 `requireTransparentChange` (`SearchContext.requiresTransparentChange`).
 
@@ -84,9 +88,10 @@ its settings, and the transparent change outputs of the account. The trait `Chan
 `zcash_client_backend` is another item with this name. The change strategies of that crate also have
 a fee rule, a dust policy and a change memo. This structure has none of them. In the model, they are
 values of the fixed context (`SearchContext`), and the list does not depend on the first two. The
-structure does not hold whether the caller gave a change memo, the closure states and the value
-pools in which the account can receive change. They are arguments of the list of change modes
-(`ChangeStrategy.modes`). A transparent change output cannot carry a memo.
+structure does not hold whether a list starts with a change mode without a change output, whether
+the caller gave a change memo, the closure states and the value pools in which the account can
+receive change. They are arguments of the list of change modes (`ChangeStrategy.modes`). A
+transparent change output cannot carry a memo.
 
 The two fields for a transparent change output are inputs of the model. The wallet sets them from
 the receivers of the account and from the input sizes that it knows. The model has no relation
@@ -113,69 +118,93 @@ structure ChangeStrategy where
 namespace ChangeStrategy
 
 variable {s : ChangeStrategy} {closures : PoolClosures} {canReceive : PoolSet}
-  {k : AttemptKind} {hasMemo : Bool} {src : SourceSummary}
+  {k : AttemptKind} {startsWithoutChange hasMemo : Bool} {src : SourceSummary}
 
 /-! ## The value pools of the shielded change -/
 
 /-- The value pools of the shielded change of a transaction whose attempt has the kind `general`,
 without regard to a fallback value pool. The argument `closures` is the closure states, `canReceive`
-is the set of the value pools in which the account can receive change, and `U` is the set of the
-source value pools. The result holds the open value pools of `canReceive`, in the reverse of the
-pool order. If there is none, the result holds the source value pools of `canReceive` in the first
-stage of closure, in the reverse of the pool order. -/
-def generalPools (closures : PoolClosures) (canReceive U : PoolSet) : List Pool :=
+is the set of the value pools in which the account can receive change, and `src` is the source
+summary. The result holds the open value pools of `canReceive`, in the reverse of the pool order. If
+there is none, the result holds the value pool of `canReceive` in the first stage of closure whose
+notes are the only source class of `src` (`SourceSummary.OnlySource`). When there is no such value
+pool either, the result is empty. -/
+def generalPools (closures : PoolClosures) (canReceive : PoolSet) (src : SourceSummary) :
+    List Pool :=
   if closures.poolsIn .notClosed canReceive = [] then
-    closures.poolsIn .firstStage fun x => U x && canReceive x
+    closures.poolsIn .firstStage fun x => decide (src.OnlySource x) && canReceive x
   else closures.poolsIn .notClosed canReceive
 
 /-- When the account can receive change in some open value pool, `generalPools` holds the open value
 pools in which the account can receive change. -/
-theorem generalPools_of_open (h : closures.poolsIn .notClosed canReceive ≠ []) (U : PoolSet) :
-    generalPools closures canReceive U = closures.poolsIn .notClosed canReceive :=
+theorem generalPools_of_open (h : closures.poolsIn .notClosed canReceive ≠ [])
+    (src : SourceSummary) :
+    generalPools closures canReceive src = closures.poolsIn .notClosed canReceive :=
   ite_eq_right h
 
-/-- When the account can receive change in no open value pool, `generalPools` holds the source value
-pools in the first stage of closure in which the account can receive change. -/
-theorem generalPools_of_no_open (h : closures.poolsIn .notClosed canReceive = []) (U : PoolSet) :
-    generalPools closures canReceive U =
-      closures.poolsIn .firstStage fun x => U x && canReceive x :=
+/-- When the account can receive change in no open value pool, `generalPools` holds the value pool
+in the first stage of closure in which the account can receive change and whose notes are the only
+source class. It is empty when there is no such value pool. -/
+theorem generalPools_of_no_open (h : closures.poolsIn .notClosed canReceive = [])
+    (src : SourceSummary) :
+    generalPools closures canReceive src =
+      closures.poolsIn .firstStage fun x => decide (src.OnlySource x) && canReceive x :=
   ite_eq_left h
+
+/-- The source value pools that can hold the shielded change. The argument `closures` is the closure
+states, `canReceive` is the set of the value pools in which the account can receive change, and
+`src` is the source summary. The result holds, in the pool order, each source value pool `x` with
+`canReceive x = true`, except a value pool in the first stage of closure whose notes are not the
+only source class of `src`. -/
+def sourcePools (closures : PoolClosures) (canReceive : PoolSet) (src : SourceSummary) :
+    List Pool :=
+  src.pools.members.filter fun x =>
+    canReceive x && decide (closures x = .firstStage → src.OnlySource x)
+
+/-- The value pool `x` is an element of `sourcePools closures canReceive src` exactly when `x` is a
+source value pool, the account can receive change in `x`, and the notes of `x` are the only source
+class if `x` is in the first stage of closure. -/
+theorem mem_sourcePools_iff {x : Pool} :
+    x ∈ sourcePools closures canReceive src ↔
+      src.pools x = true ∧ canReceive x = true ∧
+        (closures x = .firstStage → src.OnlySource x) := by
+  rw [sourcePools, List.mem_filter, PoolSet.mem_members_iff, Bool.and_eq_true, decide_eq_true_iff]
 
 /-- The value pools of the shielded change, most preferred first. The argument `s` is the change
 strategy, `closures` is the closure states, `canReceive` is the set of the value pools in which the
-account can receive change, `k` is the kind of the attempt, and `U` is the set of the source value
-pools.
+account can receive change, `k` is the kind of the attempt, and `src` is the source summary.
 
-* With a source value pool and the kind `paymentPool`, the result holds the source value pools in
-  which the account can receive change. If there is none, the result is that for the kind
+* With a source value pool and the kind `paymentPool`, the result is `sourcePools`: the source value
+  pools in which the account can receive change, except a value pool in the first stage of closure
+  whose notes are not the only source class. If there is none, the result is that for the kind
   `general`.
 * With a source value pool and the kind `general`, the result is `generalPools`.
 * Without a source value pool, the result is `generalPools` with the fallback value pool
   `s.fallbackPool` moved to the front, when `generalPools` holds it. The result is then the same for
   both kinds of attempt. -/
 def changePools (s : ChangeStrategy) (closures : PoolClosures) (canReceive : PoolSet)
-    (k : AttemptKind) (U : PoolSet) : List Pool :=
-  if ∃ x, U x = true then
-    if k = .paymentPool ∧ U.members.filter canReceive ≠ [] then U.members.filter canReceive
-    else generalPools closures canReceive U
-  else if s.fallbackPool ∈ generalPools closures canReceive U then
-    s.fallbackPool :: (generalPools closures canReceive U).erase s.fallbackPool
-  else generalPools closures canReceive U
+    (k : AttemptKind) (src : SourceSummary) : List Pool :=
+  if ∃ x, src.pools x = true then
+    if k = .paymentPool ∧ sourcePools closures canReceive src ≠ [] then
+      sourcePools closures canReceive src
+    else generalPools closures canReceive src
+  else if s.fallbackPool ∈ generalPools closures canReceive src then
+    s.fallbackPool :: (generalPools closures canReceive src).erase s.fallbackPool
+  else generalPools closures canReceive src
 
-/-- With a source value pool, the kind `paymentPool`, and a source value pool in which the account
-can receive change, `changePools` holds the source value pools in which the account can receive
-change. -/
-theorem changePools_paymentPool {U : PoolSet} (hU : ∃ x, U x = true)
-    (h : U.members.filter canReceive ≠ []) :
-    s.changePools closures canReceive .paymentPool U = U.members.filter canReceive := by
-  rw [changePools, ite_eq_left hU, ite_eq_left ⟨rfl, h⟩]
+/-- For the kind `paymentPool`, `changePools` is `sourcePools` when `sourcePools` is not empty. Some
+value pool is then a source value pool. -/
+theorem changePools_paymentPool (h : sourcePools closures canReceive src ≠ []) :
+    s.changePools closures canReceive .paymentPool src = sourcePools closures canReceive src := by
+  obtain ⟨x, hx⟩ := List.exists_mem_of_ne_nil _ h
+  rw [changePools, ite_eq_left ⟨x, (mem_sourcePools_iff.mp hx).1⟩, ite_eq_left ⟨rfl, h⟩]
 
 /-- With a source value pool, `changePools` is `generalPools` when the attempt has the kind
-`general`, and when the account can receive change in no source value pool. -/
-theorem changePools_general {U : PoolSet} (hU : ∃ x, U x = true)
-    (h : k = .general ∨ U.members.filter canReceive = []) :
-    s.changePools closures canReceive k U = generalPools closures canReceive U := by
-  have hn : ¬ (k = .paymentPool ∧ U.members.filter canReceive ≠ []) := fun ⟨hk, hne⟩ => by
+`general`, and when `sourcePools` is empty. -/
+theorem changePools_general (hU : ∃ x, src.pools x = true)
+    (h : k = .general ∨ sourcePools closures canReceive src = []) :
+    s.changePools closures canReceive k src = generalPools closures canReceive src := by
+  have hn : ¬ (k = .paymentPool ∧ sourcePools closures canReceive src ≠ []) := fun ⟨hk, hne⟩ => by
     rcases h with h | h
     · rw [hk] at h
       nomatch h
@@ -184,17 +213,17 @@ theorem changePools_general {U : PoolSet} (hU : ∃ x, U x = true)
 
 /-- Without a source value pool, `changePools` is `generalPools` with the fallback value pool moved
 to the front, when `generalPools` holds the fallback value pool. -/
-theorem changePools_of_fallback {U : PoolSet} (hU : ∀ x, U x = false)
-    (h : s.fallbackPool ∈ generalPools closures canReceive U) :
-    s.changePools closures canReceive k U =
-      s.fallbackPool :: (generalPools closures canReceive U).erase s.fallbackPool := by
+theorem changePools_of_fallback (hU : ∀ x, src.pools x = false)
+    (h : s.fallbackPool ∈ generalPools closures canReceive src) :
+    s.changePools closures canReceive k src =
+      s.fallbackPool :: (generalPools closures canReceive src).erase s.fallbackPool := by
   rw [changePools, ite_eq_right fun ⟨x, hx⟩ => Bool.eq_false_iff.mp (hU x) hx, ite_eq_left h]
 
 /-- Without a source value pool, `changePools` is `generalPools` when `generalPools` does not hold
 the fallback value pool. -/
-theorem changePools_of_no_fallback {U : PoolSet} (hU : ∀ x, U x = false)
-    (h : s.fallbackPool ∉ generalPools closures canReceive U) :
-    s.changePools closures canReceive k U = generalPools closures canReceive U := by
+theorem changePools_of_no_fallback (hU : ∀ x, src.pools x = false)
+    (h : s.fallbackPool ∉ generalPools closures canReceive src) :
+    s.changePools closures canReceive k src = generalPools closures canReceive src := by
   rw [changePools, ite_eq_right fun ⟨x, hx⟩ => Bool.eq_false_iff.mp (hU x) hx, ite_eq_right h]
 
 /-! ## The change modes with one change output -/
@@ -207,7 +236,7 @@ summary. The result does not depend on the policy. With the policy `requireTrans
 list of the change strategy has none of these change modes, also when the result is not empty. -/
 def shieldedChange (s : ChangeStrategy) (closures : PoolClosures) (canReceive : PoolSet)
     (k : AttemptKind) (src : SourceSummary) : List Successor :=
-  (s.changePools closures canReceive k src.pools).map .shielded
+  (s.changePools closures canReceive k src).map .shielded
 
 /-- The transparent change output of a transaction. The argument `s` is the change strategy, and
 `src` is the source summary. When a source class holds post-quantum outputs, the result is the
@@ -317,18 +346,19 @@ theorem changeOutputs_of_coinbase_or_memo (hp : s.policy ≠ .requireTransparent
 
 /-- The list of change modes that a change strategy of the wallet lists for a payment when it is
 asked for one change output, most preferred first. The argument `s` is the change strategy,
+`startsWithoutChange` is `true` when the list starts with a change mode without a change output,
 `hasMemo` is `true` when the caller gave a change memo, `closures` is the closure states,
 `canReceive` is the set of the value pools in which the account can receive change, `k` is the kind
 of the attempt, and `src` is the source summary. The list has one change mode for each element of
 `changeOutputs`, in the order of `changeOutputs`. A change mode without a change output comes before
-them exactly when the caller gave no change memo. So the list is never empty without a change memo.
-With a change memo, it is empty when `changeOutputs` is empty.
+them exactly when `startsWithoutChange` is `true`. So the list is then never empty. When
+`startsWithoutChange` is `false`, the list is empty exactly when `changeOutputs` is empty.
 
 The successor of a change mode without a change output is the first element of `changeOutputs`, and
 it has none when `changeOutputs` is empty (`baseListOf`). -/
-def modes (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures) (canReceive : PoolSet)
-    (k : AttemptKind) (src : SourceSummary) : List ChangeMode :=
-  baseListOf (!hasMemo) (s.changeOutputs hasMemo closures canReceive k src)
+def modes (s : ChangeStrategy) (startsWithoutChange hasMemo : Bool) (closures : PoolClosures)
+    (canReceive : PoolSet) (k : AttemptKind) (src : SourceSummary) : List ChangeMode :=
+  baseListOf startsWithoutChange (s.changeOutputs hasMemo closures canReceive k src)
 
 end ChangeStrategy
 
@@ -339,12 +369,14 @@ namespace SearchContext
 /-- The fixed context with the lists of a change strategy. The argument `sc` is the fixed context,
 and `s` is the change strategy. In the result, the change modes that the change strategy lists for
 the kind `k` and the source summary `src` are
-`s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange k src`. The value
-`requiresTransparentChange` of the result is `true` exactly when the policy of `s` is
+`s.modes (!sc.settings.hasMemo) sc.settings.hasMemo sc.closures sc.canReceiveChange k src`: the list
+starts with a change mode without a change output exactly when the caller gave no change memo. The
+value `requiresTransparentChange` of the result is `true` exactly when the policy of `s` is
 `requireTransparentChange`. Every other value of the result is that of `sc`. -/
 def withStrategy (sc : SearchContext) (s : ChangeStrategy) : SearchContext :=
   { sc with
-    listedModes := s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange
+    listedModes := s.modes (startsWithoutChange := !sc.settings.hasMemo) sc.settings.hasMemo
+      sc.closures sc.canReceiveChange
     requiresTransparentChange := decide (s.policy = .requireTransparentChange) }
 
 /-- The lists of a change strategy do not depend on the dust action. For the fixed context `sc`, the

@@ -15,10 +15,9 @@ reduces under `decide`.
 The examples of the module:
 
 * "change would be dust": the same request with the dust action `allowDustChange` has a result; two
-  change modes with the same values of the report, of which the change mode of the record is a
-  lower-bound mode and the other is not; the theorem about a request with the dust action
-  `allowDustChange` instantiated on the lists of a view; and a request with the closure states
-  changed as well as the dust action, which has no result;
+  change modes with the same values of the report, each a lower-bound mode; the theorem about a
+  request with the dust action `allowDustChange` instantiated on the lists of a view; and a request
+  with the closure states changed as well as the dust action, which has no result;
 * the theorem that no report is a failure without a reason, instantiated on the lists of a view.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
@@ -32,7 +31,7 @@ open InputSelection.Examples.Fixtures
   (ironwoodOne saplingOne zat note unlockedLists notesOf rejectSettings requestSearch payIronwood
     stylesFromNU6_3 partialContext_validEstimate)
 open InputSelection.Examples.RequestFixtures
-  (generalSaplingIronwood oneSaplingOneIronwood)
+  (generalIronwood generalSaplingIronwood oneIronwood oneSaplingOneIronwood)
 
 /-! ## Change would be dust -/
 
@@ -72,16 +71,12 @@ example :
             balance := { changeValues := [zat 2_000], feePaid := zat 10_000 } }) := by
   decide
 
-/-- The fixed context `requestSearch` with Ironwood in the first stage of closure, one transparent
-payment of 40,000 and no payment in a value pool, the policy `exclude`, and a change strategy that
-lists one change output in Sapling and then one in Ironwood for every set of source value pools with
-Ironwood, one change output in Sapling for every other set with Sapling, and no change mode for any
-other set. -/
+/-- The fixed context `requestSearch` with one transparent payment of 40,000 and no payment in a
+value pool, the policy `exclude`, and a change strategy that lists one change output in Sapling and
+then one in Ironwood for every set of source value pools with Ironwood, one change output in Sapling
+for every other set with Sapling, and no change mode for any other set. -/
 def twoModeDustSearch : SearchContext :=
   { requestSearch with
-    closures := fun
-      | .ironwood => .firstStage
-      | _ => .notClosed
     payouts :=
       { payments := fun _ => []
         transparentPayments := [{ value := 40_000, size := p2pkhOutputSize }]
@@ -108,13 +103,12 @@ def twoModeCandidate : Candidate :=
 
 /-- Two change modes with the same values of the report. The Sapling note alone falls short. In the
 attempt with Sapling and Ironwood, the candidate of both notes fails rule V1 with the surplus 2,000
-below the policy dust threshold 5,000, with change in Sapling and with change in Ironwood: rule V2
-admits change in Ironwood because the Sapling input total 30,000 is less than 50,000. The wallet
-records the change mode with change in Sapling, the first in the order of the strategy, and the
-report is "change would be dust" with the surplus 2,000 and the change threshold 5,000. Change in
-Sapling is a lower-bound mode for the attempt, and change in Ironwood is not: the claim about a
-request with the dust action `allowDustChange` has its hypothesis for the change mode of the
-record, and for no other change mode with the same values. That request has a result. -/
+below the policy dust threshold 5,000, with change in Sapling and with change in Ironwood. The
+wallet records the change mode with change in Sapling, the first in the order of the strategy, and
+the report is "change would be dust" with the surplus 2,000 and the change threshold 5,000. Every
+value pool is open, so each of the two change modes is a lower-bound mode for the attempt. The claim
+about a request with the dust action `allowDustChange` has this hypothesis for the change mode of
+the record. That request has a result. -/
 example :
     twoModeDustSearch.runRequestReport twoModeLists =
         .ok (.failure (some (.changeWouldBeDust (zat 2_000) (some (zat 5_000))))) ∧
@@ -126,7 +120,7 @@ example :
       twoModeDustSearch.balanceCall generalSaplingIronwood twoModeCandidate ironwoodOne =
         .fails (.changeBelowThreshold (zat 2_000)) ∧
       twoModeDustSearch.LowerBoundModeFor generalSaplingIronwood saplingOne ∧
-      ¬ twoModeDustSearch.LowerBoundModeFor generalSaplingIronwood ironwoodOne ∧
+      twoModeDustSearch.LowerBoundModeFor generalSaplingIronwood ironwoodOne ∧
       (twoModeDustSearch.withDustAction .allowDustChange).runRequestReport twoModeLists =
         .ok (.result
           { attempt := generalSaplingIronwood,
@@ -174,15 +168,15 @@ example :
         (by decide) rfl rfl (by decide) (by decide) (by decide)))
     (by decide) (by decide) (by decide) (by decide) (fun h => absurd h (by decide))).1
 
-/-- The fixed context `requestSearch` with one payment of 100 in Sapling, the dust action `reject`
-with the policy dust threshold 2, the account able to receive change in Ironwood alone, the policy
-`exclude`, the fixed fee 0, and a change strategy that lists one change output in Ironwood for every
-set of source value pools with Ironwood, and no change mode for any other set. -/
+/-- The fixed context `requestSearch` with one payment of the value zero in Sapling, the dust action
+`reject` with the policy dust threshold 2, the account able to receive change in Ironwood alone, the
+policy `exclude`, the fixed fee 0, and a change strategy that lists one change output in Ironwood
+when the notes of Ironwood are the only source class, and no change mode otherwise. -/
 def tightSearch : SearchContext :=
   { requestSearch with
     payouts :=
       { payments := fun
-          | .sapling => [100]
+          | .sapling => [0]
           | _ => []
         transparentPayments := []
         ephemeralOutput := none
@@ -193,7 +187,7 @@ def tightSearch : SearchContext :=
       | _ => false
     policy := .exclude
     feeRule := .fixed 0
-    listedModes := fun _ src => if src.pools .ironwood then [ironwoodOne] else [] }
+    listedModes := fun _ src => if src.OnlySource .ironwood then [ironwoodOne] else [] }
 
 /-- The fixed context `tightSearch` with the dust action `allowDustChange`, and every other field
 unchanged (`SearchContext.withDustAction`). -/
@@ -219,21 +213,21 @@ theorem tightSearch_guarantees : tightSearch.Guarantees ∧ tightClosedSearch.Gu
      paymentPoolChange := by decide
      paymentPoolFallback := by decide }⟩
 
-/-- Only the dust action may change. With the notes of 100 and 1 and the payment of 100, the surplus
-is 1, below the change threshold 2, so the wallet sets the record, and the report is "change would
-be dust". With the dust action `allowDustChange` alone, the request has a result with one change
-output of 1. With Ironwood also in the first stage of closure, the change output in Ironwood is
-worth 1, the value of the spend there, so rule V2 fails and the request has no result: the report is
-"closed value pool" with Ironwood. -/
+/-- Only the dust action may change. With an Ironwood note of 1 and the payment of the value zero,
+the surplus is 1, below the change threshold 2, so the wallet sets the record, and the report is
+"change would be dust". With the dust action `allowDustChange` alone, the request has a result with
+one change output of 1. With Ironwood also in the first stage of closure, the change output in
+Ironwood is worth 1, the value of the spend there, so rule V2 fails and the request has no result:
+the report is "closed value pool" with Ironwood. -/
 example :
-    tightSearch.runRequestReport (oneSaplingOneIronwood 100 1) =
+    tightSearch.runRequestReport (oneIronwood 1) =
         .ok (.failure (some (.changeWouldBeDust (zat 1) (some (zat 2))))) ∧
-      tightAllowedSearch.runRequestReport (oneSaplingOneIronwood 100 1) =
+      tightAllowedSearch.runRequestReport (oneIronwood 1) =
         .ok (.result
-          { attempt := generalSaplingIronwood, notes := notesOf [note 100 0] [] [note 1 1],
+          { attempt := generalIronwood, notes := notesOf [] [] [note 1 0],
             changeMode := ironwoodOne,
             balance := { changeValues := [zat 1], feePaid := zat 0 } }) ∧
-      tightClosedSearch.runRequestReport (oneSaplingOneIronwood 100 1) =
+      tightClosedSearch.runRequestReport (oneIronwood 1) =
         .ok (.failure (some (.closedValuePool .ironwood))) := by
   decide
 

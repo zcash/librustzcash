@@ -13,7 +13,7 @@ otherwise. The examples are about the tests that limit the number of the free in
 * the byte budget of a new candidate, which is for all its transparent inputs together;
 * the cap of a class, which bounds its list, and a class with the floor 0;
 * a change mode without a change output;
-* the rule of the first stage of closure;
+* change in a value pool in the first stage of closure;
 * the policy dust threshold under `addDustToFee`.
 
 The lists of a view use `List.mergeSort`, which does not reduce under plain `decide`, so these
@@ -167,15 +167,20 @@ example :
           (zat 8_500) (zat 2_000))) := by
   decide +kernel
 
-/-! ## The rule of the first stage of closure -/
+/-! ## Change in a value pool in the first stage of closure -/
 
-/-- Free inputs that raise the change in a value pool in the first stage of closure. The request has
-two transparent payments of 10,000, and the account can receive shielded change in Orchard alone. An
-Orchard note of 5,000 and one P2PKH output pay, for the fee 4,000. The Orchard change must be worth
-less than the note. With an output of 23,999, the change is 4,999. An output of 1 would make it
-5,000, and the wallet does not add that output. With an output of 23,998, the change is 4,998. The
-wallet adds the output of 1, and the change is 4,999. The proposals are the same with and without a
-change memo. -/
+/-- An uneconomic output beside change in a value pool in the first stage of closure. The request
+has two transparent payments of 10,000, and the account can receive shielded change in Orchard
+alone. The change strategy lists Orchard change only for the notes of Orchard as the only source
+class, so no proposal has Orchard change and a transparent input. An Orchard note of 30,000 pays,
+with the fee 4,000 and Orchard change of 6,000. In this proposal, the wallet spends no transparent
+output, so a P2PKH output of 1 is no free output, and the wallet does not add it. This holds with
+and without a change memo. The second view has a P2PKH output of 23,999 in the place of the output
+of 1. That output is an eligible legacy output, and the output of 1 is not. So the wallet starts
+with a nonempty set of eligible legacy outputs, makes no attempt with the note alone, and the
+request has no proposal. Without a change memo, the report is "the surplus has no destination" with
+the surplus 1,999 of the output alone. With a change memo, the wallet makes no attempt, and the
+report is "insufficient funds" with the sum 0. -/
 example (hasMemo : Bool) :
     let payouts : Payouts :=
       { transparentPayoutOf 10_000 with
@@ -183,17 +188,14 @@ example (hasMemo : Bool) :
     let sc :=
       { (gracePayment payouts [p2pkh] 2).withMemo hasMemo with
         canReceiveChange := PoolSet.single .orchard }
-    let onOrchard := fun outputs : List SpendableOutput =>
-      let P := proposalWithFee outputs [] orchardOne (zat 4_999) (zat 4_000)
-      { P with
-        attempt := { P.attempt with sources := PoolSet.single .orchard }
-        notes := notesOf [] [note 5_000 0] [] }
-    proposalFor sc toShielded
-        (viewWith .orchard [note 5_000 0] [output p2pkh 23_999 0, output p2pkh 1 1]) =
-        .ok (.result (onOrchard [output p2pkh 23_999 0])) ∧
-      proposalFor sc toShielded
-        (viewWith .orchard [note 5_000 0] [output p2pkh 23_998 0, output p2pkh 1 1]) =
-        .ok (.result (onOrchard [output p2pkh 23_998 0, output p2pkh 1 1])) := by
+    let P := proposalWithFee [] [] orchardOne (zat 6_000) (zat 4_000)
+    proposalFor sc toShielded (viewWith .orchard [note 30_000 0] [output p2pkh 1 1]) =
+        .ok (.result { P with
+          attempt := { P.attempt with sources := PoolSet.single .orchard }
+          notes := notesOf [] [note 30_000 0] [] }) ∧
+      proposalFor sc toShielded (viewWith .orchard [note 30_000 0] [output p2pkh 23_999 0]) =
+        .ok (.failure (some (if hasMemo then .insufficientFunds (zat 0) (some (zat 24_000))
+          else .surplusHasNoDestination (zat 1_999) false))) := by
   cases hasMemo <;> decide +kernel
 
 /-! ## The policy dust threshold under `addDustToFee` -/

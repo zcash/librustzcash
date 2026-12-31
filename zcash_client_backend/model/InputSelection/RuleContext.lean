@@ -157,13 +157,14 @@ def ListedCanReceiveChange (ctx : RuleContext) : Prop :=
   ∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
     changePool m.destination = some x → ctx.canReceiveChange x = true
 
-/-- A change mode that the change strategy lists has its change in a value pool in the
-first stage of closure only if that value pool is a source value pool. For every source
-summary `src`, every change mode `m` in `ctx.changeModes src`, and every value pool `x` in
-the first stage of closure, if the change of `m` goes to `x`, then `src.pools x = true`. -/
+/-- A change mode that the change strategy lists has its change in a value pool in the first stage
+of closure only if the notes of that value pool are the only source class. For every source summary
+`src`, every change mode `m` in `ctx.changeModes src`, and every value pool `x` in the first stage
+of closure, if the change of `m` goes to `x`, then `src.OnlySource x`: `x` is the only source value
+pool, and no transparent input class is a source class. -/
 def ListedFirstStageSource (ctx : RuleContext) : Prop :=
   ∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
-    changePool m.destination = some x → ctx.closures x = .firstStage → src.pools x = true
+    changePool m.destination = some x → ctx.closures x = .firstStage → src.OnlySource x
 
 /-- `UsableActive` is decidable. -/
 instance (ctx : RuleContext) : Decidable ctx.UsableActive :=
@@ -192,7 +193,7 @@ instance (ctx : RuleContext) : Decidable ctx.ListedCanReceiveChange :=
 /-- `ListedFirstStageSource` is decidable. -/
 instance (ctx : RuleContext) : Decidable ctx.ListedFirstStageSource :=
   inferInstanceAs (Decidable (∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
-    changePool m.destination = some x → ctx.closures x = .firstStage → src.pools x = true))
+    changePool m.destination = some x → ctx.closures x = .firstStage → src.OnlySource x))
 
 /-- The facts about the context `ctx` that the wallet guarantees before it applies rules
 V0 to V3:
@@ -205,9 +206,9 @@ V0 to V3:
   stage of closure (`ReceiveChangeUsable`);
 * the change of a listed change mode goes only to a value pool in which the account can receive
   change (`ListedCanReceiveChange`);
-* a change mode that the change strategy lists has its change in a value pool in the
-  first stage of closure only if that value pool is a source value pool
-  (`ListedFirstStageSource`).
+* a change mode that the change strategy lists has its change in a value pool in the first stage of
+  closure only if the notes of that value pool are the only source class: no other value pool is a
+  source value pool, and no transparent input class is a source class (`ListedFirstStageSource`).
 
 The facts about listed change modes constrain only change modes with shielded change
 outputs. -/
@@ -224,8 +225,8 @@ structure Guarantees (ctx : RuleContext) : Prop where
   /-- The change of a listed change mode goes only to a value pool in which the account can receive
   change. Transparent change goes to no value pool. -/
   listedCanReceiveChange : ctx.ListedCanReceiveChange
-  /-- A listed change mode has its change in a value pool in the first stage of closure
-  only if that value pool is a source value pool. -/
+  /-- A listed change mode has its change in a value pool in the first stage of closure only if the
+  notes of that value pool are the only source class. -/
   listedFirstStageSource : ctx.ListedFirstStageSource
 
 /-- `ctx.Guarantees` holds exactly when each of its six facts holds. -/

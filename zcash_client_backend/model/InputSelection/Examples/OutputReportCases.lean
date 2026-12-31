@@ -6,9 +6,11 @@ import InputSelection.Examples.OutputPaymentFixtures
 
 Requests with a set of transparent outputs and without a result, each with a view and the report:
 
-* each of the five reasons, with a set that is not empty;
+* each reason but "closed value pool", with a set that is not empty;
 * a set alone that is short, and the same set with a note over the size bound with Ironwood change,
-  without a change memo and with one; and the closed value pool, without a change memo and with one;
+  without a change memo and with one;
+* an account that can receive change only in a value pool in the first stage of closure, whose notes
+  are not the only source class beside a transparent input, without a change memo and with one;
 * a record of the first set of a group whose last set breaks a limit, of each kind, and the same
   request under the other dust actions and with another payment; a first record that
   `allowDustChange` does not help; and records of two sets;
@@ -48,7 +50,7 @@ open InputSelection.Examples.OutputPaymentFixtures
 source. With the fee 1,000, the payment needs 21,000. -/
 def payment : SearchContext := outputPayment (transparentPayoutOf 20_000) [p2pkh]
 
-/-! ## The five reasons -/
+/-! ## The reasons -/
 
 /-- Change would be dust. The output of 21,500 alone leaves the surplus 500. Under `reject`, the
 P2PKH change output must be worth at least the policy dust threshold 1,000. -/
@@ -106,23 +108,40 @@ def orchardChangePayment : SearchContext :=
 def orchardChangeView : WalletView :=
   viewWith .orchard [note 5_000 0] [output p2pkh 50_000 0]
 
-/-- The surplus has no destination, before a closed value pool. The output of 50,000 alone leaves
-the surplus 29,000 without a change output. No value pool can take its change, because Orchard is no
-source value pool, so the change strategy lists no other change mode. That record stays through the
-attempt with the Orchard note. There the Orchard change would be 34,000, more than the Orchard
-inputs, so rule V2 fails. The report is about the record. Its value `false` is about the list for
-the output alone. The list for the output with the note has Orchard change. -/
+/-- The surplus has no destination, for an account that can receive change in Orchard alone. The
+output of 50,000 alone leaves the surplus 29,000 without a change output. No value pool can take its
+change, because Orchard is no source value pool, so the change strategy lists no other change mode.
+That record stays through the attempt with the Orchard note. There the notes of Orchard are not the
+only source class, so the change strategy lists no Orchard change either. The report is about the
+record of the output alone, and its value is `false`. -/
 example :
     proposalFor orchardChangePayment (strategyWith .shieldChange) orchardChangeView =
       .ok (.failure (some (.surplusHasNoDestination (zat 29_000) false))) := by
   decide +kernel
 
-/-- Closed value pool: the same request with a change memo. The output of 50,000 alone has no listed
-change mode, so the wallet makes no attempt with it alone, and has no record. -/
+/-- The attempts for that request, each with whether Orchard is a source value pool and with its
+transparent outputs. The P2PKH output is an eligible legacy output, so the wallet starts with a
+nonempty set of eligible legacy outputs, and makes no attempt with the note alone. Without a change
+memo, the wallet makes an attempt with the output alone and one with the output and the note. With a
+change memo, the wallet makes no attempt: a list with a change memo has shielded change alone, and
+the notes of Orchard are the only source class of neither attempt, so both lists are empty. -/
+example :
+    let attempts := fun hasMemo =>
+      let sc := orchardChangePayment.withMemo hasMemo
+      let s := strategyWith .shieldChange
+      ((sc.withStrategy s).attempts (listsFor sc s orchardChangeView)).map fun a =>
+        (a.sources .orchard, a.outputs)
+    attempts false = [(false, [output p2pkh 50_000 0]), (true, [output p2pkh 50_000 0])] ∧
+      attempts true = [] := by
+  decide +kernel
+
+/-- The same request with a change memo. The wallet makes no attempt, as the example above shows. So
+the wallet has no candidate, and the report is "insufficient funds" with the sum 0 and the payment
+plus the fee. The sum is not the value of the note and the output in the view. -/
 example :
     proposalFor (orchardChangePayment.withMemo true) (strategyWith .shieldChange)
         orchardChangeView =
-      .ok (.failure (some (.closedValuePool .orchard))) := by
+      .ok (.failure (some (.insufficientFunds (zat 0) (some (zat 21_000))))) := by
   decide +kernel
 
 /-- Insufficient funds. The output of 10,000 and the note of 5,000 are worth 15,000. The report has
@@ -137,8 +156,9 @@ example :
 
 /-- The lists of the attempts of a request of `orchardChangePayment` with the policy
 `transparentChangeAllowed`. The view has an Orchard note of 30,000 and an unlocked P2PKH output of
-10,000. The attempts are the output alone, and the output with the note. The first has the P2PKH
-change output, because Orchard is no source value pool. The second has Orchard change. -/
+10,000. The attempts are the output alone, and the output with the note. Each has the P2PKH change
+output. For the first, Orchard is no source value pool. For the second, the notes of Orchard are not
+the only source class. -/
 example :
     let s := strategyWith .transparentChangeAllowed
     let sc := orchardChangePayment.withStrategy s
@@ -147,19 +167,20 @@ example :
     (sc.attempts lists).map
         (fun a => (a.outputs, a.sources .orchard, sc.listedModes a.kind a.sourceSummary)) =
       [([output p2pkh 10_000 0], false, [noChangeThenP2pkh, p2pkhMode]),
-        ([output p2pkh 10_000 0], true,
-          [.noChangeOutput (some (.shielded .orchard)), orchardOne])] := by
+        ([output p2pkh 10_000 0], true, [noChangeThenP2pkh, p2pkhMode])] := by
   decide +kernel
 
-/-- The proposal for the same view, with each policy. The output alone is short, and the output with
-the note pays, with change of 19,000. The change is P2PKH change with the policy
-`requireTransparentChange`, and Orchard change with the two other policies. -/
+/-- The outcome for the same view, with each policy. The output alone is short, and the output with
+the note leaves the surplus 19,000. With the policy `shieldChange`, that surplus has no destination,
+and the list has no change output (`false`). With the two other policies, the output and the note
+pay, with P2PKH change of 19,000. -/
 example (policy : TransparentChangePolicy) :
-    let P := paymentProposal [output p2pkh 10_000 0] []
-      (if policy = .requireTransparentChange then p2pkhMode else orchardOne) (zat 19_000)
+    let P := paymentProposal [output p2pkh 10_000 0] [] p2pkhMode (zat 19_000)
     proposalFor orchardChangePayment (strategyWith policy)
         (viewWith .orchard [note 30_000 0] [output p2pkh 10_000 0]) =
-      .ok (.result { P with
+      if policy = .shieldChange then
+        .ok (.failure (some (.surplusHasNoDestination (zat 19_000) false)))
+      else .ok (.result { P with
         attempt := { P.attempt with sources := PoolSet.single .orchard }
         notes := notesOf [] [note 30_000 0] [] }) := by
   cases policy <;> decide +kernel

@@ -1,4 +1,5 @@
 import InputSelection.AttemptFacts
+import InputSelection.ChangeStrategy
 import InputSelection.Examples.Fixtures
 
 /-!
@@ -25,12 +26,13 @@ open InputSelection.Examples.Fixtures
 /-! ## Fixed contexts -/
 
 /-- The change modes that a change strategy lists when it is asked for one change output, under the
-closure states from NU8, when the account can receive change in every value pool. For the attempt
-in the value pool of the payments, the change strategy lists one change output in its source value
-pool. For every other attempt, it lists one change output in Ironwood, the only open value
-pool. -/
-def nu8Modes : AttemptKind → PoolSet → List ChangeMode
-  | .paymentPool, U => U.members.map fun x => .shielded x .one
+closure states from NU8, when the account can receive change in every value pool. For the attempt in
+the value pool of the payments, the change strategy lists one change output in each value pool of
+`ChangeStrategy.sourcePools`: the only source value pool of the attempt. For every other attempt, it
+lists one change output in Ironwood, the only open value pool. -/
+def nu8Modes : AttemptKind → SourceSummary → List ChangeMode
+  | .paymentPool, src =>
+    (ChangeStrategy.sourcePools fromNU8 allPools src).map fun x => .shielded x .one
   | .general, _ => [ironwoodOne]
 
 /-- The fixed context with the closure states from NU8, one payment of 40,000 in Ironwood, every
@@ -51,7 +53,7 @@ def nu8Search : SearchContext :=
     layout := nu8Layout
     feeRule := .standard 1_000 .standardFromNU8
     limits := defaultLimits
-    listedModes := fun k src => nu8Modes k src.pools }
+    listedModes := nu8Modes }
 
 /-- The fixed context `nu8Search` has the guarantees. Lean checks the guarantees of the rule
 context of each kind, and the three facts about the change modes, by `decide`. -/

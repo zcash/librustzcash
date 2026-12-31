@@ -1,4 +1,5 @@
 import InputSelection.OneSourceComplete
+import InputSelection.ChangeStrategy
 import InputSelection.Examples.Fixtures
 import InputSelection.Examples.OneSourceFixtures
 
@@ -213,10 +214,13 @@ Sapling, which exceeds `MAX_MONEY`. -/
 def quarterRule : FeeRule := .zip317 (MAX_MONEY / 4 + 1) 2 .standardFromNU8
 
 /-- The change modes of `quarterSearch`. For the attempt in the value pool of the payments, the
-change strategy lists one change output in its only source value pool. For every other attempt, it
-lists one change output in Ironwood and then one in Sapling. -/
-def quarterModes : AttemptKind → PoolSet → List ChangeMode
-  | .paymentPool, U => U.members.map fun y => .shielded y .one
+change strategy lists one change output in each value pool of `ChangeStrategy.sourcePools`: the only
+source value pool of the attempt. For every other attempt, it lists one change output in Ironwood
+and then one in Sapling. -/
+def quarterModes : AttemptKind → SourceSummary → List ChangeMode
+  | .paymentPool, src =>
+    (ChangeStrategy.sourcePools evalSearch.closures evalSearch.canReceiveChange src).map fun y =>
+      .shielded y .one
   | .general, _ => [ironwoodOne, saplingOne]
 
 /-- The fixed context `evalSearch` with the fee rule `quarterRule` and the change modes
@@ -224,7 +228,7 @@ def quarterModes : AttemptKind → PoolSet → List ChangeMode
 def quarterSearch : SearchContext :=
   { evalSearch with
     feeRule := quarterRule
-    listedModes := fun k src => quarterModes k src.pools }
+    listedModes := quarterModes }
 
 /-- The fixed context `quarterSearch` has the guarantees, by `decide`. -/
 theorem quarterSearch_guarantees : quarterSearch.Guarantees where

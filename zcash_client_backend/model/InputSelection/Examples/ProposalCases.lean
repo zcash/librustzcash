@@ -9,9 +9,9 @@ Most examples use the fixed context `requestSearch` of the module `Fixtures`: ev
 one payment of 40,000 in Ironwood, the dust action `reject` with the policy dust threshold 5,000,
 the division in equal parts, the fixed fee 10,000, the default limits, and one change output in
 Ironwood for every attempt. It has the guarantees. The fixed contexts of this module change some of
-its values or of the values of `evalSearch` of the module `Fixtures`, and each has the guarantees
-(`maxNoteSearch_guarantees`, `limitTwoSearch_guarantees`, `orderSearch_guarantees`,
-`closedOrchardSearch_guarantees`). The full request with a split in another value pool uses the
+its values or of the values of `evalSearch` of the module `Fixtures`. Each but `closedOrchardSearch`
+has the guarantees (`maxNoteSearch_guarantees`, `limitTwoSearch_guarantees`,
+`orderSearch_guarantees`). The full request with a split in the first stage of closure uses the
 fixed context `closedSourcesSearch` of the module `SplitFixtures`, which has the guarantees too.
 `decide` evaluates the function for a request, the evaluation of a candidate and the choice of the
 change mode on these values.
@@ -39,10 +39,11 @@ The examples of the module:
   (`orderSearch`);
 * for one candidate in one attempt, a split in a value pool in the first stage of closure whose
   change mode with one change output fails rule V2, so that the change of the choice goes to another
-  value pool than the change of the evaluation (`closedOrchardSearch`);
-* a full request with Sapling and Orchard in the first stage of closure, whose result has its change
-  in Sapling and whose unswept proposal has its change in Orchard, split (`closedSourcesSearch`),
-  with the theorems `SearchContext.chooseChangeMode_passes_split` and
+  value pool than the change of the evaluation, in a fixed context without the guarantees
+  (`closedOrchardSearch`);
+* a full request with Sapling and Orchard in the first stage of closure, whose result has one change
+  output in Orchard, the only source value pool, and whose unswept proposal has two
+  (`closedSourcesSearch`), with the theorems `SearchContext.chooseChangeMode_passes_split` and
   `SearchContext.withoutSplit_after_passesLimitTest` applied to it;
 * a list without the change mode of the result, which is not a list with splits, and over which
   the choice returns no change mode.
@@ -58,8 +59,7 @@ open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood
     ironwoodAttempt evalSearch partialContext_validEstimate stylesFromNU6_3 defaultLimits)
 open InputSelection.Examples.SplitFixtures
-  (splitOutputs splitOf closedSourcesSearch seventyThirtyLists saplingOrchardAttempt
-    orchardSplitEleven)
+  (splitOutputs splitOf closedSourcesSearch hundredOrchardLists orchardAttempt orchardSplitEleven)
 
 /-! ## Change modes with splits -/
 
@@ -311,12 +311,10 @@ def closedOrchardSearch : SearchContext :=
       | .paymentPool => [ironwoodOne]
       | .general => if src.pools .orchard then [orchardOne, ironwoodOne] else [ironwoodOne] }
 
-/-- The fixed context `closedOrchardSearch` has the guarantees, by `decide`. -/
-theorem closedOrchardSearch_guarantees : closedOrchardSearch.Guarantees where
-  rules := fun k => by cases k <;> decide
-  baseLists := fun k => by cases k <;> decide
-  paymentPoolChange := by decide
-  paymentPoolFallback := by decide
+/-- The fixed context `closedOrchardSearch` does not have the guarantees: its change strategy lists
+change in Orchard, in the first stage of closure, also beside another source class. -/
+example : ¬ closedOrchardSearch.Guarantees := fun h =>
+  absurd (h.rules .general).listedFirstStageSource (by decide)
 
 /-- The attempt of the kind `general` with the source value pools Orchard and Ironwood and the
 unlocked lock class alone. -/
@@ -341,8 +339,8 @@ total of 30,000.
 The example compares an evaluation and a choice for one candidate in one attempt. It is not a result
 of the search over the attempts: with these two notes alone, the attempt in the value pool of the
 payments already has a result in Ironwood. The fixture lists Orchard, a value pool in the first
-stage of closure, before Ironwood, an open value pool in which the account can receive change.
-The full request after this example has its result in the attempt with both source value pools. -/
+stage of closure, beside the source value pool Ironwood. No fixed context with the guarantees has
+such a list. -/
 example :
     (closedOrchardSearch.evaluate orchardIronwood orchardIronwoodCandidate .empty).outcome =
         .passes ironwoodOne { changeValues := [zat 30_000], feePaid := zat 20_000 } ∧
@@ -355,72 +353,63 @@ example :
           { changeValues := [zat 12_500, zat 12_500], feePaid := zat 25_000 } := by
   decide
 
-/-! ## A full request with a split in another value pool of the change -/
+/-! ## A full request with a split in the first stage of closure -/
 
-/-- The candidate of the Sapling note of 70,000 and the Orchard note of 30,000. -/
-def seventyThirtyCandidate : Candidate :=
-  Candidate.ofNotes (notesOf [note 70_000 0] [note 30_000 0] [])
+/-- The candidate of the Orchard note of 100,000. -/
+def hundredOrchardCandidate : Candidate := Candidate.ofNotes (notesOf [] [note 100_000 0] [])
 
-/-- A full request whose unswept proposal has its change in another value pool than its result. In
-the attempt in Sapling alone, one change output in Sapling has four logical actions and the fee
-20,000, and the change is 10,000, below the policy dust threshold 11,000. In the attempt in Sapling
-and Orchard, the candidate of both notes has six logical actions and the fee 30,000 with one change
-output. Rule V2 fails for one change output in Orchard: the Sapling input total 70,000 is not less
-than the payment 40,000 plus the fee 30,000. One change output in Sapling passes with the change
-30,000, and the search has its result there. Two change outputs in Orchard with the least values
-11,000 each have seven logical actions and the fee 35,000. Rule V2 holds for Orchard: 70,000 is less
-than 75,000. Each least value is at least the policy dust threshold, so the change strategy can list
-the split. The unswept proposal has two change outputs of 12,500 in Orchard: 25,000, less than the
-Orchard input total 30,000. -/
+/-- A full request with its change in Orchard, in the first stage of closure. The notes of Orchard
+are the only source class of the attempt, so the change strategy lists one change output in Orchard.
+With it, the transaction has four logical actions and the fee 20,000, and the change is 40,000. Two
+change outputs in Orchard with the least values 11,000 each have five logical actions and the fee
+25,000. Each least value is at least the policy dust threshold, so the change strategy can list the
+split. The unswept proposal has two change outputs of 17,500 in Orchard: 35,000, less than the
+Orchard input total 100,000. -/
 example :
-    (closedSourcesSearch.runRequest seventyThirtyLists).map SearchRun.outcome =
-        .ok (.result saplingOrchardAttempt (notesOf [note 70_000 0] [note 30_000 0] [])
-          saplingOne { changeValues := [zat 30_000], feePaid := zat 30_000 }) ∧
-      closedSourcesSearch.balanceCall saplingOrchardAttempt seventyThirtyCandidate orchardOne =
-        .fails (.closedPoolDeposit .orchard) ∧
-      ListWithSplits [orchardOne, saplingOne] [orchardSplitEleven, orchardOne, saplingOne] ∧
+    (closedSourcesSearch.runRequest hundredOrchardLists).map SearchRun.outcome =
+        .ok (.result orchardAttempt (notesOf [] [note 100_000 0] []) orchardOne
+          { changeValues := [zat 40_000], feePaid := zat 20_000 }) ∧
+      ListWithSplits [orchardOne] [orchardSplitEleven, orchardOne] ∧
       ChangeOutputs.Listable closedSourcesSearch.settings.dustPolicy
         (splitOutputs [11_000, 11_000]) ∧
-      closedSourcesSearch.unsweptProposal saplingOrchardAttempt
-          (notesOf [note 70_000 0] [note 30_000 0] []) saplingOne
-          { changeValues := [zat 30_000], feePaid := zat 30_000 }
-          (some [orchardSplitEleven, orchardOne, saplingOne]) =
+      closedSourcesSearch.unsweptProposal orchardAttempt (notesOf [] [note 100_000 0] [])
+          orchardOne { changeValues := [zat 40_000], feePaid := zat 20_000 }
+          (some [orchardSplitEleven, orchardOne]) =
         .passes orchardSplitEleven
-          { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 } := by
+          { changeValues := [zat 17_500, zat 17_500], feePaid := zat 25_000 } := by
   decide
 
 /-- The order of preference, by `SearchContext.chooseChangeMode_passes_split`: the choice of the
 full request returns the split in Orchard, so for no change mode before it is the candidate both
 within the limits and admissible, and one change output in Orchard comes after it. -/
 example :
-    ∃ pre post, [orchardSplitEleven, orchardOne, saplingOne] = pre ++ orchardSplitEleven :: post ∧
-      (∀ m' ∈ pre, ¬ (closedSourcesSearch.PassesLimitTest saplingOrchardAttempt
-          seventyThirtyCandidate m' ∧
-        Admissible (closedSourcesSearch.attemptContext saplingOrchardAttempt)
-          seventyThirtyCandidate m')) ∧
+    ∃ pre post, [orchardSplitEleven, orchardOne] = pre ++ orchardSplitEleven :: post ∧
+      (∀ m' ∈ pre, ¬ (closedSourcesSearch.PassesLimitTest orchardAttempt
+          hundredOrchardCandidate m' ∧
+        Admissible (closedSourcesSearch.attemptContext orchardAttempt)
+          hundredOrchardCandidate m')) ∧
       orchardSplitEleven.withoutSplit ∈ post ∧
-      orchardSplitEleven.withoutSplit ∈ [orchardOne, saplingOne] :=
+      orchardSplitEleven.withoutSplit ∈ [orchardOne] :=
   SearchContext.chooseChangeMode_passes_split (sc := closedSourcesSearch)
-    (a := saplingOrchardAttempt) (c := seventyThirtyCandidate)
-    (b := { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 })
+    (a := orchardAttempt) (c := hundredOrchardCandidate)
+    (b := { changeValues := [zat 17_500, zat 17_500], feePaid := zat 25_000 })
     (by decide) (by decide) (by decide)
 
 /-- The change mode with one change output after the split, by
 `SearchContext.withoutSplit_after_passesLimitTest`: one change output in Orchard passes the limit
-test, and its surplus is at least the surplus 25,000 of the split. The first two facts of the
-example are the same, because the list after the split is here also the list without splits. Rule V2
-still fails for one change output in Orchard, as the previous example shows. -/
+test, and its surplus is at least the surplus 35,000 of the split. The first two facts of the
+example are the same, because the list after the split is here also the list without splits. -/
 example :
-    orchardSplitEleven.withoutSplit ∈ [orchardOne, saplingOne] ∧
-      orchardSplitEleven.withoutSplit ∈ [orchardOne, saplingOne] ∧
-      closedSourcesSearch.PassesLimitTest saplingOrchardAttempt seventyThirtyCandidate
+    orchardSplitEleven.withoutSplit ∈ [orchardOne] ∧
+      orchardSplitEleven.withoutSplit ∈ [orchardOne] ∧
+      closedSourcesSearch.PassesLimitTest orchardAttempt hundredOrchardCandidate
         orchardSplitEleven.withoutSplit ∧
-      (closedSourcesSearch.attemptContext saplingOrchardAttempt).surplus seventyThirtyCandidate
+      (closedSourcesSearch.attemptContext orchardAttempt).surplus hundredOrchardCandidate
           orchardSplitEleven ≤
-        (closedSourcesSearch.attemptContext saplingOrchardAttempt).surplus seventyThirtyCandidate
+        (closedSourcesSearch.attemptContext orchardAttempt).surplus hundredOrchardCandidate
           orchardSplitEleven.withoutSplit :=
   SearchContext.withoutSplit_after_passesLimitTest (pre := [])
-    (modes := [orchardSplitEleven, orchardOne, saplingOne]) (by decide) rfl (by decide)
+    (modes := [orchardSplitEleven, orchardOne]) (by decide) rfl (by decide)
     (partialContext_validEstimate stylesFromNU6_3).monotone (by decide)
 
 /-! ## A list without the change mode of the result -/

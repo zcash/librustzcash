@@ -571,6 +571,11 @@ closure (`RuleContext.canReceiveChange`).
 For a candidate, an input class with a positive spend count. A value pool is a source value pool
 exactly when its notes are a source class.
 
+The notes of a value pool are the only source class of a source summary when that value pool is the
+only source value pool and no source class is a transparent input class
+(`SourceSummary.OnlySource`). For a candidate, this holds exactly when the candidate has inputs of
+the notes of that value pool and of no other input class (`Candidate.onlySource_iff`).
+
 ### Source summary
 
 The source value pools of a transaction, and three facts about its source classes: whether one is a
@@ -612,8 +617,9 @@ that is not in the second stage of closure.
 
 The change of a listed change mode goes only to a value pool in which the account can receive
 change. A change mode that the change strategy lists has its change in a value pool in the first
-stage of closure only if that value pool is a source value pool. The facts about listed change modes
-constrain only change modes with shielded change outputs.
+stage of closure only if the notes of that value pool are the only source class: no other value pool
+is a source value pool, and no transparent input class is a source class. The facts about listed
+change modes constrain only change modes with shielded change outputs.
 
 ### Split change mode
 
@@ -1139,10 +1145,12 @@ candidate. The definition depends on the candidate only through its source value
 
 A change mode whose change goes to a value pool that is not in the first stage of closure is a
 lower-bound mode for every candidate. For a change mode for which rule V3 holds, under the
-guarantees of the context, the change goes to a value pool in the first stage of closure only if
-that value pool is a source value pool. Under these two conditions, a change mode with a change
-output is not a lower-bound mode exactly when rule V2 has its third form: the change goes to a
-source value pool in the first stage of closure, and the candidate has another source value pool.
+guarantees of the context, the change goes to a value pool in the first stage of closure only if the
+notes of that value pool are the only source class.
+
+The definition also covers a context without the guarantees, in which rule V3 can hold for change in
+a source value pool in the first stage of closure although the candidate has another source value
+pool. Rule V2 then has its third form, and the change mode is not a lower-bound mode.
 
 The definition also covers change modes that rule V3 excludes. A change mode whose change goes to a
 value pool in the first stage of closure that is not a source value pool is not a lower-bound mode
@@ -2010,15 +2018,18 @@ first is absent.
 ### List of a change strategy
 
 The list of change modes of a change strategy of the wallet for a payment, when it is asked for one
-change output (`ChangeStrategy.modes`). It is a function of the change strategy, whether the caller
-gave a change memo, the closure states, the value pools in which the account can receive change, the
-kind of the attempt and the source summary.
+change output (`ChangeStrategy.modes`). It is a function of the change strategy, whether the list
+starts with a change mode without a change output (`startsWithoutChange`), whether the caller gave a
+change memo, the closure states, the value pools in which the account can receive change, the kind
+of the attempt and the source summary.
 
 The list has one change mode for each of its change outputs. A change mode without a change output
-comes before them exactly when the caller gave no change memo. So no list is empty without a change
-memo (`ChangeStrategy.modes_of_not_hasMemo`), and the list is this one change mode when it has no
-change output. With a change memo, the list is empty when it has no change output. The list depends
-on no value of an input or of a payout, and not on the dust action.
+comes before them exactly when `startsWithoutChange` is `true`. The list is then not empty
+(`ChangeStrategy.modes_of_startsWithoutChange`), and it is this one change mode when it has no
+change output. When `startsWithoutChange` is `false`, the list is empty when it has no change
+output. In a fixed context with the lists of a change strategy, `startsWithoutChange` is `true`
+exactly when the caller gave no change memo. The list depends on no value of an input or of a
+payout, and not on the dust action.
 
 ### Change outputs of the list of a change strategy
 
@@ -2046,8 +2057,9 @@ or when the wallet does not know the size of an input that spends it
 (`ChangeStrategy.transparentChange?`).
 
 Whether `ChangeStrategy.shieldedChange` is empty is a fact of one transaction, because a value pool
-in the first stage of closure takes change only when it is a source value pool
-(`ChangeStrategy.shieldedChange_eq_nil_iff`). Each change output occurs once, and a transparent one
+in the first stage of closure takes change only when its notes are the only source class. This holds
+for both kinds of attempt. For the kind `general`, `ChangeStrategy.shieldedChange_eq_nil_iff` says
+when `ChangeStrategy.shieldedChange` is empty. Each change output occurs once, and a transparent one
 is the only one (`ChangeStrategy.changeOutputs_nodup`). With a source class with post-quantum
 outputs, a transparent change output is a post-quantum change output
 (`ChangeStrategy.isPostQuantum_of_mem_modes`).
@@ -2055,11 +2067,12 @@ outputs, a transparent change output is a post-quantum change output
 ### Fixed context with the lists of a change strategy
 
 For a fixed context and a change strategy of the wallet, the fixed context whose change modes are
-the lists of the change strategy (`SearchContext.withStrategy`). It also holds whether the policy is
-`requireTransparentChange` (`SearchContext.requiresTransparentChange`). It has the guarantees for
-every change strategy, when the closure states, the payouts, the usable value pools and the value
-pools in which the account can receive change satisfy the four guarantees that are not about a list
-(`SearchContext.guarantees_withStrategy`).
+the lists of the change strategy (`SearchContext.withStrategy`). These lists start with a change
+mode without a change output exactly when the caller gave no change memo. The fixed context also
+holds whether the policy is `requireTransparentChange` (`SearchContext.requiresTransparentChange`).
+It has the guarantees for every change strategy, when the closure states, the payouts, the usable
+value pools and the value pools in which the account can receive change satisfy the four guarantees
+that are not about a list (`SearchContext.guarantees_withStrategy`).
 
 ### Value pools of the shielded change
 
@@ -2069,11 +2082,13 @@ preferred first (`ChangeStrategy.changePools`). They do not depend on the policy
 they are the open value pools in which the account can receive change, the last value pool of the
 pool order first.
 
-If there is none, they are the source value pools in the first stage of closure in which the account
-can receive change (`ChangeStrategy.generalPools`). For the kind `paymentPool`, they are the source
-value pools in which the account can receive change, and if there is none, those for the kind
-`general`. Without a source value pool, the fallback value pool comes first when it is one of these
-value pools.
+If there is none, they are the value pool in the first stage of closure whose notes are the only
+source class, if there is one and the account can receive change in it
+(`ChangeStrategy.generalPools`). For the kind `paymentPool`, they are the source value pools in
+which the account can receive change, except a value pool in the first stage of closure whose notes
+are not the only source class (`ChangeStrategy.sourcePools`). If there is none, they are those for
+the kind `general`. Without a source value pool, they are those of `ChangeStrategy.generalPools`,
+and the fallback value pool comes first when it is one of them.
 
 ### List without splits
 
