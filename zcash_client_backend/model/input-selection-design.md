@@ -6493,7 +6493,12 @@ code to the specification, and they can be combined:
 - **Translation by a person, with differential tests.** A person writes the Rust code
   from the Lean definitions. The compiled Lean search and the Rust search get the same
   random wallets, and must return the same result. Such tests give evidence, not a
-  proof. This design assumes this route.
+  proof. This design assumes this route. The definitions of the model compile to a
+  native program without a change (Lean 4.35.0). A program beside the model reads
+  cases in JSON, and writes the result of a Lean definition for each case. The Rust
+  tests read a file of cases with those results, so a run of the Rust tests needs no
+  Lean toolchain. A contributor who has the toolchain can also send new random cases
+  to the program and to the Rust code.
 - **A Lean-to-Rust translator.** Experimental translators exist, for example `leanfran`.
   None is part of the Lean toolchain. None was evaluated here.
 - **A proof of refinement.** Aeneas translates Rust to Lean, so that one can prove the
