@@ -4,7 +4,10 @@
 use core::convert::Infallible;
 
 use transparent::bundle::{Authorized, OutPoint, TxOut, pq};
-use zcash_protocol::{TransparentPool, value::Zatoshis};
+use zcash_protocol::{
+    TransparentPool,
+    value::{BalanceError, MAX_MONEY, Zatoshis},
+};
 
 use crate::transaction::{
     TxVersion,
@@ -24,12 +27,73 @@ use {
     zcash_script::{pattern::push_script, pv, script, script::Evaluable as _, solver},
 };
 
+/// The size in bytes that the dust formula assumes for an input that spends the output.
+const DUST_SPENDING_INPUT_BYTES: u64 = 148;
+
+/// The rate of the dust formula, in zatoshis per [`DUST_RATE_UNIT_BYTES`]. This rate is one
+/// third of the rate of the dust threshold.
+const ONE_THIRD_DUST_THRESHOLD_RATE: u64 = 100;
+
+/// The number of bytes for which [`ONE_THIRD_DUST_THRESHOLD_RATE`] is given.
+const DUST_RATE_UNIT_BYTES: u64 = 1000;
+
+/// The factor from the amount at [`ONE_THIRD_DUST_THRESHOLD_RATE`] to the dust threshold.
+/// [`relay_dust_threshold`] multiplies by this factor after the division has rounded down.
+const DUST_THRESHOLD_RATE_FACTOR: u64 = 3;
+
+/// Returns the smallest value that a transparent output of the given size can have without
+/// being dust.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `output_size`: the serialized size of the output, in bytes, as
+///   [`OutputView::serialized_size`] gives it.
+///
+/// Outputs: the threshold of the recommended relay policy, which is
+/// [`3 * floor(100 * (output_size + 148) / 1000)`][formula] zatoshis. A node that follows that
+/// policy does not relay a transaction with an output worth less than the threshold
+/// ([ZIP 273]). The threshold is not a consensus rule. This function sees only the size, and
+/// makes no exception for any script. zcashd does make one: it gives a threshold of zero to
+/// an output with an unspendable script, such as a script that starts with `OP_RETURN`.
+/// Returns [`BalanceError::Overflow`] if a step of the computation exceeds the range of `u64`,
+/// or if the threshold is greater than [`MAX_MONEY`].
+///
+/// Side effects: None.
+///
+/// [formula]: https://github.com/zcash/zcash/blob/v6.10.0/src/primitives/transaction.cpp#L67-L80
+/// [ZIP 273]: https://zips.z.cash/zip-0273#relaypolicy
+pub const fn relay_dust_threshold(output_size: usize) -> Result<Zatoshis, BalanceError> {
+    // Lossless: `usize` is at most 64 bits wide.
+    let Some(bytes) = (output_size as u64).checked_add(DUST_SPENDING_INPUT_BYTES) else {
+        return Err(BalanceError::Overflow);
+    };
+    let Some(scaled) = bytes.checked_mul(ONE_THIRD_DUST_THRESHOLD_RATE) else {
+        return Err(BalanceError::Overflow);
+    };
+    let one_third = scaled / DUST_RATE_UNIT_BYTES;
+    let Some(threshold) = one_third.checked_mul(DUST_THRESHOLD_RATE_FACTOR) else {
+        return Err(BalanceError::Overflow);
+    };
+    if threshold <= MAX_MONEY {
+        Ok(Zatoshis::const_from_u64(threshold))
+    } else {
+        Err(BalanceError::Overflow)
+    }
+}
+
 /// The smallest value of a PQ output that is not dust under the relay policy of [ZIP 273].
 ///
 /// This is not a consensus rule.
 ///
-/// [ZIP 273]: https://zips.z.cash/zip-0273#relay-policy
-pub const PQ_OUTPUT_DUST_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(57);
+/// [ZIP 273]: https://zips.z.cash/zip-0273#relaypolicy
+pub const PQ_OUTPUT_DUST_THRESHOLD: Zatoshis = match relay_dust_threshold(pq::OUTPUT_BYTES) {
+    Ok(threshold) => threshold,
+    // Evaluated at compile time: this arm can only stop the build.
+    Err(BalanceError::Overflow | BalanceError::Underflow) => {
+        panic!("the size of a PQ output has a dust threshold")
+    }
+};
 
 /// The size of a transparent input, or the outpoint corresponding to the input
 /// if the size of the script required to spend that input is unknown.
@@ -581,12 +645,116 @@ pub(crate) mod pq_tests {
 mod output_size_tests {
     use proptest::prelude::*;
     use transparent::{
-        address::{Script, testing::arb_transparent_addr},
-        bundle::{TxOut, pq::testing::arb_output},
+        address::{Script, TransparentAddress, testing::arb_transparent_addr},
+        bundle::{TxOut, pq, pq::testing::arb_output},
     };
-    use zcash_protocol::{TransparentPool, value::testing::arb_zatoshis};
+    use zcash_protocol::{
+        TransparentPool,
+        value::{BalanceError, Zatoshis, testing::arb_zatoshis},
+    };
 
-    use super::{OutputView, standard_output_size};
+    use super::{OutputView, PQ_OUTPUT_DUST_THRESHOLD, relay_dust_threshold, standard_output_size};
+    use crate::transaction::fees::zip317::P2PKH_STANDARD_OUTPUT_SIZE;
+
+    #[cfg(target_pointer_width = "64")]
+    use {super::ONE_THIRD_DUST_THRESHOLD_RATE, zcash_protocol::value::MAX_MONEY};
+
+    /// The threshold that the Zebra dust formula gives for a P2PKH or a P2SH output.
+    const EXP_ZEBRA_LEGACY_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(54);
+    /// The threshold that the relay policy of ZIP 273 gives for a post-quantum output.
+    const EXP_ZIP_273_PQ_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(57);
+    /// The serialized size of a P2SH output: the value, the script length, and the script.
+    const EXP_P2SH_OUTPUT_BYTES: usize = 8 + 1 + 23;
+    /// The greatest size whose threshold is 54 zatoshis: one byte less than the size of a
+    /// post-quantum output.
+    const GREATEST_SIZE_WITH_LEGACY_THRESHOLD: usize = 41;
+    /// The greatest size that has a threshold. The threshold of a size `s` is
+    /// `3 * floor((s + 148) / 10)`, and `MAX_MONEY` is three times 700,000,000,000,000. For
+    /// this size, `s + 148` is 7,000,000,000,000,009, the greatest number with that quotient.
+    #[cfg(target_pointer_width = "64")]
+    const GREATEST_SIZE_WITH_A_THRESHOLD: usize = 6_999_999_999_999_861;
+    /// A growth in size that adds exactly one to the quotient of the dust formula.
+    const ONE_QUOTIENT_STEP_BYTES: usize = 10;
+    /// The growth of the threshold when the quotient of the dust formula grows by one.
+    const EXP_ONE_QUOTIENT_STEP_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(3);
+
+    /// Generates output sizes of several magnitudes.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: a strategy for sizes in bytes. On 64-bit targets the sizes include some that
+    /// have no threshold. On 32-bit targets every size has a threshold.
+    ///
+    /// Side effects: None.
+    fn arb_output_size() -> impl Strategy<Value = usize> {
+        prop_oneof![
+            any::<u16>().prop_map(usize::from),
+            any::<u32>().prop_map(|size| size as usize),
+            any::<usize>(),
+        ]
+    }
+
+    #[test]
+    fn a_p2pkh_output_has_the_threshold_of_the_zebra_formula() {
+        let threshold = relay_dust_threshold(P2PKH_STANDARD_OUTPUT_SIZE);
+
+        assert_eq!(threshold, Ok(EXP_ZEBRA_LEGACY_THRESHOLD));
+    }
+
+    #[test]
+    fn a_pq_output_has_the_threshold_of_zip_273() {
+        let threshold = relay_dust_threshold(pq::OUTPUT_BYTES);
+
+        assert_eq!(threshold, Ok(EXP_ZIP_273_PQ_THRESHOLD));
+        assert_eq!(threshold, Ok(PQ_OUTPUT_DUST_THRESHOLD));
+    }
+
+    #[test]
+    fn the_greatest_size_with_a_threshold_of_54_zatoshis_is_one_byte_below_a_pq_output() {
+        let threshold = relay_dust_threshold(GREATEST_SIZE_WITH_LEGACY_THRESHOLD);
+
+        assert_eq!(threshold, Ok(EXP_ZEBRA_LEGACY_THRESHOLD));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn the_greatest_size_with_a_threshold_has_the_greatest_amount_as_threshold() {
+        let threshold = relay_dust_threshold(GREATEST_SIZE_WITH_A_THRESHOLD);
+
+        let exp_threshold = Zatoshis::const_from_u64(MAX_MONEY);
+        assert_eq!(threshold, Ok(exp_threshold));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_threshold_above_the_greatest_amount_is_an_overflow() {
+        let output_size = GREATEST_SIZE_WITH_A_THRESHOLD + 1;
+
+        let threshold = relay_dust_threshold(output_size);
+
+        assert_eq!(threshold, Err(BalanceError::Overflow));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_size_that_overflows_the_multiplication_by_the_rate_is_an_overflow() {
+        // The addition of the input size fits in `u64`, and the product with the rate does not.
+        let output_size = (u64::MAX / ONE_THIRD_DUST_THRESHOLD_RATE) as usize + 1;
+
+        let threshold = relay_dust_threshold(output_size);
+
+        assert_eq!(threshold, Err(BalanceError::Overflow));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn the_greatest_size_is_an_overflow() {
+        let threshold = relay_dust_threshold(usize::MAX);
+
+        assert_eq!(threshold, Err(BalanceError::Overflow));
+    }
 
     proptest! {
         #[test]
@@ -609,6 +777,59 @@ mod output_size_tests {
 
             let size_bound = standard_output_size(TransparentPool::Legacy);
             prop_assert!(size <= size_bound);
+        }
+
+        #[test]
+        fn a_p2sh_output_has_the_threshold_of_the_zebra_formula(
+            value in arb_zatoshis(),
+            script_hash in any::<[u8; 20]>(),
+        ) {
+            let address = TransparentAddress::ScriptHash(script_hash);
+            let script_pubkey = Script::from(address.script());
+            let output = TxOut::new(value, script_pubkey);
+            let size = OutputView::serialized_size(&output);
+
+            let threshold = relay_dust_threshold(size);
+
+            prop_assert_eq!(size, EXP_P2SH_OUTPUT_BYTES);
+            prop_assert_eq!(threshold, Ok(EXP_ZEBRA_LEGACY_THRESHOLD));
+        }
+
+        #[test]
+        fn ten_more_bytes_add_three_zatoshis_to_the_threshold(size in arb_output_size()) {
+            let larger_size = size.checked_add(ONE_QUOTIENT_STEP_BYTES);
+            prop_assume!(larger_size.is_some());
+            let larger_size = larger_size.unwrap();
+
+            let threshold = relay_dust_threshold(size);
+            let larger_threshold = relay_dust_threshold(larger_size);
+
+            prop_assume!(threshold.is_ok() && larger_threshold.is_ok());
+            let exp_larger_threshold = threshold.unwrap() + EXP_ONE_QUOTIENT_STEP_THRESHOLD;
+            prop_assert_eq!(larger_threshold.ok(), exp_larger_threshold);
+        }
+
+        #[test]
+        fn the_threshold_never_falls_when_the_size_grows(
+            first in arb_output_size(),
+            second in arb_output_size(),
+        ) {
+            let (smaller_size, larger_size) = (first.min(second), first.max(second));
+
+            let smaller = relay_dust_threshold(smaller_size);
+            let larger = relay_dust_threshold(larger_size);
+
+            // A size with a threshold implies that every smaller size has one.
+            if let Ok(larger) = larger {
+                prop_assert!(smaller.is_ok_and(|smaller| smaller <= larger));
+            }
+        }
+
+        #[test]
+        fn every_size_has_a_threshold_or_an_overflow(size in any::<usize>()) {
+            let threshold = relay_dust_threshold(size);
+
+            prop_assert!(matches!(threshold, Ok(_) | Err(BalanceError::Overflow)));
         }
     }
 }
