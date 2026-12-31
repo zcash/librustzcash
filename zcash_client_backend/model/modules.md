@@ -61,14 +61,14 @@ The root module, which imports the model modules:
 `TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`,
 `NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`,
 `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`,
-`BundleGrowth`, `Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`,
-`Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`,
-`LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`,
-`LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`, `NoteListRemainder`,
-`NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`,
-`AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`,
-`ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`,
-`ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangePoolFacts`,
+`BundleGrowth`, `Layout`, `LayoutGrowth`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`,
+`SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`,
+`ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`,
+`Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`,
+`NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`,
+`MostValuableQuery`, `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`,
+`ListMembers`, `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`,
+`SearchContext`, `ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangePoolFacts`,
 `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`,
 `AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`,
 `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`,
@@ -440,19 +440,24 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
   (`LayoutContext.transparentPart`) and the projections of the transparent part
   (`LayoutContext.layout_transparent_inputs`, `LayoutContext.layout_transparent_inputSize`,
   `LayoutContext.layout_transparent_outputSizes`).
-- The theorems that the layout is a function of the change mode and the spend counts and that its
-  numbers do not fall when the counts grow and the source classes stay the same
-  (`LayoutContext.layout_numbersLe`, `LayoutContext.layout_numbersLe_of_counts_le`).
-- The transparent input bytes do not fall when the counts grow
-  (`LayoutContext.totalInputBytes_layout_le`), and are 0 for spend counts without a transparent
-  input (`LayoutContext.layout_totalInputBytes_eq_zero`).
-- The numbers of the layout in the change mode without a split are at most those in the change mode
-  (`LayoutContext.layout_withoutSplit_numbersLe`), and without a change output they are at most
-  those in every change mode (`LayoutContext.layout_numbersLe_of_not_hasChangeOutput`).
+- The theorems that the layout is a function of the change mode and the spend counts.
+- The transparent input bytes are 0 for spend counts without a transparent input
+  (`LayoutContext.layout_totalInputBytes_eq_zero`).
 - For spend counts with the same source classes, the bundle of a value pool is a function of its
   spends and its real outputs (`LayoutContext.layout_shielded_eq_of_spends_eq`), and two bundles of
   a value pool have the same real outputs exactly when the two change modes have the same number of
   change outputs there (`LayoutContext.realOutputs_eq_iff_changeCountIn_eq`).
+
+### [`InputSelection/LayoutGrowth.lean`](InputSelection/LayoutGrowth.lean)
+
+- The theorems that the numbers of the layout do not fall when the counts grow and the source
+  classes stay the same (`LayoutContext.layout_numbersLe`,
+  `LayoutContext.layout_numbersLe_of_counts_le`).
+- The transparent input bytes do not fall when the counts grow
+  (`LayoutContext.totalInputBytes_layout_le`).
+- The numbers of the layout in the change mode without a split are at most those in the change mode
+  (`LayoutContext.layout_withoutSplit_numbersLe`), and without a change output they are at most
+  those in every change mode (`LayoutContext.layout_numbersLe_of_not_hasChangeOutput`).
 
 ### [`InputSelection/LayoutClosure.lean`](InputSelection/LayoutClosure.lean)
 

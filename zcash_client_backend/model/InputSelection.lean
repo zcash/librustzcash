@@ -46,6 +46,7 @@ import InputSelection.BundleStyle
 import InputSelection.BundleLayout
 import InputSelection.BundleGrowth
 import InputSelection.Layout
+import InputSelection.LayoutGrowth
 import InputSelection.LayoutClosure
 import InputSelection.LayoutSpend
 import InputSelection.PaddingFacts
