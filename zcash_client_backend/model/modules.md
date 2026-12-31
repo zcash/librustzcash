@@ -81,15 +81,16 @@ The root module, which imports the model modules:
 `ReasonChoice`, `Proposal`, `ProposalOutcome`, `FailureReport`, `ReportEntries`, `ReportLimit`,
 `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`, `ListWithSplits`,
 `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherInputs`,
-`ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputSound`,
-`FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`,
-`RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs`,
-`NoChangeProposal`, `StrategyReport`, `WholeSurplus`, `ResidualOutput`, `AllFundsRequest`,
-`AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`, `ChoiceOrder`,
-`ChoiceWork`, `AllFundsLists`, `AllFundsSelection`, `AllFundsFirstGreatest`, `AllFundsView`,
-`AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`, `EverythingReports`,
-`AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`, `AllFundsEverythingFacts`,
-`AllFundsSplit`, `AllFundsFreeInputs`, `AllFundsFinal`, `EphemeralRequest` and `AllFundsWork`.
+`ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputCount`, `FreeInputStep`, `FreeInputs`,
+`FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`,
+`SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`,
+`TransparentOutputs`, `NoChangeProposal`, `StrategyReport`, `WholeSurplus`, `ResidualOutput`,
+`AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`,
+`ChoiceOrder`, `ChoiceWork`, `AllFundsLists`, `AllFundsSelection`, `AllFundsFirstGreatest`,
+`AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`,
+`EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`,
+`AllFundsEverythingFacts`, `AllFundsSplit`, `AllFundsFreeInputs`, `AllFundsFinal`,
+`EphemeralRequest` and `AllFundsWork`.
 
 </details>
 
@@ -2656,6 +2657,18 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
 - The total value is at least the value of the further notes in one value pool
   (`Proposal.valueSum_furtherNotes_le_freeValue`).
 
+### [`InputSelection/FreeInputCount.lean`](InputSelection/FreeInputCount.lean)
+
+- Whether the mode fee with a number of further spends in an input class is the mode fee of the
+  unswept proposal (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`,
+  `SearchContext.sameModeFee_zero_iff`, `SearchContext.sameModeFee_of_le`), the greatest such
+  number (`SearchContext.freeCount`) with its bound and the initial segment of the counts with the
+  mode fee of the unswept proposal (`SearchContext.freeCount_le`,
+  `SearchContext.sameModeFee_iff_le_freeCount`, `SearchContext.sameModeFee_freeCount_of_pos`,
+  `SearchContext.sameModeFee_freeCount`).
+- The number 0 when the mode fee with one further spend is not the mode fee of the unswept
+  proposal (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`).
+
 ### [`InputSelection/FreeInputStep.lean`](InputSelection/FreeInputStep.lean)
 
 - The free inputs of one input class:
@@ -2668,15 +2681,6 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
     (`SearchContext.mem_dust_of_mem_freeNoteLists`) and have other positions than eligible notes and
     than each other (`SearchContext.distinctPositions_append_take_freeNoteLists`).
   - The inputs of the steps of the procedure, in order (`SearchContext.stepInputs`).
-  - Whether the mode fee with a number of further spends in an input class is the mode fee of the
-    unswept proposal (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`,
-    `SearchContext.sameModeFee_zero_iff`, `SearchContext.sameModeFee_of_le`), the greatest such
-    number (`SearchContext.freeCount`) with its bound and the initial segment of the counts with the
-    mode fee of the unswept proposal (`SearchContext.freeCount_le`,
-    `SearchContext.sameModeFee_iff_le_freeCount`, `SearchContext.sameModeFee_freeCount_of_pos`,
-    `SearchContext.sameModeFee_freeCount`).
-  - The number 0 when the mode fee with one further spend is not the mode fee of the unswept
-    proposal (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`).
   - A test of a new candidate (`CandidateTest`), and the test for a payment: the balance of a new
     candidate that passes the tests and pays at most the fee of the unswept proposal
     (`SearchContext.freeInputBalance?`, `SearchContext.freeInputBalance?_eq_some_iff`).
