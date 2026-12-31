@@ -1,6 +1,10 @@
 
 # cargo-vet imports lock
 
+[[unpublished.zcash_encoding]]
+version = "0.6.1"
+audited_as = "0.6.0"
+
 [[unpublished.zcash_proofs]]
 version = "0.32.0-pre.0"
 audited_as = "0.31.0"
