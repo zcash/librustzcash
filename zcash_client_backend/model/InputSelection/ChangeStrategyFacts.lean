@@ -504,7 +504,7 @@ theorem guarantees_withStrategy {sc : SearchContext} (s : ChangeStrategy)
       noClosedPoolPayment := hclosed
       receiveChangeUsable := hrecv
       listedCanReceiveChange := fun _ _ hm _ hx => ChangeStrategy.canReceive_of_mem_modes hm hx
-      listedFirstStageSource := fun _ _ hm _ hx hfirst =>
+      listedFirstStageOnlySource := fun _ _ hm _ hx hfirst =>
         ChangeStrategy.onlySource_of_mem_modes hm hx hfirst }
   baseLists := s.baseList_modes _ sc.settings.hasMemo sc.closures sc.canReceiveChange
   paymentPoolChange := fun _ _ hx _ hm _ hy =>

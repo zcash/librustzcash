@@ -317,13 +317,13 @@ computes. The last two are about the change strategy. -/
 theorem ruleGuarantees_of_passesChecks (hc : sc.PassesChecks) {k : AttemptKind}
     (hactive : (sc.ruleContext k).UsableActive) (hrecv : (sc.ruleContext k).ReceiveChangeUsable)
     (hlisted : (sc.ruleContext k).ListedCanReceiveChange)
-    (hfirst : (sc.ruleContext k).ListedFirstStageSource) : (sc.ruleContext k).Guarantees where
+    (hfirst : (sc.ruleContext k).ListedFirstStageOnlySource) : (sc.ruleContext k).Guarantees where
   usableActive := hactive
   paymentsUsable := hc.paymentPoolsUsable
   noClosedPoolPayment := hc.noClosedPoolPayment
   receiveChangeUsable := hrecv
   listedCanReceiveChange := hlisted
-  listedFirstStageSource := hfirst
+  listedFirstStageOnlySource := hfirst
 
 end SearchContext
 

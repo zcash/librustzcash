@@ -446,7 +446,7 @@ def nonLowerBoundSearch : SearchContext :=
 /-- The fixed context `nonLowerBoundSearch` does not have the guarantees: its change strategy lists
 change in Orchard, in the first stage of closure, also beside another source class. -/
 example : ¬ nonLowerBoundSearch.Guarantees := fun h =>
-  absurd (h.rules .general).listedFirstStageSource (by decide)
+  absurd (h.rules .general).listedFirstStageOnlySource (by decide)
 
 /-- Two Sapling notes of 100,000 and one Orchard note of 30,000. -/
 def nonLowerBoundLists : SearchLists :=

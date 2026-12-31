@@ -162,7 +162,7 @@ of closure only if the notes of that value pool are the only source class. For e
 `src`, every change mode `m` in `ctx.changeModes src`, and every value pool `x` in the first stage
 of closure, if the change of `m` goes to `x`, then `src.OnlySource x`: `x` is the only source value
 pool, and no transparent input class is a source class. -/
-def ListedFirstStageSource (ctx : RuleContext) : Prop :=
+def ListedFirstStageOnlySource (ctx : RuleContext) : Prop :=
   ∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
     changePool m.destination = some x → ctx.closures x = .firstStage → src.OnlySource x
 
@@ -190,8 +190,8 @@ instance (ctx : RuleContext) : Decidable ctx.ListedCanReceiveChange :=
   inferInstanceAs (Decidable (∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
     changePool m.destination = some x → ctx.canReceiveChange x = true))
 
-/-- `ListedFirstStageSource` is decidable. -/
-instance (ctx : RuleContext) : Decidable ctx.ListedFirstStageSource :=
+/-- `ListedFirstStageOnlySource` is decidable. -/
+instance (ctx : RuleContext) : Decidable ctx.ListedFirstStageOnlySource :=
   inferInstanceAs (Decidable (∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
     changePool m.destination = some x → ctx.closures x = .firstStage → src.OnlySource x))
 
@@ -208,7 +208,8 @@ V0 to V3:
   change (`ListedCanReceiveChange`);
 * a change mode that the change strategy lists has its change in a value pool in the first stage of
   closure only if the notes of that value pool are the only source class: no other value pool is a
-  source value pool, and no transparent input class is a source class (`ListedFirstStageSource`).
+  source value pool, and no transparent input class is a source class
+  (`ListedFirstStageOnlySource`).
 
 The facts about listed change modes constrain only change modes with shielded change
 outputs. -/
@@ -227,18 +228,18 @@ structure Guarantees (ctx : RuleContext) : Prop where
   listedCanReceiveChange : ctx.ListedCanReceiveChange
   /-- A listed change mode has its change in a value pool in the first stage of closure only if the
   notes of that value pool are the only source class. -/
-  listedFirstStageSource : ctx.ListedFirstStageSource
+  listedFirstStageOnlySource : ctx.ListedFirstStageOnlySource
 
 /-- `ctx.Guarantees` holds exactly when each of its six facts holds. -/
 theorem guarantees_iff (ctx : RuleContext) :
     ctx.Guarantees ↔
       (ctx.UsableActive ∧ ctx.PaymentsUsable ∧ ctx.NoClosedPoolPayment ∧
         ctx.ReceiveChangeUsable ∧ ctx.ListedCanReceiveChange ∧
-        ctx.ListedFirstStageSource) := by
+        ctx.ListedFirstStageOnlySource) := by
   constructor
   · intro h
     exact ⟨h.usableActive, h.paymentsUsable, h.noClosedPoolPayment, h.receiveChangeUsable,
-      h.listedCanReceiveChange, h.listedFirstStageSource⟩
+      h.listedCanReceiveChange, h.listedFirstStageOnlySource⟩
   · intro ⟨h1, h2, h3, h4, h5, h6⟩
     exact ⟨h1, h2, h3, h4, h5, h6⟩
 
@@ -255,7 +256,7 @@ theorem Guarantees.withDustAction {ctx : RuleContext} (h : ctx.Guarantees)
   noClosedPoolPayment := h.noClosedPoolPayment
   receiveChangeUsable := h.receiveChangeUsable
   listedCanReceiveChange := h.listedCanReceiveChange
-  listedFirstStageSource := h.listedFirstStageSource
+  listedFirstStageOnlySource := h.listedFirstStageOnlySource
 
 /-- The payments in a closed value pool are worth 0. Let `ctx.NoClosedPoolPayment` hold for the
 context `ctx`, and let the value pool `x` be in the first or the second stage of closure. Then

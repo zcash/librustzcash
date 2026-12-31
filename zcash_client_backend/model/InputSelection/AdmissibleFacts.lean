@@ -200,12 +200,11 @@ theorem admissible_ruleV1Result?_isSome {ctx : RuleContext} {c : Candidate} {m :
 
 /-! ## Where an admissible candidate has outputs and spends -/
 
-/-- The change of an admissible candidate. Let the fact `ListedFirstStageSource` hold for
-the context `ctx`, and let `c` be admissible in `m`. If the change of `m` goes to the value
-pool `x`, then `x` is open, or `x` is in the first stage of closure and is a source value
-pool of `c`. -/
+/-- The change of an admissible candidate. Let the fact `ListedFirstStageOnlySource` hold for the
+context `ctx`, and let `c` be admissible in `m`. If the change of `m` goes to the value pool `x`,
+then `x` is open, or `x` is in the first stage of closure and is a source value pool of `c`. -/
 theorem admissible_changePool {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
-    (hfirst : ctx.ListedFirstStageSource) (h : Admissible ctx c m) :
+    (hfirst : ctx.ListedFirstStageOnlySource) (h : Admissible ctx c m) :
     ∀ x, changePool m.destination = some x →
       ctx.closures x = .notClosed ∨ (ctx.closures x = .firstStage ∧ 0 < c.counts (.notes x)) := by
   intro x hdest

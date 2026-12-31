@@ -276,7 +276,7 @@ theorem guarantees_rules {q : AllFundsRequest} (h : q.MeetsPreconditions) (r : N
       (h.noClosedPoolPayment x hx)
   receiveChangeUsable := h.receiveChangeUsable
   listedCanReceiveChange := h.listedCanReceiveChange
-  listedFirstStageSource := h.listedFirstStageSource
+  listedFirstStageOnlySource := h.listedFirstStageOnlySource
 
 /-- Under the preconditions of the request, the change goes to no value pool in the first stage of
 closure. The change mode of the request without its split is listed for a transaction without a
@@ -284,7 +284,7 @@ source value pool too. -/
 theorem closures_ne_firstStage {q : AllFundsRequest} (h : q.MeetsPreconditions) {x : Pool}
     (hx : changePool q.mode.destination = some x) : q.context.closures x ≠ .firstStage :=
   fun hc => Bool.false_ne_true
-    (h.listedFirstStageSource (.ofPools fun _ => false) q.mode.withoutSplit
+    (h.listedFirstStageOnlySource (.ofPools fun _ => false) q.mode.withoutSplit
       (List.mem_singleton_self _) x (q.mode.changePool_withoutSplit.trans hx) hc).pools_eq_true
 
 /-- Rule V3 holds for every candidate in the change mode of the request. -/

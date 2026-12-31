@@ -314,7 +314,7 @@ def closedOrchardSearch : SearchContext :=
 /-- The fixed context `closedOrchardSearch` does not have the guarantees: its change strategy lists
 change in Orchard, in the first stage of closure, also beside another source class. -/
 example : ¬ closedOrchardSearch.Guarantees := fun h =>
-  absurd (h.rules .general).listedFirstStageSource (by decide)
+  absurd (h.rules .general).listedFirstStageOnlySource (by decide)
 
 /-- The attempt of the kind `general` with the source value pools Orchard and Ironwood and the
 unlocked lock class alone. -/

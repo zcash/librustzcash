@@ -7,12 +7,11 @@ import InputSelection.Examples.PoolSetFixtures
 
 Six contexts each break one of the facts of `RuleContext.Guarantees`.
 
-The conclusions of `admissible_outputCountIn_eq_zero` and
-`admissible_counts_eq_zero_of_notActive` follow from rule V2 alone. The conclusion of
-`admissible_changePool` follows from three premises: rule V3, rule V2 and the fact
-`ListedFirstStageSource`. An admissible candidate satisfies rules V3 and V2. So,
-of the six contexts, only the context without `ListedFirstStageSource` has an admissible
-candidate for which a conclusion of these three theorems fails. For each of the other
+The conclusions of `admissible_outputCountIn_eq_zero` and `admissible_counts_eq_zero_of_notActive`
+follow from rule V2 alone. The conclusion of `admissible_changePool` follows from three premises:
+rule V3, rule V2 and the fact `ListedFirstStageOnlySource`. An admissible candidate satisfies rules
+V3 and V2. So, of the six contexts, only the context without `ListedFirstStageOnlySource` has an
+admissible candidate for which a conclusion of these three theorems fails. For each of the other
 five contexts, the examples show a candidate for which the equivalence of
 `ruleV2_iff_forms_of_ruleV3` fails.
 
@@ -32,14 +31,13 @@ open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling ironwoodPayment rejectSettings
     allPools onlyPool ironwoodOne orchardOne saplingOne oneNote nu8Context saplingPayment FormsHold)
 
-/-- The six facts of `RuleContext.Guarantees` for the context `ctx`, in this order:
-`UsableActive`, `PaymentsUsable`, `NoClosedPoolPayment`, `ReceiveChangeUsable`,
-`ListedCanReceiveChange`, `ListedFirstStageSource`. Each element is `true` when the fact
-holds. -/
+/-- The six facts of `RuleContext.Guarantees` for the context `ctx`, in this order: `UsableActive`,
+`PaymentsUsable`, `NoClosedPoolPayment`, `ReceiveChangeUsable`, `ListedCanReceiveChange`,
+`ListedFirstStageOnlySource`. Each element is `true` when the fact holds. -/
 def guaranteeFacts (ctx : RuleContext) : List Bool :=
   [decide ctx.UsableActive, decide ctx.PaymentsUsable, decide ctx.NoClosedPoolPayment,
     decide ctx.ReceiveChangeUsable, decide ctx.ListedCanReceiveChange,
-    decide ctx.ListedFirstStageSource]
+    decide ctx.ListedFirstStageOnlySource]
 
 /-- A context that breaks `UsableActive`: the closure states from NU5 until NU6.3, in
 which Ironwood is not active, with every value pool usable. One payment of 40,000 in
@@ -196,20 +194,20 @@ example :
       ¬ brokenListedCanReceiveChange.RuleV2Holds c saplingOne := by
   decide
 
-/-- A context that breaks `ListedFirstStageSource`: the context `nu8Context` with a change
-strategy that lists one change output in Orchard for every set of source value pools.
-Orchard is in the first stage of closure. -/
-def brokenListedFirstStageSource : RuleContext :=
+/-- A context that breaks `ListedFirstStageOnlySource`: the context `nu8Context` with a change
+strategy that lists one change output in Orchard for every set of source value pools. Orchard is in
+the first stage of closure. -/
+def brokenListedFirstStageOnlySource : RuleContext :=
   { nu8Context with changeModes := fun _ => [orchardOne] }
 
-/-- `brokenListedFirstStageSource` breaks `ListedFirstStageSource` alone. With a note of 50,000 in
-Ironwood, the surplus is 0. The request has a change memo. The candidate is admissible with its
-change in Orchard: the change output is worth 0, so the rule of the first stage of closure holds for
-Orchard. The conclusion of `admissible_changePool` fails: Orchard is in the first stage of closure
-and is not a source value pool. The equivalence of `ruleV2_iff_forms_of_ruleV3` also fails: rule V2
-holds, and the inequality of forms 2 and 3 does not hold for Orchard. -/
+/-- `brokenListedFirstStageOnlySource` breaks `ListedFirstStageOnlySource` alone. With a note of
+50,000 in Ironwood, the surplus is 0. The request has a change memo. The candidate is admissible
+with its change in Orchard: the change output is worth 0, so the rule of the first stage of closure
+holds for Orchard. The conclusion of `admissible_changePool` fails: Orchard is in the first stage of
+closure and is not a source value pool. The equivalence of `ruleV2_iff_forms_of_ruleV3` also fails:
+rule V2 holds, and the inequality of forms 2 and 3 does not hold for Orchard. -/
 example :
-    let ctx := brokenListedFirstStageSource.withMemo true
+    let ctx := brokenListedFirstStageOnlySource.withMemo true
     let c := oneNote .ironwood 50_000
     guaranteeFacts ctx = [true, true, true, true, true, false] ∧
       c.CountsAgree ∧ ctx.SourcesUsable c ∧

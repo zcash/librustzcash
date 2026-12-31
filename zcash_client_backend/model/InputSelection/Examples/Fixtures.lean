@@ -177,9 +177,9 @@ def orchardChangeContext : RuleContext :=
 
 /-- The context `orchardChangeContext` with one change output in Orchard listed for every source
 summary with the source value pool Orchard, also beside another source class. Orchard is in the
-first stage of closure, so this context breaks the guarantee `RuleContext.ListedFirstStageSource`.
-The examples of rule V2 use it for candidates with change in Orchard and inputs of another input
-class. -/
+first stage of closure, so this context breaks the guarantee
+`RuleContext.ListedFirstStageOnlySource`. The examples of rule V2 use it for candidates with change
+in Orchard and inputs of another input class. -/
 def orchardSourceContext : RuleContext :=
   { orchardChangeContext with
     changeModes := fun src => if src.pools .orchard then [orchardOne] else [] }

@@ -260,12 +260,11 @@ theorem ruleV3_notActive {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     Bool.eq_false_iff.mpr fun hu => hactive x hu hx
   exact ruleV3_notUsable hpay hrecv hlisted husable hv3 x hnotUsable
 
-/-- First stage of closure. Let the fact `ListedFirstStageSource` hold for the context
-`ctx`, let the spend counts and the input totals of `c` agree, and let rule V3 hold. Then,
-for every value pool `x` in the first stage of closure that the change of `m` goes to,
-`0 < c.totals (.notes x)`. -/
+/-- First stage of closure. Let the fact `ListedFirstStageOnlySource` hold for the context `ctx`,
+let the spend counts and the input totals of `c` agree, and let rule V3 hold. Then, for every value
+pool `x` in the first stage of closure that the change of `m` goes to, `0 < c.totals (.notes x)`. -/
 theorem ruleV3_firstStage_source {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
-    (hfirst : ctx.ListedFirstStageSource) (hagree : c.CountsAgree) (hv3 : RuleV3 ctx c m) :
+    (hfirst : ctx.ListedFirstStageOnlySource) (hagree : c.CountsAgree) (hv3 : RuleV3 ctx c m) :
     ∀ x, ctx.closures x = .firstStage → changePool m.destination = some x →
       0 < c.totals (.notes x) := by
   intro x hx hdest
@@ -295,7 +294,7 @@ theorem ruleV2_iff_forms_of_ruleV3 {ctx : RuleContext} {c : Candidate} {m : Chan
       hguar.listedCanReceiveChange hv3)
     (ruleV3_notActive hguar.usableActive hguar.paymentsUsable hguar.receiveChangeUsable
       hguar.listedCanReceiveChange husable hv3)
-    (ruleV3_firstStage_source hguar.listedFirstStageSource hagree hv3)
+    (ruleV3_firstStage_source hguar.listedFirstStageOnlySource hagree hv3)
 
 /-- Rule V2 fails only in the first stage of closure. Let `ctx.Guarantees` hold, let every source
 value pool of `c` be usable, and let rule V3 hold. If rule V2 fails at the value pool `x` for the
@@ -374,7 +373,7 @@ theorem ruleV2Holds_iff_of_changePool_firstStage {ctx : RuleContext} {c : Candid
   rw [← Payouts.outflowExcept_of_paymentValue_eq_zero
       (hguar.noClosedPoolPayment.paymentValue_eq_zero (Or.inl hx)),
     ← ruleV2At_forms2and3_iff (n := c.counts) hx hdest
-      (ruleV3_firstStage_source hguar.listedFirstStageSource hagree hv3 x hx hdest)
+      (ruleV3_firstStage_source hguar.listedFirstStageOnlySource hagree hv3 x hx hdest)
       (ruleV0_balance hv0)]
   refine ⟨fun h => h x, fun h y => ?_⟩
   by_cases hy : changePool m.destination = some y
