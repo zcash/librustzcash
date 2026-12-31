@@ -3241,8 +3241,8 @@ rows D9, D10, D12 and D15 ask.
 | D1 | The strategy takes the number of change outputs from the wallet metadata, and prices the transaction with that number. It lowers the number until each output is worth the minimum of the split policy, or until the number is one, and prices again if the number fell (`fees/common.rs:644-800`). If the proposal then breaks a limit, the selector does not ask for fewer change outputs. It starts the limited selection (`input_selection.rs:1741-1779,1936-1977`), and fails with the error of the limit if no scope gives a proposal within the limits. | The strategy lists the numbers that the split policy wants, highest first. The selector takes the first that is within the limits and admissible, each at its own mode fee (sections 8.4 and 8.6). In a split, each output is worth at least the greater of the minimum and the policy dust threshold, unless the dust action is `AllowDustChange`. |
 | D2 | `select_change_pool` chooses one value pool for the change. It takes the first value pool in which the account can receive change, from this order: the value pools with a spend or an output of positive value, as Orchard, Ironwood, Sapling; then the fallback value pool; then Orchard; then Sapling. If the account can receive change in none, it takes the first value pool with such a flow, or the fallback value pool. It moves Orchard change to Ironwood after a test against an estimate of the change, made with the fee of a transaction without change (`fees/common.rs:188-243,617-628`). | The shielded change of the attempt without a crossing stays in its value pool, if the account can receive change there (section 8.4). The shielded change of every other transaction that spends a note goes to an open value pool in which the account can receive change, which from NU8 is Ironwood. If the account can receive change in no open value pool, the shielded change goes to a source value pool in the first stage of closure in which the account can receive change. Without one, the change goes to a transparent change output, where sections 8.4 and 15.3 list one. Under `RequireTransparentChange` the strategy lists no shielded change mode, and the change is transparent. |
 | D3 | For a shielded spend, the strategy prices a transaction without change to test for insufficient funds, and prices it again with change (`fees/common.rs:603-753`). | A mode has one fee (principle 2, section 6.4). |
-| D4 | Under `AddDustToFee`, for a surplus below the policy dust threshold and at most `K`: without a change memo the transaction has no change output, and with one it has a change output of value zero. The proposal records the fee with change plus the surplus (`fees/common.rs:878-903`). The builder computes the fee from the fee rule, and returns `ChangeRequired` for a positive difference (`builder.rs:2096,2203-2204`). This was read in the code and has not been run. | Without a change memo, the transaction has no change output when the change output of the successor would hold less than its dust cutoff and the surplus `r` is at most `K` (section 15.3). It has none under every dust action when that change output would hold exactly 0 and `r` is at most `K`. With a change memo, the transaction has a change output of value zero when `r` is below the policy dust threshold and at most `K` (section 6.5). In both cases the proposal records `F + r`, where `F` is the mode fee of the change mode of the transaction, and the builder uses the recorded fee (section 8.5). For the same notes, a transaction for which both this design and the released strategy turn the leftover into fee pays the same total as today. Two differences concern a request without a change memo. The bound `K` is on the surplus without a change output, and not on the value that the change output would hold. A candidate that cannot pay for the change output can pass, where the released strategy returns `InsufficientFunds`. |
-| D5 | At NU8 a proposal can make a net deposit into Sapling. The builder rejects the transaction (`builder.rs:1583-1602`). This was read in the code and has not been run. | No payment goes to Sapling: a payment to an address without an eligible receiver is an error of the routing, before the search (section 6.1). Rule V2 rejects a candidate whose change would make the net deposit, during selection. |
+| D4 | Under `AddDustToFee`, for a surplus below the policy dust threshold and at most `K`: without a change memo the transaction has no change output, and with one it has a change output of value zero. The proposal records the fee with change plus the surplus (`fees/common.rs:878-903`). The builder computes the fee from the fee rule, and returns `ChangeRequired` for a positive difference (`builder.rs:2096,2203-2204`). A test at commit `f50034b452` confirms this, for Sapling and for Orchard notes, with a change memo and without one: the build fails with `ChangeRequired` and the surplus as its value. The build fails in the same way when the change is exactly zero and the strategy drops a change output that would have added a logical action: the recorded fee includes that action. #3422 reports both. | Without a change memo, the transaction has no change output when the change output of the successor would hold less than its dust cutoff and the surplus `r` is at most `K` (section 15.3). It has none under every dust action when that change output would hold exactly 0 and `r` is at most `K`. With a change memo, the transaction has a change output of value zero when `r` is below the policy dust threshold and at most `K` (section 6.5). In both cases the proposal records `F + r`, where `F` is the mode fee of the change mode of the transaction, and the builder uses the recorded fee (section 8.5). For the same notes, a transaction for which both this design and the released strategy turn the leftover into fee pays the same total as today. Two differences concern a request without a change memo. The bound `K` is on the surplus without a change output, and not on the value that the change output would hold. A candidate that cannot pay for the change output can pass, where the released strategy returns `InsufficientFunds`. |
+| D5 | At NU8 a proposal can make a net deposit into Sapling. The builder rejects the transaction (`builder.rs:1583-1602`). A test at commit `f50034b452` confirms this: with Sapling notes worth 99,000 zatoshis and Ironwood notes worth 21,000, the selector proposes a payment of 100,000 to a Sapling address, and the build fails with `SaplingPoolDeposit`. #3788 reports the case of a wallet with Ironwood notes alone. | No payment goes to Sapling: a payment to an address without an eligible receiver is an error of the routing, before the search (section 6.1). Rule V2 rejects a candidate whose change would make the net deposit, during selection. |
 | D6 | From NU6.3 the change goes to Orchard only if the transaction spends Orchard notes and the estimated change is less than their value. At NU8 the change goes to Sapling wherever `select_change_pool` puts it. | The change goes to a closed value pool in one case only: the account can receive change in no open value pool, and the closed value pool is a source in the first stage of closure (section 8.4). The attempt without a crossing has its payments in an open value pool, so any shielded change of that attempt goes to an open value pool. Rule V2 is stated for the whole surplus (section 6.6). That differs from a test of the actual outputs only under `AddDustToFee` with a change memo, for a positive surplus that the strategy adds to the fee. |
 | D7 | SQLite removes notes worth no more than the standard marginal fee. `compute_balance` accepts some such notes and reports others as `DustInputs`. | The search selects no note worth at most the floor of the caller's fee rule. After the search, the selector adds such notes as free inputs, where their spends do not raise the fee and an output of the transaction takes their value (section 10.6). `DustInputs` is not used for shielded notes. |
 | D8 | Outside the limited selection, with several value pools, the selector removes whole value pools that it does not need, and spends every selected note of the others (`input_selection.rs:1421-1468`). In the limited selection it spends every note that it selected in the current scope. | A transaction that crosses draws on the value pools in the pool order. It spends the notes of the earlier value pools, as many as the limits allow, and as few notes of the last value pool as the payouts need (section 10.4). |
@@ -3252,7 +3252,7 @@ rows D9, D10, D12 and D15 ask.
 | D12 | For a single note, the value pool ranks before the lock class. | The selector has no search for a single note (D11). For attempts, the lock class ranks before the value pool (section 10.1). |
 | D13 | A `SplitPolicy` without a minimum value derives one from the change and the wallet metadata (`fees.rs:624-634`). The public constructors build such a policy only with a target of one note, so no caller outside the crate can observe this. | A policy without a minimum value never splits the change (section 8.4). |
 | D14 | For a shortfall the failure is `InsufficientFunds`. Change in the dust gap under `Reject` is reported as `InsufficientFunds` too (`fees/common.rs:868-874`). After the limited selection, the failure is `InsufficientFunds` only if all candidate notes and the transparent inputs together are worth less than the requirement. Otherwise it is the error of the limit (`input_selection.rs:2161-2178`). | For a search without a result, the failure is a `SelectionFailure` with one of the reasons of section 10.8. A failed precondition is an error of the request (section 6.1). Other errors stay as they are. |
-| D15 | In the query that accumulates notes, the confirmations rule runs after SQLite has truncated the list by the running sum (section 4; read in the code, not reproduced). | Only qualifying notes count (section 9.2). |
+| D15 | In the query that accumulates notes, the confirmations rule runs after SQLite has truncated the list by the running sum (section 4). A test at commit `f50034b452` reproduces a failure: under the default confirmations policy, a wallet with an older note from outside that has 4 confirmations and a newer change note of 200,000 zatoshis with 3 reports 200,000 as spendable, and a payment of 50,000 fails with `InsufficientFunds`, while a payment of 100,000 succeeds. | Only qualifying notes count (section 9.2). |
 | D16 | The ZIP 218 limits apply where NU7 is active, and not before (`zip218.rs:44-46`). The selector checks them after each balanced selection and inside the limited selection (`input_selection.rs:1741-1753,1953-1964`). | The selector applies the ZIP 218 limits at every target height. |
 | D17 | The Ironwood bundle is unpadded when the transaction has one Orchard spend, no Ironwood spend, one Ironwood payment of a canonical denomination, at most one Orchard change output and no other change, at an anchor on the anchor grid (`fees/common.rs:513-532`). Sapling spends and other payouts do not matter. When the strategy records the padding, it counts the ephemeral output of ZIP 320 as change. When it prices the transaction, it does not. `Step::is_canonical_crossing` tests the same conditions and the fee. | The selector chooses no unpadded Ironwood bundle. With the default padding, every Ironwood bundle of a proposal has at least two actions (section 6.3). The caller can pass another padding (section 6.3). With the default padding, a payment that is a canonical crossing today has one more action, and pays for it unless the fee is fixed or the grace actions cover it. |
 | D18 | The strategy chooses the change mode for whatever notes the selector gives it. | The selector does not spend one more note to reach a more preferred change mode (section 8.6). |
@@ -3432,6 +3432,16 @@ claims.
 
 ### 14.1 Questions without a settled rule
 
+- **The wallet rule of ZIP 219 for a Sapling output** (sections 6.6 and 8.4). From NU8,
+  ZIP 219 requires that a wallet creates no transaction that has a Sapling output
+  together with an input from outside Sapling: a transparent input, or a note of
+  another value pool. This rule is stricter than the consensus rule, and this document
+  does not have it. The rules of section 8.4 give Sapling change in one case: the
+  account can receive change in no open value pool, and the transaction spends Sapling
+  notes. Such a transaction can also have transparent inputs, and the proposal then
+  breaks the rule of ZIP 219. The open question is the form of the rule here: a rule for
+  Sapling alone, or a rule for every value pool in the first stage of closure, by which
+  a transaction with an output in the value pool has no input from outside it.
 - **The note-management policy and the change strategy** (section 8.7). This document does
   not say whether the policy is a part of the change strategy or a value beside it, as in
   #3036.
@@ -6207,8 +6217,8 @@ ZIP 218 bounds.
 | Claim | Status |
 |---|---|
 | The four decisions of `compute_balance` (section 4) | Read in the code |
-| The builder computes the fee from the fee rule and rejects a surplus (D4) | Read in the code. Not run. |
-| The builder rejects a net Sapling deposit at NU8 (D5) | The check was read in the code. Not run. |
+| The builder computes the fee from the fee rule and rejects a surplus (D4) | Run on 2026-12-30 at commit `f50034b452`: the build fails with `ChangeRequired`. #3422 reports the defect. |
+| The builder rejects a net Sapling deposit at NU8 (D5) | Run on 2026-12-30 at commit `f50034b452`: the selector returns the proposal, and the build fails with `SaplingPoolDeposit`. |
 | The strict rule for every value pool in the first stage of closure (section 6.6) | A rule of this design. The wallet applies it to Orchard today. For Sapling the builder applies ZIP 219, which allows equal values. |
 | The rule of the second stage of closure (section 6.6) | A rule of this design. No consensus rule and no code implements it. zcash/zips#1582 is a draft; its description and its consensus rules were read on 2026-12-21. |
 | The strategy counts the ephemeral output as change when it records the padding (D17) | Read in the code (`fees/common.rs:513-532,912-959`). Not run. |
@@ -6229,26 +6239,31 @@ ZIP 218 bounds.
 | The default of the policy dust threshold, and what the strategy tests for transparent change (rows T13 and T14) | Read in the code (`fees/zip317.rs:185-195`, `fees/common.rs:851-877`). The search for a test of a P2PKH or P2SH payout covered `zcash_client_backend/src/fees`, `zcash_client_backend/src/data_api/wallet`, `zcash_primitives`, `zcash_transparent` and `zcash_keys`. |
 | The interface of the note-management policy of #3036 (section 8.7) | Read at commit `984303b1a8`: the description of #3036, and the types of its `note_management` module. The sweep code of its selector was not read. |
 
-### 17.2 Tasks before the implementation
+### 17.2 Claims about the released code that were run
 
-Each task runs a claim that was only read:
+Three claims of this document about the released code were run as tests, on 2026-12-30
+at commit `f50034b452`. Each test passes, so each claim holds there:
 
-1. A proposal under `AddDustToFee` with a positive surplus below the policy dust threshold: does
-   the builder return `ChangeRequired`?
-2. At NU8, Sapling notes worth 99,000 zatoshis and Ironwood notes worth 21,000, and a
-   payment of 100,000 to Sapling: does the selector return a proposal that the builder
-   rejects?
-3. A ZIP 320 payment together with one Ironwood payment of a canonical denomination,
-   funded by one Orchard note at an anchor on the anchor grid: do the recorded padding
-   and the fee disagree?
-4. A first try for a canonical crossing when storage can compute the Orchard anchor and
-   not the Ironwood anchor: does the build fail with `AnchorNotFound`?
-5. The query that accumulates notes up to a target: does a note that fails the
-   confirmations rule count toward the target (section 4)?
+1. A proposal under `AddDustToFee` with a positive surplus below the policy dust
+   threshold does not build: the builder returns `ChangeRequired` (row D4 of section 11).
+2. At NU8, with Sapling notes worth 99,000 zatoshis and Ironwood notes worth 21,000, the
+   selector returns a proposal for a payment of 100,000 to a Sapling address, and the
+   builder rejects it (row D5).
+3. In the query that accumulates notes up to a target, a note that fails the
+   confirmations rule counts toward the target, and a payment can fail although the
+   wallet holds enough spendable notes (section 4 and row D15). The note that fails the
+   rule must come before a spendable note in the order of the query. That needs a
+   policy whose number of confirmations for untrusted notes is greater than its number
+   for trusted notes, as the default policy has.
 
-Tasks 3 and 4 concern the canonical crossing of the released code. This design has no
-canonical crossing. The two tasks matter only for a fix of
-the released code before the overhaul.
+Two claims were not run. They concern the canonical crossing of the released code,
+which this design does not have, and matter only for a fix of the released code:
+
+- A ZIP 320 payment together with one Ironwood payment of a canonical denomination,
+  funded by one Orchard note at an anchor on the anchor grid: do the recorded padding
+  and the fee disagree?
+- A first try for a canonical crossing when storage can compute the Orchard anchor and
+  not the Ironwood anchor: does the build fail with `AnchorNotFound`?
 
 ### 17.3 The rules by which the builder counts
 
@@ -6312,6 +6327,9 @@ rows for Orchard and for Ironwood; a minimum of 0 counts as 1.
 - #3755: ZIP 233 amounts in the transfer API.
 - #3036, #3402, #2961: note management.
 - #1316: selection of notes worth no more than the marginal fee.
+- #3422: a proposal under `AddDustToFee` whose recorded fee the builder refuses (row D4
+  of section 11).
+- #3788, #3789: a Sapling output that notes of another value pool fund from NU8 (row D5).
 - zcash/zips#1582: a draft ZIP that closes Sapling and Orchard to the creation of notes.
 
 ## 19. A formal statement in Lean
