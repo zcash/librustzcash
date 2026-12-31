@@ -1527,9 +1527,9 @@ post-quantum outputs. The first two are what rule V3 needs for a value pool in t
 stage of closure. The notes of the value pool are the only source class exactly when it
 is the only source value pool and no transparent class is a source. The source value
 pools alone are not enough. An instance: the account can receive shielded change in
-Orchard alone, Orchard is in the first stage of closure, the policy is `ShieldChange`,
-and a payment to a transparent address has no change memo. A transaction that spends an
-Orchard note has the list "no change output" and then Orchard change. A transaction that
+Sapling alone, Sapling is in the first stage of closure, the policy is `ShieldChange`,
+and a payment to a transparent address has no change memo. A transaction that spends a
+Sapling note has the list "no change output" and then Sapling change. A transaction that
 spends the same note and a P2PKH output has the list "no change output" alone. The
 source value pools, `Crossing` and the split plan are the same for both.
 
@@ -1694,10 +1694,11 @@ pass the test of the range of section 10.1.
 
 The search uses the two consequences for eligible notes only, and an eligible note is
 worth more than the floor (section 3.1). The model of section 19 proves the second
-consequence also for a note worth exactly the floor, under two conditions of its own:
-the sum of the input totals of the larger candidate is within the range, and `mode_fee`
-returns a fee for the larger candidate. The test of section 10.1 and the requirement
-above give neither for such a note, because the note is not eligible.
+consequence also for a note worth exactly the floor, under one condition of its own:
+the sum of the input totals of the larger candidate is within the range. For the two fee
+rules of the model, `mode_fee` then returns a fee for the larger candidate: that candidate
+passes rule V0, so its mode fee is at most the sum of its input totals. The test of section
+10.1 does not give the condition for such a note, because the note is not eligible.
 
 **Why the rules give law S3.** The mode is fixed, so the source classes and the form of
 each bundle are fixed. One more spend adds at most one logical action to a bundle
@@ -1747,10 +1748,10 @@ outputs (row 3 of the table of section 15.3). Under
 no shielded change mode. Whether these rules give a shielded change mode is a fact of
 one transaction, and not of the account: a value pool in the first stage of closure
 is listed only for a transaction whose inputs are all notes of that value pool. An
-instance: the request has a payment, the account can receive shielded change in Orchard
-alone, Orchard is in the
-first stage of closure, and the transaction spends an Orchard note and has an input from
-outside Orchard.
+instance: the request has a payment, the account can receive shielded change in Sapling
+alone, Sapling is in the
+first stage of closure, and the transaction spends a Sapling note and has an input from
+outside Sapling.
 Without a change memo and without a coinbase input, its list is "no change output" and
 then one transparent change output under `TransparentChangeAllowed` and under
 `RequireTransparentChange`, if the account has that output, and "no change output" alone
@@ -3390,13 +3391,16 @@ limit refuses sets no second record.
    same request under another policy, which can have other sources and
    another report. The fact is about the transaction of that candidate, and not about
    the request or the account. Another attempt of the same request can have a list
-   with a change output: with `ShieldChange`, a change receiver in Orchard alone,
-   Orchard in the first stage of closure, an Ironwood note of 30,000, an Orchard note
-   of 5,000, a payment of 20,000 in Ironwood and a fee of 1,000, the record is from
-   the attempt with the Ironwood note alone, whose list has no change output, and the
-   attempt with the Orchard note alone lists Orchard change. The Orchard note alone is
+   with a change output. An instance: `PreferUnlocked`, `ShieldChange`, a shielded change
+   receiver in Sapling alone, Sapling in the first stage of closure, an admitted-locked
+   P2PKH output of 30,000, an unlocked Sapling note of 5,000, a payment of 20,000 to an
+   Ironwood recipient outside the account, a fixed fee of 1,000, no change memo and no
+   other spendable input. The record is from the evaluation of the P2PKH output alone, whose
+   list has no
+   change output, and the attempt with the Sapling note alone lists Sapling change. The
+   Sapling note alone is
    worth less than the payment and the fee, and fails rule V0. The attempt with the two
-   notes has two source classes, so its list has no change output either (section 8.4).
+   inputs has two source classes, so its list has no change output either (section 8.4).
    If the list has a change output, the candidate failed the balance test in
    every change mode with one: the inputs do not pay for the output, or the change breaks
    rule V2 in its value pool. That holds because the strategies of the repository
@@ -3803,6 +3807,11 @@ section 17.1.
   the other attempts of its group, after them, or after the attempts of every group. A
   place before the others changes which notes a payment spends when both kinds of attempt
   have a result.
+- **The report "closed value pool"** (section 10.8, reason 3). With the standard ZIP 317
+  rule, no request that passes its checks gets this report (section 14.3). The open question
+  is whether the selector keeps the reason for the fee rules that can give a fee of zero.
+  Without the reason, the selector needs another report for the requests that get it: the
+  argument of section 10.8 that one of the reasons always applies uses reason 3.
 - **The note-management policy and the change strategy** (section 8.7). This document does
   not say whether the policy is a part of the change strategy or a value beside it, as in
   #3036.
@@ -4186,19 +4195,19 @@ costs.
 
   Each case is about one group. If every group has one of the two cases, the request can
   fail although the notes of that value pool alone would pay. An instance: `ShieldChange`,
-  no change memo, no ZIP 233 amount, a change receiver in Orchard alone, Orchard in the
+  no change memo, no ZIP 233 amount, a shielded change receiver in Sapling alone, Sapling in the
   first stage of closure, a fixed fee of 1,000 and a transparent payment of 20,000. The
-  wallet has an Orchard note of 50,000 and a P2PKH output of 5,000, both unlocked, and no
-  other spendable input. The spend policy permits both. The cap of Orchard is at least 1,
+  wallet has a Sapling note of 50,000 and a P2PKH output of 5,000, both unlocked, and no
+  other spendable input. The spend policy permits both. The cap of Sapling is at least 1,
   the byte budget has room for the P2PKH input, no layout of the instance breaks a limit,
   and the policy dust threshold is at most 29,000. The P2PKH output alone is 16,000 short.
   The note and the P2PKH output together leave 34,000, and the list for the two inputs has
   no change output. The report is "the surplus has no destination", with the surplus
-  34,000. The note alone would pay, with Orchard change of 29,000. Under
+  34,000. The note alone would pay, with Sapling change of 29,000. Under
   `TransparentChangeAllowed` and with a P2PKH change receiver, the request has a proposal
   with P2PKH change of 34,000. The groups matter: with `PreferUnlocked` and the P2PKH
-  output admitted-locked, the first group has the Orchard note alone, and the request has
-  a proposal with Orchard change of 29,000. Section 14.1 has the question whether the
+  output admitted-locked, the first group has the Sapling note alone, and the request has
+  a proposal with Sapling change of 29,000. Section 14.1 has the question whether the
   selector makes a further attempt.
 - **The Sapling bundle can show that a value pool other than Sapling funds the
   transaction** (section 6.6). An observer cannot tell a dummy spend of an Orchard or an
@@ -4208,6 +4217,33 @@ costs.
   transparent input shows that it spends an Orchard or an Ironwood note too. The
   requirement of ZIP 219 has this effect for every wallet that follows it and otherwise
   builds the default form.
+- **The report "closed value pool" needs a fee of zero** (section 10.8, reason 3). Take a
+  request that passes its checks. The selector gives this report only if the payouts plus
+  the ZIP 233 amount are worth zero, and the mode fee of the reported call is zero too. Call
+  the fee that a fee rule gives for a transaction without a logical action the **minimum
+  fee** of the rule. No fee of the rule is less, also when no transaction has so few logical
+  actions. If
+  the minimum fee is positive, the selector never gives this report. The minimum fee of the
+  standard ZIP 317 rule is positive (`zip317::minimum_fee`): 2,000 zatoshis from the fee
+  reduction of ZIP 2009, and 10,000 zatoshis before it. The candidate of the reported call
+  has a note, so its transaction has a logical action. Under a ZIP 317 rule with other
+  parameters the report therefore needs a marginal fee of zero, and under the rule with a
+  fixed fee it needs a fixed fee of zero.
+
+  A fee of zero is not enough. With the lists of section 15.3 and the two fee rules of the
+  repository, the caller must also have given a change memo, or the request must pay nothing
+  (section 3.1). In every other case the list starts with "no change output". The all-notes
+  call for that change mode then covers the payouts, so a reason that comes earlier in the
+  order of section 10.8 applies, or the search has a result. An instance of the report: an
+  account that can receive shielded change in Sapling alone pays the value zero to an
+  Ironwood recipient outside the account. The policy is `ShieldChange`, the caller gives a
+  change memo and no policy dust threshold, the ZIP 233 amount is zero, and the fixed fee is
+  zero. Sapling is usable, permitted and in the first stage of closure, and Ironwood is
+  usable and open. One unlocked Sapling note of 20,000 is the only spendable input. No policy
+  gives a split plan or a sweep plan, and no layout of the instance breaks a limit. The
+  only listed change mode is Sapling change, which would hold the whole 20,000. With a
+  payment of 1 the request has a proposal with Sapling change of 19,999. Section 14.1 has the
+  question whether the selector keeps the report.
 - **"Insufficient funds" with the sum 0 for a wallet that has funds** (section 15.4). With
   a change memo, the strategy can list no change mode for the last set of transparent
   inputs and its attempts, although it lists one for another potential source set. If the
@@ -4224,48 +4260,28 @@ costs.
 
 ### 14.4 Where the Lean model differs from this document
 
-- **The rule of the first stage of closure** (sections 6.6, 6.8 and 8.4). The model has
-  the first part of the rule and not the second. In the model, the rule for the state
-  `firstStage` (`Closure.Rule`) is a condition on the value of the outputs and on the value
-  of the spends in one value pool. It has no condition on the other inputs. Four
-  differences follow:
-  - *Rule V2* (`RuleV2.lean`). Form 1 of the model has no condition on the other inputs
-    (`ruleV2At_form1_iff`). Form 3 of the model has a condition on the input totals. Let
-    the change go to `X`, let the input total of the notes of `X` be positive, and let the
-    input totals sum to `P` plus the mode fee plus the surplus. Then rule V2 of the model
-    holds at `X` exactly when the input totals of the
-    input classes other than the notes of `X` sum to less than `E_X`
-    (`ruleV2At_forms2and3_iff`). The statement is about `X` alone, and rule V2 can fail at
-    another value pool. In this document rule V2 fails in form 3.
-  - *The lists of section 8.4.* When the account can receive change in no open value pool,
-    the model starts from every source value pool in the first stage of closure in which
-    the account can receive change, also beside another source class
-    (`ChangeStrategy.generalPools`). A strategy of the model lists shielded change in these
-    value pools, unless its policy is `RequireTransparentChange`. The guarantee of the model
-    for a listed value pool in the
-    first stage asks only that the value pool is a source (`ListedFirstStageSource`). A
-    strategy of the model cannot have the list of this document in every case. The strategy
-    receives a `SourceSummary`, which does not say whether a legacy output that is not a
-    coinbase output is a source.
-  - *Lower-bound modes.* In the model, a change mode with a change output is not a
-    lower-bound mode if its change goes to a value pool in the first stage of closure and
-    another value pool is a source (`LowerBoundModeOn`).
-  - *The report "closed value pool".* The model proves for the reported call that `P` plus
-    the mode fee is at most the sum of the input totals of the other input classes
-    (`ClosedEntryFacts`). In this document that sum is 0 (section 10.8, reason 3).
-
-  The two sets of rules agree in two cases. Take a strategy of this document and the
-  strategy of the model with the same settings. Take a request that both can represent,
-  with a payout or a ZIP 233 amount above zero and without a payment in a closed value
-  pool. Take one
-  attempt with one set of transparent inputs. The two strategies list the same change modes
-  for the attempt, and rule V2 holds for the same candidates, in each of these cases:
-  - the account can receive change in an open value pool;
-  - the notes of one value pool are the only source class of the attempt.
-
-  The agreement is about one attempt. An earlier attempt of the same request can be in
-  neither case, and the search can then have another result. The agreement does not cover
-  the mode fee and the limits (the next entry). These comparisons have no Lean proof.
+- **Two cases of the first stage of closure that no attempt of a request that passes its
+  checks reaches** (sections 6.6 and 8.4). The model has both parts of the rule of the first
+  stage (`Closure.Rule`). In two cases its definitions cover more than this document
+  describes:
+  - *A transaction without any input.* Let `X` be a value pool in the first stage of closure.
+    The two parts of the rule in section 6.6 and rule V2 of the model agree on such a
+    transaction. The three forms of section 6.6 do not always agree. Let the change go to `X`,
+    and let the payments in `X` and the whole surplus be worth zero. Rule V2 of the model
+    holds at `X`. Neither form 2 nor form 3 applies, because the transaction has no source
+    class. Let the change go elsewhere, and let `X` have a payment of the value zero. Rule V2
+    of the model holds at `X` again. Form 1 applies, and its condition fails, because it asks
+    for the notes of `X` as the only source class. Every candidate of an attempt has an
+    input.
+  - *The value pools of the change for an attempt without a crossing.* The first rule of
+    section 8.4 is for an open value pool, because the value pool of the payments is open.
+    The model defines the value pools of the shielded change for this kind of attempt
+    (`paymentPool`) for a closed value pool too (`ChangeStrategy.changePools`). It leaves out
+    a value pool in the first stage of closure whose notes are not the only source class
+    (`ChangeStrategy.sourcePools`). If the request passes its checks, the source value pool
+    of the attempt is open. The strategy of the model (`ChangeStrategy`) then gives the value
+    pools of section 8.4. The theorems about a fixed context are also about lists that no
+    such strategy gives.
 - **The form of a Sapling bundle in the first stage of closure** (sections 6.3, 6.6 and
   17.3). The layout of a bundle in the model has the closure state of the value pool as an
   argument, and not the other inputs of the transaction (`BundleLayout.ofCounts`,
@@ -4308,8 +4324,8 @@ costs.
   and keeps the test and the search of the model, compares with neither of the two sets of
   rules.
 - **"No change output" for a request that pays nothing** (section 15.3). The model lists
-  "no change output" for every payment without a change memo (`ChangeStrategy.modes`), also
-  for a request that pays nothing.
+  "no change output" for every payment without a change memo (`SearchContext.withStrategy`),
+  also for a request that pays nothing.
 - **Two input sizes for each kind of transparent output** (section 15.1). The model has at
   most two input sizes for legacy outputs and two for post-quantum outputs. The class of a
   transparent change output takes one of the two, also when the wallet has no output of
@@ -5124,8 +5140,9 @@ output that the strategy can list; row 2 under `RequireTransparentChange`; rows 
 In each of these cases the list is empty if the request pays nothing.
 With a change memo, each of the rows 2 to 5 can give an empty list, and row 4 always
 does: a transparent change output cannot carry a memo. The formal statement of section 19
-has the rows of the table,
-with a list of shielded change modes of its own (section 14.4).
+has the rows of the table. It differs from them for a request that pays nothing: it lists
+"no change output" for such a request too (section 14.4). It takes a list with splits as
+given (section 19).
 
 The three policies are ordered: never transparent, transparent only when no shielded
 change mode exists, always transparent. Each says where the change goes if the
@@ -5135,19 +5152,19 @@ each value must give a usable answer for an account with
 shielded keys, for an account without them, such as a ZIP 48 multisig account, and
 for an account whose value pools have closed. Row 3 does: the change of a transaction is shielded if section 8.4 lists a shielded
 change mode for that transaction, and transparent if it lists none. The test is of one
-transaction, and not of the account or of the request. Instance: an account whose only shielded change receiver is in Orchard and which
-has a P2PKH change receiver, Orchard in the first stage of closure, an Orchard note of
+transaction, and not of the account or of the request. Instance: an account whose only shielded change receiver is in Sapling and which
+has a P2PKH change receiver, Sapling in the first stage of closure, a Sapling note of
 50,000, a P2PKH output of 50,000, a transparent payment of 20,000 and a fixed fee of 1,000. There
 is no change memo and no other spendable input. The note and the output are both unlocked,
-and the spend policy permits both. Orchard is usable and has a cap of at least 1, the byte
+and the spend policy permits both. Sapling is usable and has a cap of at least 1, the byte
 budget has room for the P2PKH input, no layout of the instance breaks a limit, and the
 policy dust threshold is at most 29,000. The selector takes the P2PKH output first. A
-transaction that spends no Orchard note has no shielded change mode, so the proposal
-has P2PKH change of 29,000, although the note alone could pay with Orchard change.
+transaction that spends no Sapling note has no shielded change mode, so the proposal
+has P2PKH change of 29,000, although the note alone could pay with Sapling change.
 Under `ShieldChange` the same request has no proposal: the report is a surplus of
 29,000 without a destination, which is a failure and no error of the request. The group of
 lock classes matters: with `PreferUnlocked` and the P2PKH output admitted-locked, the first
-group has the Orchard note alone, and the proposal has Orchard change of 29,000 under both
+group has the Sapling note alone, and the proposal has Sapling change of 29,000 under both
 policies. The proposal names the value pool of each change output, so an
 application can show that the change of a transaction is transparent. Row 5 is for a
 caller who wants the request to fail in that case, and row 4 for a caller who holds transparent
@@ -6785,7 +6802,7 @@ while the Ironwood bundle has more actions than spends.
 | The builder computes the fee from the fee rule and rejects a surplus (D4) | Run on 2026-12-30 at commit `f50034b452`: the build fails with `ChangeRequired`. #3422 reports the defect. |
 | The builder rejects a net Sapling deposit at NU8 (D5) | Run on 2026-12-30 at commit `f50034b452`: the selector returns the proposal, and the build fails with `SaplingPoolDeposit`. |
 | The strict rule for the value of the outputs in every value pool in the first stage of closure (section 6.6, the first part of the rule) | A rule of this design. The wallet applies it to Orchard today. For Sapling the builder applies ZIP 219, which allows equal values. |
-| No input from outside a value pool in the first stage of closure, for a transaction with an output there (section 6.6, the second part of the rule) | ZIP 219, read on 2026-12-30 (section "Requirements for wallets and node software"), has this requirement for Sapling from NU8. For every other value pool it is a rule of this design. None of the three places of row D29 implements it (read in the code on 2026-12-30). The Lean model does not have it (section 14.4). |
+| No input from outside a value pool in the first stage of closure, for a transaction with an output there (section 6.6, the second part of the rule) | ZIP 219, read on 2026-12-30 (section "Requirements for wallets and node software"), has this requirement for Sapling from NU8. For every other value pool it is a rule of this design. None of the three places of row D29 implements it (read in the code on 2026-12-30). The Lean model has it (`Closure.Rule`). |
 | The form of a Sapling bundle in the first stage of closure beside an input from outside Sapling (section 6.6) | It follows from the same requirement of ZIP 219, which covers the Output description of a dummy output. No release implements it. zcash/librustzcash#3912 does; its code and its description were read on 2026-12-31. Its description reports tests that build such transactions. They were not run for this document. |
 | The rule of the second stage of closure (section 6.6) | A rule of this design. No consensus rule has it, and no release implements it. zcash/zips#1582 is a draft; its description and its consensus rules were read on 2026-12-21. zcash/librustzcash#3912 builds the bundles of this stage. |
 | A transaction without an output (section 10.8) | The rules for version 5 and from version 6 were read in the source of the protocol specification (section "Transaction Consensus Rules"), on 2026-12-31. That a positive ZIP 233 amount is enough in version 7 was read on the same day in the code of `TransactionData::check_v7_consensus_rules` alone. ZIP 248 was not read. That no proposal is such a transaction is argued in section 10.8. |
@@ -6796,10 +6813,10 @@ while the Ironwood bundle has more actions than spends.
 | The consensus rule for Orchard allows equality (section 6.6) | Read on 2026-12-30 in the source of the protocol specification (section "Transaction Consensus Rules": from NU6.3 the Orchard value balance must be nonnegative) and in ZIP 2006. |
 | The rules of section 17.3, on which the cap of section 6.3 relies | Read on 2026-12-21 in `orchard` 0.17.0, `sapling-crypto` 0.10.0 and this repository at commit `efa723621b`. The four rows for the default forms are confirmed. The row for a Sapling bundle without Output descriptions was read on 2026-12-31 in zcash/sapling-crypto#261 (`Padding::bundle_counts`). Nothing was run. |
 | Property B2 (section 6.3) | It follows from the rules of section 17.3, for the size estimate. The Lean model proves it for the numbers of actions of its layout function, which has its own form of a Sapling bundle in the first stage of closure (section 14.4), and assumes it for the size estimate (section 19). To be tested against the builder (section 12). |
-| The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for the rules with its own form of rule V2 and its own definition of a lower-bound mode (section 14.4), for input totals that are equal in the transparent classes, and laws S1 and S3 for the ZIP 317 rule and for the fixed rule (section 19). To be tested (section 12). |
+| The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for these rules, also for input totals that differ in the transparent classes. It proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule, with its own layout function (sections 14.4 and 19). To be tested (section 12). |
 | Law S4 | To be tested (section 12). |
-| The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names, and with its own definition of a lower-bound mode (section 14.4). |
-| The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, except for a part of reason 3 (sections 14.4 and 19). |
+| The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. |
+| The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, under the hypotheses that section 19 names. |
 | Among the numbers of free inputs of a class for which the fee rule returns a fee, those with a mode fee of at most `F` come first. For the two fee rules of the repository they are all the numbers from 0 to a greatest number (section 10.6) | Argued in section 10.6, from law S1 for one set of source classes. The Lean model does not prove it. The model proves a statement about numbers with a mode fee equal to `F`, for its own layout and its two fee rules (section 14.4). |
 | The storage contract can be implemented in SQLite | Assessed, not shown. The method of section 9.1 is new, and section 15.9 lists the queries that have no design. |
 | The cost bounds of section 10.4 | Computed. Not measured. |
@@ -6955,9 +6972,10 @@ candidates in which each candidate is the one before plus one eligible note, in 
 pool that is already a source. Along that chain "sufficient" is monotone (the second
 consequence of section 8.3), so a binary search finds the first sufficient candidate.
 Along the same chain "within the limits" is monotone in the other direction (property
-B2). By the rules of this document, every mode with a change output is a lower-bound mode
-(section 6.8). The definition of the model is narrower (section 14.4), and the model needs
-it: in the model, one more note in another source value pool can break form 3 of rule V2.
+B2). Every mode with a change output is a lower-bound mode (section 6.8), in this document
+and in the model. The model has no name of its own for a lower-bound mode: its theorems use
+the proposition that the change mode has a change output (`ChangeMode.HasChangeOutput`). A
+sufficient candidate can occur only in such a mode (`Sufficient.hasChangeOutput`).
 
 **Definitions.**
 
@@ -6987,41 +7005,55 @@ not fall when a bundle gains a spend or a real output. The model
 proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule. In the place of law
 S4 and of the guarantees of section 8.4, the model has conditions on the list of change
 modes of a strategy and on the context. The condition of the model for a value pool in the
-first stage of closure is weaker than section 8.4: the value pool must be a source, and need
-not be the only source class (section 14.4). The list of a strategy with a split plan is an
+first stage of closure is that of section 8.4: a strategy lists the value pool only if its
+notes are the only source class (`RuleContext.ListedFirstStageOnlySource`). The list of a
+strategy with a split plan is an
 input: the model does not prove that an implementation of a policy produces a correct
 list. What the model proves about free inputs is for its own layout, its two fee rules and
 its test for an equal mode fee (section 14.4). It is no proof of the rule of section 10.6.
 Law S2 is not a hypothesis, because theorem 1 proves it. The requirement of purity
 needs no statement, because a Lean function is pure.
 
-**Theorems.** The theorems are about the rules as the model has them. "Rule V2" and
-"lower-bound mode" have the meaning of the model here, which section 14.4 compares with
-this document.
+**Theorems.** The theorems are about the rules as the model has them, with the differences
+that section 14.4 lists. "Rule V2" and "lower-bound mode" have the meaning of sections 6.6
+and 6.8.
 
-1. The rules of section 6 satisfy law S2, for input totals that are equal in the
-   transparent classes. The proof and section 6.8 share one idea: with fixed spend counts,
-   greater input totals raise the surplus and break no condition. They differ in the step
-   for form 3 of rule V2. In the model, form 3 beside transparent inputs is a condition on
-   an input total that does not change. In section 6.8, a mode with form 3 has no sufficient
-   candidate.
-2. The dominance lemma of section 6.9, for candidates that consist of eligible notes
-   of an attempt, when the inputs of the request pass the test of the range
-   (section 10.1).
+1. The rules of section 6 satisfy law S2 (`sufficient_of_totals_le`). Let two candidates
+   have the same spend counts, and let each input total of the second be at least that of the
+   first, in the transparent classes too. Let the spend
+   counts and the input totals of each candidate agree, and let the input totals of the second
+   sum within the range. If the first candidate is sufficient in a mode, then the second is
+   sufficient in that mode. The theorem has no hypothesis on the change mode, because a
+   candidate is sufficient only in a mode with a change output. It has none on the list of
+   change modes beyond rule V3, which is a part of "sufficient". The proof follows section
+   6.8: a candidate that passes rule V2 with change in a value pool in the first stage of
+   closure has no input from outside that value pool.
+2. The dominance lemma of section 6.9 (`MostValuableArrangement.dominance`), for candidates
+   that consist of eligible notes of an attempt beside the fixed transparent inputs. The
+   hypothesis on the range is that all these notes and the fixed transparent inputs together
+   are worth at most `MAX_MONEY`. The test of the range gives that (section 10.1). The
+   conclusion has both parts of the lemma: the most-valuable candidate is sufficient, and the
+   two candidates are within the limits together.
 3. The least count of section 10.4, for the most-valuable candidates of a listed
    lower-bound mode with one change output, under the same condition on the range. The
    search can also find that no count is sufficient. For a count that it returns: the binary search returns the least sufficient
    count, and that count is within the limits whenever a sufficient candidate of the
    same attempt, within the limits in the same mode, has the same earlier counts and a
-   count of the last value pool in the range of the search. The theorem is about the
+   count of the last value pool from 1 to the greatest count of the search. This statement on
+   the limits (`MostValuableArrangement.leastCount_family`) has three more hypotheses: the
+   size estimate does not fall when the numbers of the layout grow, the mode fees are those
+   of the fee rule, and the notes are eligible for the floor of that fee rule. For the range
+   of the wallet, which ends at the cap, the size estimate must be valid in the sense of
+   theorem 4 (`MostValuableArrangement.leastCount_family_cap`). The theorem is about the
    search without an error of the fee rule. Theorem 4 treats the search that ends with
    such an error. The least count that covers the payouts in "no change output" (section
    10.4) is a second definition, with statements of its own.
 4. Soundness and completeness of the selector, for an executable definition of the search
    of section 10. Both need that the lists agree with one view of the wallet. Soundness:
    every result is within the limits and admissible. Completeness has further hypotheses.
-   The context has the guarantees that the model requires of it
-   (`SearchContext.Guarantees`). The size estimate is valid: it is monotone in the numbers
+   The conditions on the list of change modes and on the context
+   (`SearchContext.Guarantees`) are not among them. The size estimate is valid: it is
+   monotone in the numbers
    of the layout, it covers the spends of each value pool, and it counts a positive number
    of bytes for each spend. The request passes its checks and the test of the range. Some
    selection of notes of an attempt, with a note of each source value pool of the attempt,
@@ -7033,12 +7065,17 @@ this document.
    that the search over the sets of transparent outputs is complete (section 15.4).
 5. The claims of section 10.8 about the reasons. For a request that reports a reason,
    the model proves what section 10.8 says of the reported candidate and of the reported
-   values, with one exception. For reason 3 the model does not prove that `P` plus the mode
-   fee is 0. It proves that this sum is at most the sum of the input totals of the input
-   classes other than the notes of the reported value pool. For the case in which that
-   value pool is the only source value pool, the model proves that rule V2 fails for
-   every selection of notes of the attempt that passes rule V0.
-   These proofs need that the lists agree with one view of the wallet. They use
+   values. For reason 3, let the lists agree with one view of the wallet, let the size
+   estimate be valid, and let the context have the guarantees (`SearchContext.Guarantees`).
+   The model then proves three facts about the reported call
+   (`SearchContext.ClosedEntryFacts`). The notes of the reported value pool are the only
+   source class. `P` plus the mode fee is 0. Rule V2 fails at that value pool for every
+   selection of eligible notes of the attempt that contains a note of the reported value
+   pool. Under the same three hypotheses the model proves that
+   the fee rule of a request with this report has the minimum fee 0
+   (`SearchContext.minimumFee_eq_zero_of_closedValuePool`, section 14.3).
+   The proofs for the other reasons also need that the lists agree with one view of the
+   wallet. They use
    the guarantees of the context and a valid size estimate where a claim requires them.
    They do not need a selection that is sufficient. The model also proves the promise
    of reason 1 under the conditions of section 10.8. It promises no retry without those
@@ -7096,8 +7133,8 @@ summary:
 - The model has an error of a fee rule without the value of the error.
 - The model has at most two input sizes for each kind of transparent output, and no
   proof of the claim of section 15.4 for one legacy class (section 14.4).
-- The model does not have the second part of the rule of the first stage of closure, and
-  it has no Sapling bundle without outputs in that stage (section 14.4).
+- The model has no Sapling bundle without outputs in the first stage of closure
+  (section 14.4).
 - The model does not have the test of section 10.6 for free inputs, a mode fee of at most
   that of the unswept proposal (section 14.4).
 
