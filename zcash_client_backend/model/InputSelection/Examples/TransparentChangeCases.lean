@@ -1,5 +1,5 @@
 import InputSelection.BalanceErrors
-import InputSelection.LowerBound
+import InputSelection.AdmissibleFacts
 import InputSelection.Examples.Fixtures
 import InputSelection.Examples.SettingsFixtures
 import InputSelection.Examples.TransparentFixtures
@@ -135,7 +135,7 @@ example :
         (countsAt p2pkh 1) = 4_000 := by
   decide
 
-/-! ## Rule V3, lower-bound modes and the balance function -/
+/-! ## Rule V3 and the balance function -/
 
 /-- Rule V3 for transparent change is membership of the change mode in the list, with the size of
 the change output and the input class: with `twoPaymentsContext`, rule V3 holds for the listed P2PKH
@@ -147,12 +147,6 @@ example (c : Candidate) :
   ⟨(by decide : p2pkhMode.withoutSplit ∈ [p2pkhMode]),
     (by decide : (ChangeMode.transparent p2shChange).withoutSplit ∉ [p2pkhMode]),
     (by decide : ironwoodOne.withoutSplit ∉ [p2pkhMode])⟩
-
-/-- Transparent change is a lower-bound mode, whatever the closure states and the source value
-pools. -/
-example (closures : PoolClosures) (sources : PoolSet) :
-    LowerBoundModeOn closures sources p2pkhMode :=
-  ⟨trivial, fun _ h => (nomatch h)⟩
 
 /-- The balance function with transparent change. One Ironwood note pays the payouts of 50,000 and
 the fee 3,000 with the policy dust threshold 5,000 under `reject`. With 58,000 the change output is

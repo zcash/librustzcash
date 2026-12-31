@@ -388,21 +388,6 @@ theorem outputValueIn_le_of_change_le (po : Payouts) (dest : ChangeDestination)
   unfold outputValueIn
   split <;> omega
 
-/-- The value identity for the value pool of the shielded change. Let the balance equation
-`sumClasses t = po.total + fee + r` hold, and let the change go to `x`. Then
-`po.outputValueIn dest r x + po.outflowExcept fee x` equals
-`t (.notes x) + sumClassesExcept t (.notes x)`. The identity holds for every input total and
-involves no closure state. -/
-theorem outputValueIn_add_outflowExcept {po : Payouts} {t : InputTotals}
-    {dest : ChangeDestination} {fee r : Nat} {x : Pool}
-    (hbalance : sumClasses t = po.total + fee + r) (hdest : changePool dest = some x) :
-    po.outputValueIn dest r x + po.outflowExcept fee x =
-      t (.notes x) + sumClassesExcept t (.notes x) := by
-  have hsum := sumClasses_eq_add_sumClassesExcept t (.notes x)
-  have hout := po.outflowExcept_add_paymentValue fee x
-  rw [outputValueIn_self hdest]
-  omega
-
 end Payouts
 
 end InputSelection

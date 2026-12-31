@@ -15,9 +15,9 @@ reduces under `decide`.
 The examples of the module:
 
 * "change would be dust": the same request with the dust action `allowDustChange` has a result; two
-  change modes with the same values of the report, each a lower-bound mode; the theorem about a
-  request with the dust action `allowDustChange` instantiated on the lists of a view; and a request
-  with the closure states changed as well as the dust action, which has no result;
+  change modes with the same values of the report; the theorem about a request with the dust action
+  `allowDustChange` instantiated on the lists of a view; and a request with the closure states
+  changed as well as the dust action, which has no result;
 * the theorem that no report is a failure without a reason, instantiated on the lists of a view.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
@@ -41,7 +41,7 @@ def dustIronwoodSearch : SearchContext :=
   { requestSearch with policy := .exclude }
 
 /-- The fixed context `dustIronwoodSearch` has the guarantees, by `decide`. -/
-theorem dustIronwoodSearch_guarantees : dustIronwoodSearch.Guarantees where
+example : dustIronwoodSearch.Guarantees where
   rules := fun k => by cases k <;> decide
   baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
@@ -105,10 +105,8 @@ def twoModeCandidate : Candidate :=
 attempt with Sapling and Ironwood, the candidate of both notes fails rule V1 with the surplus 2,000
 below the policy dust threshold 5,000, with change in Sapling and with change in Ironwood. The
 wallet records the change mode with change in Sapling, the first in the order of the strategy, and
-the report is "change would be dust" with the surplus 2,000 and the change threshold 5,000. Every
-value pool is open, so each of the two change modes is a lower-bound mode for the attempt. The claim
-about a request with the dust action `allowDustChange` has this hypothesis for the change mode of
-the record. That request has a result. -/
+the report is "change would be dust" with the surplus 2,000 and the change threshold 5,000. The
+request with the dust action `allowDustChange` has a result. -/
 example :
     twoModeDustSearch.runRequestReport twoModeLists =
         .ok (.failure (some (.changeWouldBeDust (zat 2_000) (some (zat 5_000))))) ∧
@@ -119,8 +117,6 @@ example :
         .fails (.changeBelowThreshold (zat 2_000)) ∧
       twoModeDustSearch.balanceCall generalSaplingIronwood twoModeCandidate ironwoodOne =
         .fails (.changeBelowThreshold (zat 2_000)) ∧
-      twoModeDustSearch.LowerBoundModeFor generalSaplingIronwood saplingOne ∧
-      twoModeDustSearch.LowerBoundModeFor generalSaplingIronwood ironwoodOne ∧
       (twoModeDustSearch.withDustAction .allowDustChange).runRequestReport twoModeLists =
         .ok (.result
           { attempt := generalSaplingIronwood,
@@ -151,22 +147,20 @@ theorem dustView_agreesWith :
 the view. The selection of the note in the attempt `payIronwood` passes the limit test with change
 in Ironwood, and is sufficient there with the dust action `allowDustChange`. So the function for a
 request for `dustAllowedSearch` on the same lists returns a result or an error that ends the search,
-by `SearchContext.runRequest_allowDustChange`. The attempt has one source value pool, and the
-hypothesis about a lower-bound mode concerns an attempt with two or more source value pools, so it
-holds trivially. -/
+by `SearchContext.runRequest_allowDustChange`. -/
 example :
     ∃ r, dustAllowedSearch.runRequest (dustView.searchLists dustIronwoodSearch.params) = .ok r ∧
       r.outcome ≠ .noResult :=
   (SearchContext.runRequest_allowDustChange (m := ironwoodOne)
     (s := (dustView.attemptEligible dustIronwoodSearch.params.floor payIronwood.sources
       payIronwood.locks).allNotes)
-    dustIronwoodSearch_guarantees (by decide) dustView_agreesWith
+    (by decide) dustView_agreesWith
     ((SearchContext.passesRange_iff_of_agreesWith dustView_agreesWith).mpr (by decide))
     (partialContext_validEstimate stylesFromNU6_3)
     ((SearchContext.mem_attempts_iff_of_agreesWith dustView_agreesWith payIronwood).mpr
       (.paymentPool (r := { locks := payIronwood.locks, outputs := [], withNotes := true })
         (by decide) rfl rfl (by decide) (by decide) (by decide)))
-    (by decide) (by decide) (by decide) (by decide) (fun h => absurd h (by decide))).1
+    (by decide) (by decide) (by decide) (by decide)).1
 
 /-- The fixed context `requestSearch` with one payment of the value zero in Sapling, the dust action
 `reject` with the policy dust threshold 2, the account able to receive change in Ironwood alone, the

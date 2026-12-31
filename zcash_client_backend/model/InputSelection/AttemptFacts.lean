@@ -302,11 +302,11 @@ theorem totalValue_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
 
 /-- The least count that the wallet computes from the lists, for an attempt of the list.
 
-Hypotheses: the lists `lists` agree with the view and pass the test of the range; `a` is an
-attempt of the list; the size estimate of the layout context of the fixed context satisfies
+Hypotheses: the lists `lists` agree with the view and pass the test of the range; `a` is an attempt
+of the list; the size estimate of the layout context of the fixed context satisfies
 `LayoutContext.ValidEstimate`; and the selection `s` of the eligible notes of `a`, with the note
-counts `Fun.update n x b` and `1 ≤ b`, is sufficient and within the limits in `m`, a lower-bound
-mode for its candidate, in the rule context of `a`.
+counts `Fun.update n x b` and `1 ≤ b`, is sufficient and within the limits in `m`, in the rule
+context of `a`.
 
 Conclusion: the conclusion of `WalletView.valueLeastCount_cap_of_agreeOn` for the parameters of
 the call, the rule context of `a`, the layout context, the fee rule and the limits of the fixed
@@ -316,7 +316,7 @@ theorem valueLeastCount_cap_of_mem_attempts {m : ChangeMode}
     {x : Pool} {b : Nat} (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
-    (hb : 1 ≤ b) (hlb : LowerBoundMode (sc.attemptContext a) s.candidate m)
+    (hb : 1 ≤ b)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
@@ -329,7 +329,7 @@ theorem valueLeastCount_cap_of_mem_attempts {m : ChangeMode}
   WalletView.valueLeastCount_cap_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) sc.params_floor (sc.params_cap a.kind)
     (sc.ruleContext_hasModeFee a.kind) (sc.totalValue_le_of_mem_attempts hagree hpass ha)
-    hvalid hcounts hb hlb hsuff hwithin
+    hvalid hcounts hb hsuff hwithin
 
 /-- A candidate with the source value pools of an attempt of the list has usable sources in the
 rule context of the attempt. -/

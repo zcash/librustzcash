@@ -77,9 +77,9 @@ the second group has the attempt in Ironwood. In the attempt in Sapling, with ch
 transaction has 6 logical actions in the shielded bundles, and the mode fee `6 * (MAX_MONEY / 5)` is
 absent: the search ends with the error of the fee rule, and the wallet searches no attempt after it.
 The attempt in Ironwood with both lock classes is an attempt of the list. The locked note alone is
-sufficient and within the limits there, with one change output in Ironwood, a lower-bound mode: its
-surplus 0 meets the change threshold 0 of `allowDustChange` with a change memo. The lists agree with
-the view `errorView` and pass the test of the range, by `#guard` above. So the hypotheses of
+sufficient and within the limits there, with one change output in Ironwood: its surplus 0 meets the
+change threshold 0 of `allowDustChange` with a change memo. The lists agree with the view
+`errorView` and pass the test of the range, by `#guard` above. So the hypotheses of
 `SearchContext.runRequest_ne_noResult` hold, and the function returns an error. The condition on the
 fee rule cannot be dropped from completeness without an error. -/
 example :
@@ -93,7 +93,6 @@ example :
         (Candidate.ofNotes (notesOf [] [] [note (2 * (MAX_MONEY / 5)) 0])) ironwoodOne ∧
       errorMemoSearch.PassesLimitTest payIronwoodBoth
         (Candidate.ofNotes (notesOf [] [] [note (2 * (MAX_MONEY / 5)) 0])) ironwoodOne ∧
-      errorMemoSearch.LowerBoundModeFor payIronwoodBoth ironwoodOne ∧
       ¬ errorMemoSearch.FeeAtCaps errorLists := by
   decide
 

@@ -23,15 +23,14 @@ The module holds the theorems that these functions depend only on the lists of t
 pools, of the last value pool and of the lock classes of the attempt
 (`SearchLists.earlierNotes_congr`, `SearchLists.valueMember_congr`, `SearchLists.ageMember_congr`,
 `SearchLists.valueProbe_congr`, `SearchLists.ageProbe_congr`, `SearchLists.valueLeastCount_congr`,
-`SearchLists.ageLeastCount_congr`), the bound on the spend counts of a member by value
-(`SearchLists.valueMember_counts_le`), and the source value pools of a member with a note in each
+`SearchLists.ageLeastCount_congr`), and the source value pools of a member with a note in each
 source value pool of the attempt (`SearchLists.valueMember_sources_eq`,
-`SearchLists.ageMember_sources_eq`). The theorems that relate them to the families of the
-eligible notes of the attempt are in the modules `ListFamilies` and `ListFamilyFacts`.
+`SearchLists.ageMember_sources_eq`). The theorems that relate them to the families of the eligible
+notes of the attempt are in the modules `ListFamilies` and `ListFamilyFacts`.
 
 In each definition and theorem of this module, `outputs` is the transparent outputs that every
-candidate of the attempt spends. In a theorem, it is implicit (except in
-`SearchLists.valueMember_counts_le`): the terms of the statement determine it.
+candidate of the attempt spends. In a theorem, it is implicit: the terms of the statement determine
+it.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -149,27 +148,6 @@ theorem earlierNotes_of_not_source {U : PoolSet} {y : Pool} (hy : U y = false)
     (lists : SearchLists) (params : SearchParams) (L : AttemptLocks) (n : NoteCounts) :
     lists.earlierNotes params U L n y = [] :=
   ite_eq_right (by rw [hy]; exact Bool.false_ne_true)
-
-/-- The spend counts of the member by value are at most `Fun.update n x a`: the member spends at
-most `n y` notes of each value pool `y` other than `x`, and at most `a` notes of `x`. -/
-theorem valueMember_counts_le (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (a : Nat)
-    (y : Pool) :
-    (lists.valueMember params U L outputs n x a).counts (.notes y) ≤ Fun.update n x a y := by
-  unfold valueMember memberNotes
-  rw [familyList]
-  rw [Candidate.ofNotes_counts]
-  by_cases hy : y = x
-  · rw [hy, Fun.update_self, Fun.update_self]
-    exact List.length_take_le a _
-  · rw [Fun.update_of_ne hy, Fun.update_of_ne hy]
-    cases hU : U y with
-    | false =>
-      rw [earlierNotes_of_not_source hU]
-      exact Nat.zero_le _
-    | true =>
-      rw [earlierNotes_of_source hU]
-      exact List.length_take_le _ _
 
 /-- The source value pools of the member by value are the source value pools of the attempt `U`,
 when the member has a note in each of them. Let `x` be in `U`, let `1 ≤ n y` for every value pool

@@ -272,12 +272,10 @@ theorem twoValuable_counts :
   funext p
   cases p <;> rfl
 
-/-- The selection `twoValuable` is sufficient in one change output in Ironwood, a lower-bound
-mode for it, and its layout is within the limits `sumFiveLimits` and within the limits
-`sizeLimits`. -/
+/-- The selection `twoValuable` is sufficient in one change output in Ironwood, and its layout is
+within the limits `sumFiveLimits` and within the limits `sizeLimits`. -/
 example :
     Sufficient transparentContext twoValuable.candidate ironwoodOne ∧
-      LowerBoundMode transparentContext twoValuable.candidate ironwoodOne ∧
       sumFiveLimits.WithinLimits nu8Layout
         (nu8Layout.layout transparentContext ironwoodOne twoValuable.candidate.counts) ∧
       sizeLimits.WithinLimits nu8Layout
@@ -295,7 +293,6 @@ example :
           (valuableFamily.member a).candidate.counts) :=
   MostValuableArrangement.leastCount_family transparentContext_hasModeFee (by decide)
     nu8Layout_monotone twoValuable_counts (by decide) (by decide) (by decide) (by decide)
-    (by decide)
 
 /-- The family in the order of the positions has no such count. The selection `twoValuable` is
 sufficient and within the limits `sumFiveLimits`, with the earlier counts of the family and the
@@ -325,7 +322,7 @@ example (b : Nat) (hb : 1 ≤ b)
       (nu8Layout.layout transparentContext ironwoodOne
         (positionFamily.member b).candidate.counts) :=
   Family.not_withinLimits_of_leastCount (hi := 4) (a := 3) transparentContext_hasModeFee
-    (by decide) nu8Layout_monotone (by decide) (by decide) (by decide) b hb hsuff
+    (by decide) nu8Layout_monotone (by decide) (by decide) b hb hsuff
 
 /-- The bound on the witness. With the range `1 … 1`, the search for the family of the most
 valuable notes returns `none`: the member with the count 1 holds 36,000 and is not sufficient.
@@ -389,7 +386,6 @@ member with the count 3. -/
 example : Sufficient fee5000Context (zip317Family.member 4).candidate ironwoodOne :=
   Family.sufficient_member_of_le (a := 3)
     (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) (by decide)
-        (by decide)
     (by decide) (by decide) (by decide)
 
 /-- Every member has a checked mode fee, by `Family.modeFeeUnder?_isSome_member`: the member with
@@ -399,7 +395,6 @@ example (a : Nat) :
       (zip317Family.member a).candidate.counts).isSome :=
   Family.modeFeeUnder?_isSome_member (b := 3)
     (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) (by decide)
-        (by decide)
     (by decide) (by decide) a
 
 /-! ## A checked mode fee that is absent -/

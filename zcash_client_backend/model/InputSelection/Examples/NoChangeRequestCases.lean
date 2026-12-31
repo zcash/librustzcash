@@ -218,13 +218,6 @@ example {lists : SearchLists} {v : WalletView} {P : Proposal} (action : DustActi
   ⟨(SearchContext.proposeRequest_feeFacts hagree h).excess_le,
     fun hchange => (SearchContext.proposeRequest_noChangeOutput hagree h hchange).1⟩
 
-/-- A searched change mode with a change output is a lower-bound mode for the attempt, by
-`SearchContext.lowerBoundModeFor_of_mem_searchedModes`. -/
-example (action : DustAction) (a : Attempt) {m : ChangeMode}
-    (h : m ∈ (noChangeSearch action 1_000).searchedModes a) (hchange : m.HasChangeOutput) :
-    (noChangeSearch action 1_000).LowerBoundModeFor a m :=
-  SearchContext.lowerBoundModeFor_of_mem_searchedModes h hchange
-
 /-- The view: unlocked Ironwood notes of 54,100 and 500, and no note in Sapling and Orchard. -/
 def dustView : WalletView where
   notes

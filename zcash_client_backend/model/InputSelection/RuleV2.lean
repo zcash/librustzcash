@@ -30,7 +30,10 @@ A source value pool of a transaction is a value pool from which the transaction 
 note: a value pool with a positive spend count. Form 2 has three hypotheses beside the closure state
 and the destination of the change: the notes of the value pool of the shielded change have a
 positive input total; every input class with the spend count 0 has the input total 0; and the
-balance equation `sumClasses t = po.total + fee + r` holds.
+balance equation `sumClasses t = po.total + fee + r` holds. Without the balance equation, for the
+sum of the input totals minus the payouts and the fee as a natural number, rule V2 has one more
+condition in form 2: the payments in `x` are worth less than the spends there
+(`ruleV2At_form2_sub_iff`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -150,6 +153,17 @@ theorem not_ruleV2At_of_outputCountIn_pos {closures : PoolClosures} {n : SpendCo
   simp only [Closure.Rule, RuleV2.usageIn_outputCount, RuleV2.usageIn_outsideCount]
   omega
 
+/-- No input from outside the value pool of the change. Let the change go to a value pool `x` in the
+first stage of closure. If rule V2 holds for `x`, then the transaction has no input from outside
+`x`: `sumClassesExcept n (.notes x) = 0`. -/
+theorem sumClassesExcept_counts_eq_zero_of_ruleV2At {closures : PoolClosures} {n : SpendCounts}
+    {t : InputTotals} {po : Payouts} {dest : ChangeDestination} {r : Nat} {x : Pool}
+    (hx : closures x = .firstStage) (hdest : changePool dest = some x)
+    (h : RuleV2At closures n t po dest r x) : sumClassesExcept n (.notes x) = 0 :=
+  Nat.eq_zero_of_not_pos fun hpos =>
+    not_ruleV2At_of_outputCountIn_pos hx (Nat.pos_of_ne_zero fun hzero =>
+      ((po.outputCountIn_eq_zero_iff dest x).mp hzero).2 hdest) hpos t r h
+
 /-- Form 1. Let `x` be a value pool in the first stage of closure, and let the change not go to `x`.
 Then rule V2 holds for `x` exactly when one of two cases holds: `po.paymentCount x = 0`; or
 `sumClassesExcept n (.notes x) = 0`, and `po.paymentValue x = 0` or
@@ -180,6 +194,30 @@ theorem ruleV2At_form1_not_source_iff {closures : PoolClosures} {n : SpendCounts
   rw [ruleV2At_form1_iff hx hdest, hnot]
   omega
 
+/-- Form 2 at the natural-number surplus. Let `x` be a value pool in the first stage of closure with
+`0 < t (.notes x)`, and let the change go to `x`. Let `t k = 0` for every input class `k` with
+`n k = 0`. Take `sumClasses t - (po.total + fee)` as the surplus, which is 0 when the input totals
+sum to less than the payouts plus the fee. Then rule V2 holds for `x` exactly when three conditions
+hold: `sumClassesExcept n (.notes x) = 0`, so the transaction has no input from outside `x`;
+`po.paymentValue x < t (.notes x)`; and `0 < po.outflowExcept fee x`. -/
+theorem ruleV2At_form2_sub_iff {closures : PoolClosures} {n : SpendCounts} {t : InputTotals}
+    {po : Payouts} {dest : ChangeDestination} {x : Pool} (hx : closures x = .firstStage)
+    (hdest : changePool dest = some x) (hsource : 0 < t (.notes x))
+    (hzero : ∀ k, n k = 0 → t k = 0) (fee : Nat) :
+    RuleV2At closures n t po dest (sumClasses t - (po.total + fee)) x ↔
+      (sumClassesExcept n (.notes x) = 0 ∧ po.paymentValue x < t (.notes x) ∧
+        0 < po.outflowExcept fee x) := by
+  have hsum := sumClasses_eq_add_sumClassesExcept t (.notes x)
+  have hpay := po.outflowExcept_add_paymentValue fee x
+  have hout : 0 < po.outputCountIn dest x := Nat.pos_of_ne_zero fun h =>
+    ((po.outputCountIn_eq_zero_iff dest x).mp h).2 hdest
+  have htotals := sumClassesExcept_eq_zero_of_imp (k := .notes x) hzero
+  unfold RuleV2At
+  rw [hx]
+  simp only [Closure.Rule, RuleV2.usageIn_outputValue, RuleV2.usageIn_spendValue,
+    RuleV2.usageIn_outputCount, RuleV2.usageIn_outsideCount, Payouts.outputValueIn_self hdest]
+  omega
+
 /-- Form 2. Let `x` be a value pool in the first stage of closure with `0 < t (.notes x)`, and let
 the change go to `x`. Let `t k = 0` for every input class `k` with `n k = 0`, and let the balance
 equation `sumClasses t = po.total + fee + r` hold. Then rule V2 holds for `x` exactly when two
@@ -192,16 +230,11 @@ theorem ruleV2At_form2_iff {closures : PoolClosures} {n : SpendCounts} {t : Inpu
     (hzero : ∀ k, n k = 0 → t k = 0) (hbalance : sumClasses t = po.total + fee + r) :
     RuleV2At closures n t po dest r x ↔
       (sumClassesExcept n (.notes x) = 0 ∧ 0 < po.outflowExcept fee x) := by
-  have hid := Payouts.outputValueIn_add_outflowExcept hbalance hdest
-  have hout : 0 < po.outputCountIn dest x := Nat.pos_of_ne_zero fun h =>
-    ((po.outputCountIn_eq_zero_iff dest x).mp h).2 hdest
-  have htotals : sumClassesExcept n (.notes x) = 0 → sumClassesExcept t (.notes x) = 0 := fun h =>
-    sumClassesExcept_eq_zero fun j hj =>
-      hzero j ((sumClassesExcept_eq_zero_iff n (.notes x)).mp h j hj)
-  unfold RuleV2At
-  rw [hx]
-  simp only [Closure.Rule, RuleV2.usageIn_outputValue, RuleV2.usageIn_spendValue,
-    RuleV2.usageIn_outputCount, RuleV2.usageIn_outsideCount]
+  have hr : r = sumClasses t - (po.total + fee) := by omega
+  have hsum := sumClasses_eq_add_sumClassesExcept t (.notes x)
+  have hpay := po.outflowExcept_add_paymentValue fee x
+  have htotals := sumClassesExcept_eq_zero_of_imp (k := .notes x) hzero
+  rw [hr, ruleV2At_form2_sub_iff hx hdest hsource hzero]
   omega
 
 /-! ## A value pool in the second stage of closure, and a value pool that is not active -/

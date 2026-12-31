@@ -7,10 +7,9 @@ This module holds the least sufficient count of a family of candidates (module
 `InputSelection.Family`) and these theorems:
 
 * the least sufficient count of a family by the binary search `LeastCount.least`
-  (`Family.leastCount`): in a lower-bound mode, the function returns `none` exactly when no
-  member of the range is sufficient (`Family.leastCount_eq_none_iff`), and a returned count is
-  sufficient and no smaller count of the range is (`Family.leastCount_sound`,
-  `Family.not_sufficient_of_lt_leastCount`);
+  (`Family.leastCount`): the function returns `none` exactly when no member of the range is
+  sufficient (`Family.leastCount_eq_none_iff`), and a returned count is sufficient and no smaller
+  count of the range is (`Family.leastCount_sound`, `Family.not_sufficient_of_lt_leastCount`);
 * two families with the same members on a range have the same least sufficient count and the
   same evaluations there (`Family.leastCount_eq_of_member_eq`, `Family.probes_eq_of_member_eq`);
 * the least sufficient count is within the limits whenever some member of the range is
@@ -69,20 +68,17 @@ theorem probes_eq_of_member_eq {F G : Family e} {hi : Nat}
       LeastCount.probes (F.probe lctx rule ctx m) 1 hi :=
   LeastCount.probes_congr fun a ha hahi => probe_eq_of_member_eq (h a ha hahi) lctx rule ctx m
 
-/-- The probe is kept upward on every range from 1, in a lower-bound mode. Let `ctx` have the mode
-fee under `rule`, and let the eligible notes be over the floor of `rule`. Let the eligible notes and
-the transparent outputs that every candidate of the attempt spends be worth at most `MAX_MONEY` in
-all, and let `m` be a lower-bound mode for the member with the count 1. Then
+/-- The probe is kept upward on every range from 1. Let `ctx` have the mode fee under `rule`, and
+let the eligible notes be over the floor of `rule`. Let the eligible notes and the transparent
+outputs that every candidate of the attempt spends be worth at most `MAX_MONEY` in all. Then
 `F.probe lctx rule ctx m` is kept upward on `1 … hi`. -/
 theorem keptUpward_probe {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
-    {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode}
-    (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
-    (hlb : LowerBoundMode ctx (F.member 1).candidate m) (hi : Nat) :
+    {e : EligibleNotes rule.floor} (hfee : ctx.HasModeFee lctx rule)
+    (hrange : e.totalValue ≤ MAX_MONEY) (F : Family e) (m : ChangeMode) (hi : Nat) :
     LeastCount.KeptUpward (F.probe lctx rule ctx m) 1 hi := by
   intro k _ hk hp
   rw [probe_eq_true_iff hfee] at hp ⊢
-  exact sufficient_member_of_le hfee hrange
-    ((F.lowerBoundMode_member_iff (Nat.le_refl 1) hk ctx m).mp hlb) hk (Nat.le_succ k) hp
+  exact sufficient_member_of_le hfee hrange hk (Nat.le_succ k) hp
 
 /-- Soundness. Let `ctx` have the mode fee under `rule`. A count `a` that
 `F.leastCount lctx rule ctx m hi` returns satisfies `1 ≤ a ≤ hi`, and the member with the count
@@ -96,17 +92,15 @@ theorem leastCount_sound {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeR
 
 /-- No count. Let `ctx` have the mode fee under `rule`, and let the eligible notes be over the floor
 of `rule`. Let the eligible notes and the transparent outputs that every candidate of the attempt
-spends be worth at most `MAX_MONEY` in all, and let `m` be a lower-bound mode for the member with
-the count 1. Then `F.leastCount lctx rule ctx m hi` returns `none` exactly when no member with a
-count from 1 to `hi` is sufficient in `m`. -/
+spends be worth at most `MAX_MONEY` in all. Then `F.leastCount lctx rule ctx m hi` returns `none`
+exactly when no member with a count from 1 to `hi` is sufficient in `m`. -/
 theorem leastCount_eq_none_iff {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
-    {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode}
-    (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
-    (hlb : LowerBoundMode ctx (F.member 1).candidate m) (hi : Nat) :
+    {e : EligibleNotes rule.floor} (hfee : ctx.HasModeFee lctx rule)
+    (hrange : e.totalValue ≤ MAX_MONEY) (F : Family e) (m : ChangeMode) (hi : Nat) :
     F.leastCount lctx rule ctx m hi = none ↔
       ∀ a, 1 ≤ a → a ≤ hi → ¬ Sufficient ctx (F.member a).candidate m := by
   unfold leastCount
-  rw [LeastCount.least_eq_none_iff (keptUpward_probe hfee hrange hlb hi)]
+  rw [LeastCount.least_eq_none_iff (keptUpward_probe hfee hrange F m hi)]
   constructor
   · intro h a ha hahi hsuff
     have hp := h a ha hahi
@@ -123,11 +117,10 @@ is sufficient in `m`. -/
 theorem not_sufficient_of_lt_leastCount {ctx : RuleContext} {lctx : LayoutContext}
     {rule : FeeRule} {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode}
     {hi a k : Nat} (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
-    (hlb : LowerBoundMode ctx (F.member 1).candidate m)
     (h : F.leastCount lctx rule ctx m hi = some a) (hk : 1 ≤ k) (hka : k < a) :
     ¬ Sufficient ctx (F.member k).candidate m := by
   intro hsuff
-  have hp := LeastCount.eq_false_of_lt_least (keptUpward_probe hfee hrange hlb hi) h hk hka
+  have hp := LeastCount.eq_false_of_lt_least (keptUpward_probe hfee hrange F m hi) h hk hka
   rw [(probe_eq_true_iff hfee F m k).mpr hsuff] at hp
   exact Bool.noConfusion hp
 
@@ -138,8 +131,8 @@ theorem not_sufficient_of_lt_leastCount {ctx : RuleContext} {lctx : LayoutContex
 Hypotheses: `ctx` has the mode fee under `rule`, and the eligible notes are over the floor of
 `rule`. The eligible notes and the transparent outputs that every candidate of the attempt spends
 are worth at most `MAX_MONEY` in all. The size estimate of `lctx` satisfies `EstimateMonotone`. The
-member with a count `b` with `1 ≤ b ≤ hi` is sufficient in `m`, its layout in `m` is within the
-limits, and `m` is a lower-bound mode for it.
+member with a count `b` with `1 ≤ b ≤ hi` is sufficient in `m`, and its layout in `m` is within the
+limits.
 
 Conclusion: `F.leastCount lctx rule ctx m hi` returns a count `a` with `a ≤ b`. The member with
 the count `a` is sufficient in `m`, and its layout in `m` is within the limits. -/
@@ -147,14 +140,12 @@ theorem leastCount_of_sufficient_withinLimits {ctx : RuleContext} {lctx : Layout
     {rule : FeeRule} {limits : Limits} {e : EligibleNotes rule.floor} {F : Family e}
     {m : ChangeMode} {b hi : Nat} (hfee : ctx.HasModeFee lctx rule)
     (hrange : e.totalValue ≤ MAX_MONEY) (hmono : lctx.EstimateMonotone) (hb : 1 ≤ b)
-    (hbhi : b ≤ hi) (hlb : LowerBoundMode ctx (F.member b).candidate m)
-    (hsuff : Sufficient ctx (F.member b).candidate m)
+    (hbhi : b ≤ hi) (hsuff : Sufficient ctx (F.member b).candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m (F.member b).candidate.counts)) :
     ∃ a, F.leastCount lctx rule ctx m hi = some a ∧ a ≤ b ∧
       Sufficient ctx (F.member a).candidate m ∧
       limits.WithinLimits lctx (lctx.layout ctx m (F.member a).candidate.counts) := by
-  have hlb1 := (F.lowerBoundMode_member_iff (Nat.le_refl 1) hb ctx m).mpr hlb
-  have hup := keptUpward_probe hfee hrange hlb1 hi
+  have hup := keptUpward_probe hfee hrange F m hi
   obtain ⟨a, ha, hab⟩ :=
     LeastCount.least_le_of_true hup hb hbhi ((probe_eq_true_iff hfee F m b).mpr hsuff)
   obtain ⟨_, _, hsuffa⟩ := leastCount_sound hfee ha
@@ -170,14 +161,13 @@ theorem not_withinLimits_of_leastCount {ctx : RuleContext} {lctx : LayoutContext
     {rule : FeeRule} {limits : Limits} {e : EligibleNotes rule.floor} {F : Family e}
     {m : ChangeMode} {hi a : Nat} (hfee : ctx.HasModeFee lctx rule)
     (hrange : e.totalValue ≤ MAX_MONEY) (hmono : lctx.EstimateMonotone)
-    (hlb : LowerBoundMode ctx (F.member 1).candidate m)
     (h : F.leastCount lctx rule ctx m hi = some a)
     (hbreak : ¬ limits.WithinLimits lctx (lctx.layout ctx m (F.member a).candidate.counts))
     (b : Nat) (hb : 1 ≤ b) (hsuff : Sufficient ctx (F.member b).candidate m) :
     ¬ limits.WithinLimits lctx (lctx.layout ctx m (F.member b).candidate.counts) := by
   intro hwithin
   cases Nat.lt_or_ge b a with
-  | inl hlt => exact not_sufficient_of_lt_leastCount hfee hrange hlb h hb hlt hsuff
+  | inl hlt => exact not_sufficient_of_lt_leastCount hfee hrange h hb hlt hsuff
   | inr hge => exact hbreak (withinLimits_member_of_le hmono hge hwithin)
 
 end Family
@@ -232,7 +222,7 @@ Hypotheses: `ctx` has the mode fee under `rule`, and the eligible notes are over
 are worth at most `MAX_MONEY` in all. The size estimate of `lctx` satisfies `EstimateMonotone`. The
 witness `s` is a selection of the same eligible notes with the note counts `Fun.update n x b` and
 `1 ≤ b ≤ hi`: the count `n y` in every value pool `y` other than `x`, and `b` in `x`. Its candidate
-is sufficient in `m`, `m` is a lower-bound mode for it, and its layout in `m` is within the limits.
+is sufficient in `m`, and its layout in `m` is within the limits.
 
 Conclusion: `(A.family n x).leastCount lctx rule ctx m hi` returns a count `a` with `a ≤ b`. The
 member with the count `a` is sufficient in `m`, and its layout in `m` is within the limits. -/
@@ -241,22 +231,15 @@ theorem leastCount_family {ctx : RuleContext} {lctx : LayoutContext} {rule : Fee
     {m : ChangeMode} {s : Selection e} {n : NoteCounts} {x : Pool} {b hi : Nat}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
     (hmono : lctx.EstimateMonotone) (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
-    (hb : 1 ≤ b) (hbhi : b ≤ hi) (hlb : LowerBoundMode ctx s.candidate m)
-    (hsuff : Sufficient ctx s.candidate m)
+    (hb : 1 ≤ b) (hbhi : b ≤ hi) (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
     ∃ a, (A.family n x).leastCount lctx rule ctx m hi = some a ∧ a ≤ b ∧
       Sufficient ctx ((A.family n x).member a).candidate m ∧
       limits.WithinLimits lctx (lctx.layout ctx m ((A.family n x).member a).candidate.counts) := by
-  obtain ⟨hsuffmv, hiff⟩ := A.dominance hrange hlb hsuff limits lctx
+  obtain ⟨hsuffmv, hiff⟩ := A.dominance hrange hsuff limits lctx
   have hmember : ((A.family n x).member b).candidate =
       (A.mostValuable (NoteCounts.ofNotes s.notes)).candidate := by
     rw [member_family_candidate, hcounts]
-  have hmvcounts :
-      (A.mostValuable (NoteCounts.ofNotes s.notes)).candidate.counts = s.candidate.counts :=
-    A.counts_mostValuable_candidate_counts s
-  have hlbb : LowerBoundMode ctx ((A.family n x).member b).candidate m := by
-    rw [hmember]
-    exact (lowerBoundMode_iff_of_counts_eq hmvcounts ctx m).mpr hlb
   have hsuffb : Sufficient ctx ((A.family n x).member b).candidate m := by
     rw [hmember]
     exact hsuffmv
@@ -264,7 +247,7 @@ theorem leastCount_family {ctx : RuleContext} {lctx : LayoutContext} {rule : Fee
       limits.WithinLimits lctx (lctx.layout ctx m ((A.family n x).member b).candidate.counts) := by
     rw [hmember]
     exact hiff.mpr hwithin
-  exact Family.leastCount_of_sufficient_withinLimits hfee hrange hmono hb hbhi hlbb hsuffb hwithinb
+  exact Family.leastCount_of_sufficient_withinLimits hfee hrange hmono hb hbhi hsuffb hwithinb
 
 /-- The least count of the family of the most valuable notes is within the limits, for the range
 of the wallet: the counts from 1 to the lesser of the cap of `x` and the number of eligible
@@ -283,7 +266,7 @@ theorem leastCount_family_cap {ctx : RuleContext} {lctx : LayoutContext} {rule :
     {m : ChangeMode} {s : Selection e} {n : NoteCounts} {x : Pool} {b : Nat}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
     (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
-    (hb : 1 ≤ b) (hlb : LowerBoundMode ctx s.candidate m) (hsuff : Sufficient ctx s.candidate m)
+    (hb : 1 ≤ b) (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
     ∃ a, (A.family n x).leastCount lctx rule ctx m
           (min (limits.cap lctx ctx.closures x) (e.notes x).length) = some a ∧ a ≤ b ∧
@@ -296,7 +279,7 @@ theorem leastCount_family_cap {ctx : RuleContext} {lctx : LayoutContext} {rule :
   have hlen := s.counts_le x
   rw [hbx] at hcap hlen
   exact leastCount_family hfee hrange hvalid.monotone hcounts hb (Nat.le_min.mpr ⟨hcap, hlen⟩)
-    hlb hsuff hwithin
+    hsuff hwithin
 
 end MostValuableArrangement
 

@@ -230,7 +230,7 @@ theorem valueLeastCount_cap_of_agreeOn {U : PoolSet} {L : AttemptLocks}
     (hfee : ctx.HasModeFee lctx rule)
     (hrange : (v.attemptEligible params.floor U L outputs).totalValue ≤ MAX_MONEY)
     (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
-    (hb : 1 ≤ b) (hlb : LowerBoundMode ctx s.candidate m) (hsuff : Sufficient ctx s.candidate m)
+    (hb : 1 ≤ b) (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
     ∃ a, lists.valueLeastCount params U L outputs n x lctx rule ctx m = some a ∧ a ≤ b ∧
       Sufficient ctx (lists.valueMember params U L outputs n x a) m ∧
@@ -239,7 +239,7 @@ theorem valueLeastCount_cap_of_agreeOn {U : PoolSet} {L : AttemptLocks}
   have hx : U x = true := source_of_counts_eq_update hcounts hb
   rw [SearchLists.valueLeastCount_congr hagree.notes hU (hU x hx) hL,
     SearchLists.valueMember_congr hagree.notes hU (hU x hx) hL]
-  exact valueLeastCount_searchLists_cap hfloor hcap hfee hrange hvalid hcounts hb hlb hsuff hwithin
+  exact valueLeastCount_searchLists_cap hfloor hcap hfee hrange hvalid hcounts hb hsuff hwithin
 
 /-- A member within the limits of the family of all eligible notes by value is the list-only
 member of lists that agree with the view. Under the hypotheses of

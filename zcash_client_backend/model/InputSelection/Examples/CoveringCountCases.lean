@@ -121,8 +121,8 @@ example :
 /-- An exact payment of 20,000 with the fixed fee 1,000 and the policy dust threshold 1,000. The
 Sapling note of 10,000 and the Ironwood note of 11,000 pay exactly. With the Ironwood note of 500
 too, the change would be worth 500, below the policy dust threshold. The least covering count is 1,
-and the transaction spends the first two notes, under every dust action. Under `reject`, no member
-is sufficient with a change output. -/
+and the wallet spends the first two notes, under every dust action. Under `reject`, no member is
+sufficient with a change output. -/
 example (action : DustAction) :
     let lists := twoPoolLists 10_000 11_000 500
     leastCounts ((fixedFeePayment .reject).withStrategy toShielded) lists = .ok [some 1, none] ∧
@@ -131,8 +131,8 @@ example (action : DustAction) :
   cases action <;> decide
 
 /-- The same notes for an account that can receive no change. The change strategy lists a change
-mode without a change output alone, and no lower-bound mode. The wallet still searches for the least
-covering count, and the transaction spends the first two notes, under every dust action. -/
+mode without a change output alone. The wallet still searches for the least covering count, and the
+wallet spends the first two notes, under every dust action. -/
 example (action : DustAction) :
     let sc := (withoutShieldedReceiver (fixedFeePayment action)).withStrategy withoutReceivers
     let lists := twoPoolLists 10_000 11_000 500

@@ -67,18 +67,15 @@ def bigLists : SearchLists :=
   unlockedLists (notesOf [note 950_000_000_000_000 0] [note 950_000_000_000_000 0] [])
     (notesOf [note 950_000_000_000_000 0] [note 950_000_000_000_000 0] [])
 
-/-- No binary search for a change threshold above `MAX_MONEY`. Both listed change modes are
-lower-bound modes for the attempt, and neither has a change threshold that is an amount. A binary
-search for change in Sapling would end with the error of the fee rule, because the fee exceeds
-`MAX_MONEY`. The wallet makes no such search, and evaluates the all-notes candidate: the two notes
-pay the payments and the fee 1,800,000,000,000,000 exactly, and the evaluation passes with change in
-Orchard and the surplus 0, below the change threshold. The change output is worth 0 and carries the
-change memo. -/
+/-- No binary search for a change threshold above `MAX_MONEY`. Both listed change modes have a
+change output, and neither has a change threshold that is an amount. A binary search for change in
+Sapling would end with the error of the fee rule, because the fee exceeds `MAX_MONEY`. The wallet
+makes no such search, and evaluates the all-notes candidate: the two notes pay the payments and the
+fee 1,800,000,000,000,000 exactly, and the evaluation passes with change in Orchard and the surplus
+0, below the change threshold. The change output is worth 0 and carries the change memo. -/
 example :
     let sc := outOfRangeSearch.withMemo true
-    sc.LowerBoundModeFor saplingOrchard orchardOne ∧
-      sc.LowerBoundModeFor saplingOrchard saplingOne ∧
-      orchardOne.changeThreshold? sc.settings = none ∧
+    orchardOne.changeThreshold? sc.settings = none ∧
       sc.searchedModes saplingOrchard = [] ∧
       bigLists.familyLeastCountErr sc.params saplingOrchard.sources
         saplingOrchard.locks [] (noteCountsOf 1 0 0) .orchard .byAge sc.layout
@@ -89,14 +86,14 @@ example :
           { changeValues := [zat 0], feePaid := zat 1_800_000_000_000_000 } := by
   decide
 
-/-- The change modes with a binary search, for transparent change. Transparent change is always a
-lower-bound mode, and the wallet makes no binary search for it when its change threshold exceeds
-`MAX_MONEY`. Under the dust action `allowDustChange` its change threshold is the relay dust
-threshold, and it is a searched change mode. The example checks only the list of these change modes,
-and no outcome of a search: an exact payment cannot pass with transparent change. -/
+/-- The change modes with a binary search, for transparent change. The wallet makes no binary search
+for transparent change when its change threshold exceeds `MAX_MONEY`. Under the dust action
+`allowDustChange` its change threshold is the relay dust threshold, and it is a searched change
+mode. The example checks only the list of these change modes, and no outcome of a search: an exact
+payment cannot pass with transparent change. -/
 example :
     let sc := { outOfRangeSearch with listedModes := fun _ _ => [p2pkhMode] }
-    sc.LowerBoundModeFor saplingOrchard p2pkhMode ∧ sc.searchedModes saplingOrchard = [] ∧
+    sc.searchedModes saplingOrchard = [] ∧
       (sc.withDustAction .allowDustChange).searchedModes saplingOrchard = [p2pkhMode] := by
   decide
 
@@ -112,14 +109,13 @@ example :
   decide
 
 /-- A change mode with a sufficient candidate has a change threshold that is an amount, by
-`changeThreshold?_isSome_of_sufficient`. So every listed lower-bound mode in which some candidate is
+`changeThreshold?_isSome_of_sufficient`. So every listed change mode in which some candidate is
 sufficient is a searched change mode. -/
 example (a : Attempt) (c : Candidate) (m : ChangeMode)
     (hm : m ∈ outOfRangeSearch.listedModes a.kind a.sourceSummary)
-    (hlb : outOfRangeSearch.LowerBoundModeFor a m)
     (h : Sufficient (outOfRangeSearch.attemptContext a) c m) :
     m ∈ outOfRangeSearch.searchedModes a :=
   (SearchContext.mem_searchedModes_iff ..).mpr
-    ⟨hm, .inr ⟨hlb, changeThreshold?_isSome_of_sufficient h⟩⟩
+    ⟨hm, .inr (changeThreshold?_isSome_of_sufficient h)⟩
 
 end InputSelection.Examples.OutOfRangeCases

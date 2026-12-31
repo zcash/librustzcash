@@ -24,8 +24,7 @@ The module holds these theorems:
 
 * the earlier value pools are the source value pools other than the last value pool, each once
   (`Attempt.members_eq_earlierPools_append`, `Attempt.mem_earlierPools_iff`,
-  `Attempt.nodup_earlierPools`), and an attempt with an earlier value pool has at least two source
-  value pools (`Attempt.two_le_card_of_earlierPools_ne_nil`);
+  `Attempt.nodup_earlierPools`);
 * for lists that agree with the view, note counts are a choice of earlier counts of an attempt of
   the list exactly when the count is from 1 to the lesser of the cap and the number of eligible
   notes in each earlier value pool, and 0 in every other value pool
@@ -91,14 +90,6 @@ theorem mem_earlierPools_iff (h : a.lastPool? = some x) (y : Pool) :
     exact ⟨Or.inl hy, hdisj y hy x List.mem_cons_self⟩
   · intro ⟨hy, hne⟩
     exact hy.resolve_right hne
-
-/-- An attempt with the last value pool `x` and an earlier value pool has at least two source
-value pools. -/
-theorem two_le_card_of_earlierPools_ne_nil (h : a.lastPool? = some x) (hne : a.earlierPools ≠ []) :
-    2 ≤ a.sources.card := by
-  have hlen := List.length_pos_iff.mpr hne
-  rw [PoolSet.card, members_eq_earlierPools_append h, List.length_append, List.length_singleton]
-  omega
 
 end Attempt
 

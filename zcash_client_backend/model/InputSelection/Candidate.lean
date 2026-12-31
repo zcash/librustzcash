@@ -83,32 +83,12 @@ def NotesOnly (c : Candidate) : Prop :=
 instance (c : Candidate) : Decidable c.NotesOnly :=
   inferInstanceAs (Decidable (∀ k, k.pool? = none → c.counts k = 0))
 
-/-- A candidate of notes whose spend counts and input totals agree has the input total 0 in every
-input class without a value pool: if `c.NotesOnly` and `c.CountsAgree` hold and `k.pool? = none`,
-then `c.totals k = 0`. -/
-theorem NotesOnly.totals_eq_zero {c : Candidate} (h : c.NotesOnly) (hagree : c.CountsAgree)
-    {k : InputClass} (hk : k.pool? = none) : c.totals k = 0 :=
-  (hagree k).mp (h k hk)
-
 /-- Two candidates with the same spend counts have the same source value pools: if
 `c.counts = c'.counts`, then `c.sources = c'.sources`. -/
 theorem sources_eq_of_counts_eq {c c' : Candidate} (h : c.counts = c'.counts) :
     c.sources = c'.sources := by
   unfold sources
   rw [h]
-
-/-- With one more spend in an input class with a positive spend count, the source value pools
-stay the same. Let `0 < c.counts k`, and let `c'.counts = c.counts.addOne k`. Then
-`c'.sources = c.sources`. -/
-theorem sources_eq_of_counts_eq_addOne {c c' : Candidate} {k : InputClass}
-    (hpos : 0 < c.counts k) (hcounts : c'.counts = c.counts.addOne k) :
-    c'.sources = c.sources := by
-  funext y
-  rw [Bool.eq_iff_iff, sources_eq_true_iff, sources_eq_true_iff, hcounts]
-  by_cases hy : InputClass.notes y = k
-  · rw [hy, SpendCounts.addOne_self]
-    exact ⟨fun _ => hpos, fun _ => Nat.succ_pos _⟩
-  · rw [SpendCounts.addOne_of_ne hy]
 
 /-- The comparison of two candidates with the same spend counts. The arguments `c` and `c'`
 are the candidates. The proposition holds when two conditions hold: `c` and `c'` have the

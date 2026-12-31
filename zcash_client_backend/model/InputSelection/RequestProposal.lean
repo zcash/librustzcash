@@ -62,9 +62,8 @@ The module holds these theorems:
   (`SearchContext.runRequest_finishProposal_fallback_sound_of_none`,
   `SearchContext.runRequest_finishProposal_fallback_sound_of_some`);
 * for the reason "change would be dust", when the candidate of the record is sufficient with the
-  dust action `allowDustChange` and its change mode is a lower-bound mode for an attempt with two or
-  more source value pools, the request with that dust action has a result, when the fee rule returns
-  no error (`SearchContext.DustReportFacts.proposeRequest_result`).
+  dust action `allowDustChange`, the request with that dust action has a result, when the fee rule
+  returns no error (`SearchContext.DustReportFacts.proposeRequest_result`).
 
 The module `ProposalTests` holds the theorem that every proposal of a request passes the tests of a
 candidate with further inputs. No definition or theorem of this module names a particular value
@@ -458,15 +457,13 @@ theorem DustReportFacts.proposeRequest_result {run : SearchRun} {rec : AttemptRe
     (hfacts : sc.DustReportFacts lists v run rec surplus threshold)
     (hsuff : Sufficient ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
       rec.record.candidate rec.record.changeMode)
-    (hlb : 2 ≤ rec.attempt.sources.card →
-      sc.LowerBoundModeFor rec.attempt rec.record.changeMode)
     (hnofee : ∀ a' ∈ (sc.withDustAction .allowDustChange).searched lists,
       ¬ (sc.withDustAction .allowDustChange).FeeErrorCall lists a')
     (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) :
     ∃ P, (sc.withDustAction .allowDustChange).proposeRequest lists splitsOf sweep? =
       .ok (.result P) := by
-  obtain ⟨r, a, notes, m, b, hrun, hr, _⟩ := hfacts.unsweptProposal_passes hsuff hlb hnofee
+  obtain ⟨r, a, notes, m, b, hrun, hr, _⟩ := hfacts.unsweptProposal_passes hsuff hnofee
   exact ⟨_, runRequest_proposeRequest hrun hr splitsOf sweep?⟩
 
 end SearchContext

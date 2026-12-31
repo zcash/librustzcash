@@ -134,9 +134,7 @@ spend](#function-for-the-inputs-that-one-transaction-can-spend) ·
 [Lists of outputs of a search](#lists-of-outputs-of-a-search) · [Lock class](#lock-class) ·
 [Lock classes of an attempt](#lock-classes-of-an-attempt) · [Logical action](#logical-action) ·
 [Logical actions of a bundle](#logical-actions-of-a-bundle) ·
-[Lower-bound mode](#lower-bound-mode) ·
-[Lower-bound mode for an attempt](#lower-bound-mode-for-an-attempt) ·
-[Lower-bound mode on a set of source value pools](#lower-bound-mode-on-a-set-of-source-value-pools)
+[Lower-bound mode](#lower-bound-mode)
 
 **M** [Managed value pool](#managed-value-pool) · [Marginal fee](#marginal-fee) ·
 [`maxSurplusToFee`](#maxsurplustofee) · [Minimum fee](#minimum-fee) ·
@@ -1147,63 +1145,49 @@ For each value pool, a number of notes (`NoteCounts`). In its search, the wallet
 for the number of notes that it takes from the list of each value pool. The note counts of a list of
 notes for each value pool are the lengths of the lists (`NoteCounts.ofNotes`).
 
-### Lower-bound mode on a set of source value pools
-
-A change mode with a change output is a lower-bound mode on a set of value pools unless the change
-goes to a value pool in the first stage of closure and some other value pool is in the set
-(`LowerBoundModeOn`). The lower-bound mode for a candidate and the lower-bound mode for an attempt
-are this property for their source value pools.
-
 ### Lower-bound mode
 
-A change mode with a change output is a lower-bound mode for a candidate unless the change goes to a
-value pool in the first stage of closure and some other value pool is a source value pool of the
-candidate (`LowerBoundMode`): the change mode is a lower-bound mode on the source value pools of the
-candidate. The definition depends on the candidate only through its source value pools.
+A change mode with a change output (`ChangeMode.HasChangeOutput`). For given spend counts, the input
+totals of a sufficient candidate have a lower bound, and no upper bound other than `MAX_MONEY`: a
+sufficient candidate stays sufficient with more value (`sufficient_of_totals_le`). The claim is for
+candidates whose spend counts and input totals agree, before and after. A note of the value 0 can
+make it false. A change mode with a sufficient candidate has a change output
+(`Sufficient.hasChangeOutput`).
 
-A change mode whose change goes to a value pool that is not in the first stage of closure is a
-lower-bound mode for every candidate. For a change mode for which rule V3 holds, under the
-guarantees of the context, the change goes to a value pool in the first stage of closure only if the
-notes of that value pool are the only source class.
+The property holds whatever the closure states and the source value pools are. Rule V2 has two cases
+for a value pool in the first stage of closure:
 
-The definition also covers a context without the guarantees, in which rule V3 can hold for change in
-a source value pool in the first stage of closure although the candidate has another source value
-pool. Rule V2 then fails, and the change mode is not a lower-bound mode.
+- When the value pool does not receive the change and holds a payment, rule V2 fails for all input
+  totals if the transaction has an input from outside the value pool. Without such an input, the
+  condition of rule V2 is a lower bound on the input total of the value pool. Without a payment
+  there, rule V2 holds.
+- When the change goes to the value pool, rule V2 holds only when the transaction has no input from
+  outside the value pool (`sumClassesExcept_counts_eq_zero_of_ruleV2At`). With more value in the
+  value pool, rule V2 still holds (`ruleV2At_form2_of_totals_le`).
 
-The definition also covers change modes that rule V3 excludes. A change mode whose change goes to a
-value pool in the first stage of closure that is not a source value pool is not a lower-bound mode
-when another value pool is a source value pool. Transparent change goes to no value pool, so a
-change mode with transparent change is always a lower-bound mode.
-
-A change mode without a change output is never a lower-bound mode. In a lower-bound mode, rule V2
-has two cases for a value pool in the first stage of closure. For such a value pool that does not
-receive the change and holds a payment, rule V2 fails for all input totals when the candidate has an
-input from outside that value pool. Without such an input, the condition of rule V2 is a lower bound
-on the input total of that value pool. For such a value pool to which the change goes, with its
-notes as the only source class, the condition does not depend on the input totals, when rule V0
-holds and the spend counts and the input totals agree.
+In a change mode without a change output, no candidate is sufficient. The wallet admits no surplus
+above `maxSurplusToFee` there, so more value can make an admissible candidate inadmissible.
 
 ### Candidate with more value
 
 For a candidate `c`, a candidate `c'` with `c.TotalsLe c'` (`Candidate.TotalsLe`): the two
 candidates have the same spend counts, and each input total of `c'` is at least the input total of
-`c` in the same input class. The theorems about `c'` have four more hypotheses, each theorem those
+`c` in the same input class. The theorems about `c'` have three more hypotheses, each theorem those
 that it needs. The spend counts and the input totals of `c` agree.
 
 The spend counts and the input totals of `c'` agree, so `c'` has the input total 0 in each input
-class with the spend count 0. The sum of the input totals of `c'` is at most `MAX_MONEY`. In every
-input class without a value pool, `c'` has the input total of `c`.
+class with the spend count 0. The sum of the input totals of `c'` is at most `MAX_MONEY`.
 
 The properties of `c'` alone do not exclude a candidate `c` with a spend of the value 0, so the
-agreement of `c` is a separate hypothesis. In a lower-bound mode, if `c` is sufficient, then `c'` is
-sufficient (`sufficient_of_totals_le`). Candidates with the same spend counts have the same layout,
-so `c'` is within the limits exactly when `c` is (`sufficient_and_withinLimits_iff_of_totals_le`).
+agreement of `c` is a separate hypothesis. If `c` is sufficient, then `c'` is sufficient
+(`sufficient_of_totals_le`). Candidates with the same spend counts have the same layout, so `c'` is
+within the limits exactly when `c` is (`sufficient_and_withinLimits_iff_of_totals_le`).
 
 With a positive input total in a value pool that is not a source value pool, rule V2 can fail when
 that input total grows. An admissible `c` need not have an admissible `c'`: under `reject`, with
 more value, the surplus 0, which the wallet admits with a change memo, can become a surplus that is
 positive and less than the policy dust threshold. Without a change memo, an admissible `c` in a
-lower-bound mode has an admissible `c'` (`admissible_of_totals_le`).
+change mode with a change output has an admissible `c'` (`admissible_of_totals_le`).
 
 ### Note
 
@@ -1301,14 +1285,13 @@ the most valuable notes for its own note counts.
 
 Let the total value of the eligible notes and of the transparent outputs that every candidate of the
 attempt spends (`EligibleNotes.totalValue`) be at most `MAX_MONEY`. Let the candidate of a selection
-be sufficient in a change mode that is a lower-bound mode for that candidate. Then the candidate of
-the most valuable notes with the note counts of the selection is sufficient in that change mode.
+be sufficient in a change mode. Then the candidate of the most valuable notes with the note counts
+of the selection is sufficient in that change mode.
 
 The layout of either candidate is within the limits exactly when the layout of the other is
-(`MostValuableArrangement.dominance`). Let `m` be a lower-bound mode for the candidate of the most
-valuable notes for `n`. If some selection with the note counts `n` is sufficient in `m` and within
-the limits, then the candidate of the most valuable notes for `n` is sufficient in `m` and within
-the limits (`MostValuableArrangement.sufficient_and_withinLimits_of_exists`).
+(`MostValuableArrangement.dominance`). If some selection with the note counts `n` is sufficient in
+`m` and within the limits, then the candidate of the most valuable notes for `n` is sufficient in
+`m` and within the limits (`MostValuableArrangement.sufficient_and_withinLimits_of_exists`).
 
 When no value pool `x` has fewer than `n x` eligible notes, some selection with the note counts `n`
 is sufficient in `m` exactly when the candidate of the most valuable notes for `n` is
@@ -1327,7 +1310,7 @@ candidate `c'` with the spend counts `c.counts.addOne (.notes x)`, the input tot
 `c.totals (.notes x) + v` in the notes of `x`, and the input totals of `c` in every other input
 class (`c.AddsInput c' (.notes x) v`, `Candidate.AddsInput`).
 
-In a lower-bound mode, under a fee rule, a sufficient candidate stays sufficient with one more note
+Under a fee rule, a sufficient candidate stays sufficient with one more note
 (`sufficient_of_addNote`), when the spend counts and the input totals of `c` agree, `v` is at least
 the floor, and the sum of the input totals of the larger candidate is at most `MAX_MONEY`. With `v`
 equal to the floor, the surplus does not fall; with `v` greater than the floor, the surplus grows.
@@ -1368,8 +1351,7 @@ selection outside the last value pool, and the first `a` notes of the list in th
 Every candidate also spends the transparent outputs of the attempt (`EligibleNotes.outputs`). The
 family consists of the members with the counts from 1 to the length of the list. The member with the
 count `a + 1` is the member with the count `a` with one more note in the last value pool
-(`Family.addsNote_member_succ`). Members with positive counts have the same source value pools, so a
-change mode is a lower-bound mode for all of them or for none of them.
+(`Family.addsNote_member_succ`).
 
 For each choice of the earlier counts, the wallet uses up to two families, as its policy for the
 selection of notes says, both with the most valuable notes of the earlier value pools: the family of
@@ -1411,19 +1393,18 @@ rule instead. For a change mode without a change output, no candidate is suffici
 `false`, and the wallet evaluates another predicate (see
 "[Step of a binary search with errors](#step-of-a-binary-search-with-errors)").
 
-For one change mode, under five conditions, the checked mode fee of every member is present, so no
+For one change mode, under four conditions, the checked mode fee of every member is present, so no
 probe of the family has that error (`Family.modeFeeUnder?_isSome_member`): the context has the mode
 fee under the fee rule, the floor of the eligible notes is the floor of the fee rule, the eligible
-notes and the transparent outputs of the attempt are worth at most `MAX_MONEY` in all, the change
-mode is a lower-bound mode for the members, and some member with a positive count is sufficient in
-it.
+notes and the transparent outputs of the attempt are worth at most `MAX_MONEY` in all, and some
+member with a positive count is sufficient in it.
 
 ### Least sufficient count of a family
 
 The least count from 1 to `hi` whose member is sufficient in a change mode (`Family.leastCount`:
-`LeastCount.least` with the probe). In a lower-bound mode, under a fee rule, with eligible notes
-over the floor of that rule and worth at most `MAX_MONEY` in all, the probe is kept upward, so the
-function returns the least sufficient count, or `none` when no member of the range is sufficient.
+`LeastCount.least` with the probe). Under a fee rule, with eligible notes over the floor of that
+rule and worth at most `MAX_MONEY` in all, the probe is kept upward, so the function returns the
+least sufficient count, or `none` when no member of the range is sufficient.
 
 With a size estimate that does not fall when the numbers of a layout grow, the member with that
 count is within the limits whenever some member of the range is sufficient and within the limits.
@@ -1439,9 +1420,8 @@ family of the most valuable notes, the member with the least sufficient count is
 whenever a witness exists (`MostValuableArrangement.leastCount_family`).
 
 The witness is a selection of the same eligible notes that is sufficient in the same change mode,
-for which that change mode is a lower-bound mode, and whose layout in that change mode is within the
-limits. It has the earlier counts of the family, a count from 1 to `hi` in the last value pool, and
-the count 0 in every other value pool.
+and whose layout in that change mode is within the limits. It has the earlier counts of the family,
+a count from 1 to `hi` in the last value pool, and the count 0 in every other value pool.
 
 A selection with a greater count in the last value pool is no witness: the search over `1 … 1` can
 return `none` while a sufficient selection with two notes of the last value pool is within the
@@ -1814,10 +1794,10 @@ The first is also for the floor of the fee rule, and for a context that has the 
 rule. In the first, the eligible notes and the transparent outputs of the attempt are worth at most
 `MAX_MONEY` in all.
 
-For the family by value, in a lower-bound mode, the least sufficient count that the wallet computes
-from the lists, over the counts from 1 to the length of the note list of the attempt, is within the
-limits whenever a selection with the same earlier counts and a count of the last value pool from 1
-to that length is sufficient and within the limits (`WalletView.valueLeastCount_searchLists_cap`).
+For the family by value, the least sufficient count that the wallet computes from the lists, over
+the counts from 1 to the length of the note list of the attempt, is within the limits whenever a
+selection with the same earlier counts and a count of the last value pool from 1 to that length is
+sufficient and within the limits (`WalletView.valueLeastCount_searchLists_cap`).
 
 For the family by age, the statement is for a member of that family: a member of a family of all
 eligible notes that is within the limits is the member from the lists with the same count
@@ -2444,18 +2424,6 @@ conserved, and rule V2 holds for the change (`SearchContext.ProposalSound`).
 A sound proposal for the list of change modes that the change strategy lists for the attempt
 (`SearchContext.ResultSound`).
 
-### Lower-bound mode for an attempt
-
-A change mode with a change output is a lower-bound mode for an attempt unless its change goes to a
-value pool in the first stage of closure and another value pool is a source value pool of the
-attempt (`SearchContext.LowerBoundModeFor`): the change mode is a lower-bound mode on the source
-value pools of the attempt. Such a change mode is a lower-bound mode for every candidate with the
-source value pools of the attempt (`SearchContext.lowerBoundModeFor_iff`).
-
-Under the guarantees, every change mode with a change output that the change strategy lists for an
-attempt with one source value pool is a lower-bound mode for it
-(`SearchContext.lowerBoundModeFor_of_mem_of_single`).
-
 ### Choice of earlier counts
 
 For an attempt: note counts with a count from 1 to the length of the list by value in each earlier
@@ -2488,13 +2456,12 @@ The change modes for which the wallet makes a binary search for a family, when i
 in the search within an attempt with several source value pools, in the order of the strategy
 (`SearchContext.searchedModes`). Membership does not say that the wallet reaches a family, and an
 attempt with one source value pool or with none has no binary search. They are the listed change
-modes without a change output, and the listed lower-bound modes whose change threshold is an amount.
+modes without a change output, and the listed change modes whose change threshold is an amount.
 
 For a change mode without a change output, the search finds the least covering count, and for a
-lower-bound mode the least sufficient count. A surplus of a candidate that passes the test of the
-range is at most `MAX_MONEY`, so no candidate reaches a change threshold above `MAX_MONEY`. The
-wallet makes no binary search for a change mode with such a change threshold, and none for a change
-mode with a change output that is not a lower-bound mode.
+change mode with a change output the least sufficient count. A surplus of a candidate that passes
+the test of the range is at most `MAX_MONEY`, so no candidate reaches a change threshold above
+`MAX_MONEY`. The wallet makes no binary search for a change mode with such a change threshold.
 
 The evaluation of a candidate keeps the whole list of the strategy, and stops at the first change
 mode that passes, or at an error that ends the search. The searches for the change modes of a family

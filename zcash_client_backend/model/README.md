@@ -217,21 +217,21 @@ explains the hypotheses that many of these theorems have.
 | What the theorem says | Theorem | File |
 |---|---|---|
 | When the fee arguments agree with the fees of the context, `balanceInMode` returns a balance exactly when there is a fee and the candidate is admissible. | `balanceInMode_isOk_iff` | [`BalanceTheorems.lean`](InputSelection/BalanceTheorems.lean) |
-| In a lower-bound mode, a sufficient candidate stays sufficient with more value in the value pools and the same spend counts. For both candidates, the spend counts and the input totals must agree (`Candidate.CountsAgree`). The input totals of the input classes without a value pool must stay the same, and the greater input totals must be at most `MAX_MONEY` in all. See [A sufficient candidate with more value](#a-sufficient-candidate-with-more-value). | `sufficient_of_totals_le` | [`LowerBound.lean`](InputSelection/LowerBound.lean) |
-| In a lower-bound mode, under a fee rule, a sufficient candidate stays sufficient with one more note of a value pool from which it already spends a note. The spend counts and the input totals of the candidate must agree (`Candidate.CountsAgree`), the note must be worth at least the floor, and the input totals must then be at most `MAX_MONEY` in all. See [A sufficient candidate with more value](#a-sufficient-candidate-with-more-value). | `sufficient_of_addNote` | [`LowerBoundFacts.lean`](InputSelection/LowerBoundFacts.lean) |
-| Let a selection be sufficient in a lower-bound mode. Then the most valuable notes with the same note counts are sufficient there too, and are within the limits exactly when the selection is. The eligible notes and the transparent outputs of the attempt must be worth at most `MAX_MONEY` in all. | `MostValuableArrangement.dominance` | [`MostValuable.lean`](InputSelection/MostValuable.lean) |
-| Let a member of a family be sufficient and within the limits in a lower-bound mode, with a count in the range of the search. Then the binary search returns a count that is no greater, and the member with that count is sufficient and within the limits. The size estimate must not fall when the numbers of a layout grow (`LayoutContext.EstimateMonotone`). | `Family.leastCount_of_sufficient_withinLimits` | [`FamilyLeastCount.lean`](InputSelection/FamilyLeastCount.lean) |
-| Let the binary search return a count, in a lower-bound mode. Then no member with a smaller positive count is sufficient. | `Family.not_sufficient_of_lt_leastCount` | [`FamilyLeastCount.lean`](InputSelection/FamilyLeastCount.lean) |
+| A sufficient candidate stays sufficient with more value and the same spend counts. For both candidates, the spend counts and the input totals must agree (`Candidate.CountsAgree`). The greater input totals must be at most `MAX_MONEY` in all. See [A sufficient candidate with more value](#a-sufficient-candidate-with-more-value). | `sufficient_of_totals_le` | [`LowerBound.lean`](InputSelection/LowerBound.lean) |
+| Under a fee rule, a sufficient candidate stays sufficient with one more note of a value pool from which it already spends a note. The spend counts and the input totals of the candidate must agree (`Candidate.CountsAgree`), the note must be worth at least the floor, and the input totals must then be at most `MAX_MONEY` in all. See [A sufficient candidate with more value](#a-sufficient-candidate-with-more-value). | `sufficient_of_addNote` | [`LowerBoundFacts.lean`](InputSelection/LowerBoundFacts.lean) |
+| Let a selection be sufficient in a change mode. Then the most valuable notes with the same note counts are sufficient there too, and are within the limits exactly when the selection is. The eligible notes and the transparent outputs of the attempt must be worth at most `MAX_MONEY` in all. | `MostValuableArrangement.dominance` | [`MostValuable.lean`](InputSelection/MostValuable.lean) |
+| Let a member of a family be sufficient and within the limits in a change mode, with a count in the range of the search. Then the binary search returns a count that is no greater, and the member with that count is sufficient and within the limits. The size estimate must not fall when the numbers of a layout grow (`LayoutContext.EstimateMonotone`). | `Family.leastCount_of_sufficient_withinLimits` | [`FamilyLeastCount.lean`](InputSelection/FamilyLeastCount.lean) |
+| Let the binary search return a count. Then no member with a smaller positive count is sufficient. | `Family.not_sufficient_of_lt_leastCount` | [`FamilyLeastCount.lean`](InputSelection/FamilyLeastCount.lean) |
 | A result of the function for a request is sound, for lists that agree with the view: its notes are eligible, its change mode is listed, and it is within the limits and admissible, with a balance that conserves the value. | `SearchContext.runRequest_result_sound` | [`RequestSound.lean`](InputSelection/RequestSound.lean) |
 | The rule of the closure state of every value pool holds for the transaction of a result, under the guarantees and for lists that agree with the view. | `SearchContext.runRequest_result_closureRules` | [`RequestSound.lean`](InputSelection/RequestSound.lean) |
-| Let some attempt of the request have a selection with a note in each source value pool, sufficient and within the limits in a change mode that is not a split. The change mode must be a lower-bound mode when the attempt has two or more source value pools. Then the function for a request returns a result or an error that ends the search. The request must pass its checks, and the first three shared hypotheses and the guarantees must hold. | `SearchContext.runRequest_ne_noResult` | [`RequestComplete.lean`](InputSelection/RequestComplete.lean) |
+| Let some attempt of the request have a selection with a note in each source value pool, sufficient and within the limits in a change mode that is not a split. Then the function for a request returns a result or an error that ends the search. The request must pass its checks, and the first three shared hypotheses must hold. | `SearchContext.runRequest_ne_noResult` | [`RequestComplete.lean`](InputSelection/RequestComplete.lean) |
 | Under the same hypotheses, the function returns a result when the checked mode fee is also present at the caps, for every attempt of the request and every change mode that the change strategy lists for it (`SearchContext.FeeAtCaps`). | `SearchContext.runRequest_result` | [`RequestComplete.lean`](InputSelection/RequestComplete.lean) |
 | The only error that can end the search is the error of the fee rule, for lists that agree with the view. | `SearchContext.runRequest_error` | [`RequestErrors.lean`](InputSelection/RequestErrors.lean) |
 | A failure always has a reason, for lists that agree with the view and a valid size estimate. | `SearchContext.runRequestReport_ne_failure_none` | [`ReportReasons.lean`](InputSelection/ReportReasons.lean) |
 | The reason "limit exceeded": the wallet reads the first all-notes call that [covers the payouts](glossary.md#covers-the-payouts) and breaks a limit, and reports the first limit that its layout breaks. Every all-notes call with a change output that covers the payouts breaks a limit. | `SearchContext.runRequestReport_limitExceeded_facts` | [`ReportLimit.lean`](InputSelection/ReportLimit.lean) |
 | The reason "closed value pool": no all-notes call [covers the payouts](glossary.md#covers-the-payouts), and the reported value pool is that of the first call that fails rule V2. | `SearchContext.runRequestReport_closedValuePool_facts` | [`ReportClosed.lean`](InputSelection/ReportClosed.lean) |
 | The reason "insufficient funds": in every attempt of the report, no selection with a note in each source value pool passes rule V0 in a listed change mode that is not a split. | `SearchContext.runRequestReport_insufficientFunds_facts` | [`ReportFunds.lean`](InputSelection/ReportFunds.lean) |
-| The reason "change would be dust": let the candidate of the record be sufficient with the dust action `allowDustChange`. Then the request with that dust action has a result or an error that ends the search. For two or more source value pools, the change mode must be a lower-bound mode. | `SearchContext.runRequestReport_changeWouldBeDust_facts` | [`ReportDust.lean`](InputSelection/ReportDust.lean) |
+| The reason "change would be dust": let the candidate of the record be sufficient with the dust action `allowDustChange`. Then the request with that dust action has a result or an error that ends the search. | `SearchContext.runRequestReport_changeWouldBeDust_facts` | [`ReportDust.lean`](InputSelection/ReportDust.lean) |
 | The reason "the surplus has no destination": the reported surplus is that of a record without a change output, or that of an all-notes call. | `SearchContext.runRequestReport_surplusHasNoDestination_facts` | [`RecordFacts.lean`](InputSelection/RecordFacts.lean) |
 | When the unswept proposal of a result has a change mode, it is a sound proposal, for lists that agree with the view. | `SearchContext.runRequest_unsweptProposal_sound` | [`ProposalSound.lean`](InputSelection/ProposalSound.lean) |
 | Without a sweep, the proposal of a result is sound with free inputs when the unswept proposal has a change mode, under the guarantees and for lists that agree with the view. | `SearchContext.runRequest_finishProposal_sound_of_none` | [`RequestProposal.lean`](InputSelection/RequestProposal.lean) |
@@ -394,13 +394,13 @@ The fee rule states the floor, which is 0 under a fixed rule.
 
 ### A sufficient candidate with more value
 
-This part covers lower-bound modes, and three theorems about a sufficient candidate in a lower-bound
-mode.
+This part covers lower-bound modes, and three theorems about a sufficient candidate. A lower-bound
+mode is a change mode with a change output. A change mode with a sufficient candidate is one, so the
+theorems have no hypothesis on the change mode.
 
 - First, a sufficient candidate stays sufficient with more value and the same spend counts, under
-  three conditions.
+  two conditions.
   - The spend counts and the input totals agree for both candidates (`Candidate.CountsAgree`).
-  - The input totals of the input classes without a value pool stay the same.
   - The greater input totals are at most `MAX_MONEY` in all.
 - Second, candidates with the same spend counts are within the limits together.
 - Third, under a fee rule, a sufficient candidate whose spend counts and input totals agree stays
@@ -423,8 +423,8 @@ input totals at least as great.
 
 This part also covers the dominance of the most valuable notes. Let the eligible notes and the
 transparent outputs that every candidate of the attempt spends be worth at most `MAX_MONEY` in all.
-Then the candidate of the most valuable notes is sufficient in a lower-bound mode whenever the
-candidate of a selection with the same spend counts is sufficient there.
+Then the candidate of the most valuable notes is sufficient in a change mode whenever the candidate
+of a selection with the same spend counts is sufficient there.
 
 ## Least counts and families
 
@@ -441,8 +441,8 @@ the last value pool.
 The next claims have the same bound on the total value as
 [the dominance of the most valuable notes](#the-dominance-of-the-most-valuable-notes).
 
-- In a lower-bound mode, under a fee rule, a sufficient member with at least one note of the last
-  value pool stays sufficient with a greater count.
+- Under a fee rule, a sufficient member with at least one note of the last value pool stays
+  sufficient with a greater count.
 - A member within the limits stays within the limits with a smaller count.
 
 So the binary search returns the least sufficient count of a family.
@@ -609,8 +609,8 @@ These facts hold for the list of the attempts:
   worth at most `MAX_MONEY` in all.
 - With a valid size estimate, the spend count of a value pool in a layout within the limits is also
   at most the cap of the value pool.
-- The theorem about the least count for an attempt still has further hypotheses, among them that the
-  change mode is a lower-bound mode, and that a selection is sufficient in it and within the limits.
+- The theorem about the least count for an attempt still has further hypotheses, among them that a
+  selection is sufficient in the change mode and within the limits.
 
 ### The errors that end a search
 
@@ -653,8 +653,8 @@ the binary search without errors.
 
 Let the lists agree with the view and pass the test of the range. Take a family of an attempt of the
 list that varies the notes of one source value pool of the attempt. Let a member with at least one
-of these notes be sufficient in a lower-bound mode. Then no step along the family for that change
-mode returns an error.
+of these notes be sufficient in a change mode. Then no step along the family for that change mode
+returns an error.
 
 ### The search within an attempt with one source value pool
 
@@ -681,14 +681,11 @@ Each candidate is a selection of eligible notes of the attempt, and a result is 
 and admissible in a listed change mode.
 
 The claims that a search within an attempt returns a result or an error are for lists that agree
-with the view and pass the test of the range. The claims are also for a fixed context with the
-guarantees and a valid size estimate.
+with the view and pass the test of the range. The claims are also for a valid size estimate. They
+need no guarantees of the fixed context.
 
 - Suppose that a selection with a note in the source value pool is sufficient and within the limits
   in a change mode that is not a split. Then the search returns a result or an error.
-- A change mode with a change output is a lower-bound mode for an attempt unless its change goes to
-  a value pool in the first stage of closure and another value pool is a source value pool of the
-  attempt.
 
 ### The search within an attempt with several source value pools
 
@@ -701,7 +698,7 @@ down, and leaves out a choice when every listed change mode breaks the limits wi
 last value pool. For each other choice, it takes the family by age and then the family by value, or
 the family by value alone under `preferFewest`. For a family, it runs the binary search with errors
 for each searched change mode: each listed change mode without a change output, and each listed
-lower-bound mode whose change threshold is an amount. It then evaluates the members with the counts
+change mode whose change threshold is an amount. It then evaluates the members with the counts
 found, in increasing order and each once.
 
 For a change mode without a change output, the count is the least covering count: the least whose
@@ -729,7 +726,7 @@ size estimate. It needs no guarantees of the fixed context.
 
 - Each candidate is a selection of eligible notes of the attempt, and a result is sound.
 - Suppose that a selection with a note in each source value pool is sufficient and within the limits
-  in a lower-bound mode that is not a split. Then the search returns a result or an error.
+  in a change mode that is not a split. Then the search returns a result or an error.
 - When the search starts without a record, the wallet has after the search the first record that an
   evaluated candidate sets.
 
@@ -796,12 +793,9 @@ The claims about a sound result and about closure states are for lists that agre
 
 The model proves that the function returns a result or an error under these hypotheses:
 
-- Let the lists agree with the view, let the fixed context have the guarantees, and let the size
-  estimate be valid.
+- Let the lists agree with the view, and let the size estimate be valid.
 - Suppose that some attempt that the wallet makes has a selection with a note in each source value
   pool, sufficient and within the limits in a change mode that is not a split.
-- Suppose also that the change mode is a lower-bound mode when the attempt has two or more source
-  value pools.
 
 Then the function returns a result or an error. When the request also passes the checks and the test
 of the range, and the checked mode fee is present at the caps, the function returns a result.
@@ -902,8 +896,7 @@ output: its attempt, its change mode, and its candidate, which the wallet evalua
   least the relay dust threshold.
 
 Then, with only that dust action changed (`SearchContext.withDustAction`), the function for a
-request returns a result or an error that ends the search. For an attempt with two or more source
-value pools, this claim has the hypothesis that the change mode of the record is a lower-bound mode.
+request returns a result or an error that ends the search.
 
 With transparent change and a surplus below the relay dust threshold, the same candidate fails again
 with that dust action. So does a candidate with one shielded change output, the surplus 0 and no
@@ -992,11 +985,10 @@ Under the conditions for a report "change would be dust"
 that the unswept proposal has a change mode.
 
 For the reason "change would be dust", let the candidate of the record be sufficient with the dust
-action `allowDustChange`, and let the change mode of the record be a lower-bound mode when the
-attempt has two or more source value pools. Then the request with that dust action has a result
-whose unswept proposal has a change mode, when no call of its search returns the error of the fee
-rule. The unswept proposal has a change mode without a list with splits, and with every list with
-splits for the attempt of that result.
+action `allowDustChange`. Then the request with that dust action has a result whose unswept proposal
+has a change mode, when no call of its search returns the error of the fee rule. The unswept
+proposal has a change mode without a list with splits, and with every list with splits for the
+attempt of that result.
 
 ### The free inputs of a proposal
 

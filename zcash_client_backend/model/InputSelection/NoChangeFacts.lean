@@ -1,4 +1,4 @@
-import InputSelection.LowerBound
+import InputSelection.AdmissibleFacts
 import InputSelection.AdmissibleFacts
 
 /-!
@@ -14,9 +14,8 @@ the context of the rules:
   (`ruleV1Holds_noChangeOutput_some_iff`);
 * rule V1 of any change mode depends on the auxiliary fee only for a positive surplus that is at
   most the cap (`ChangeMode.ruleV1Admits_iff_of_auxiliaryFee`);
-* no candidate is sufficient in a change mode without a change output, and such a change mode is no
-  lower-bound mode (`not_sufficient_of_not_hasChangeOutput`,
-  `not_lowerBoundMode_of_not_hasChangeOutput`);
+* no candidate is sufficient in a change mode without a change output
+  (`not_sufficient_of_not_hasChangeOutput`);
 * when the wallet does not admit a positive surplus that is at most the cap under `addDustToFee`,
   rule V1 holds in the change mode of the successor, and its change output holds more than 0
   (`ruleV1Holds_successor_of_not_ruleV1Holds`);
@@ -109,19 +108,13 @@ theorem ruleV1Holds_noChangeOutput_some_iff {s : Successor}
   refine or_congr_right (and_congr_right fun _ => or_congr ?_ (and_congr_right fun _ => ?_)) <;>
     dsimp only <;> omega
 
-/-! ## Sufficient candidates and lower-bound modes -/
+/-! ## Sufficient candidates and change outputs -/
 
 /-- No candidate is sufficient in a change mode without a change output, also not an admissible
 one. -/
 theorem not_sufficient_of_not_hasChangeOutput {m : ChangeMode} (h : ¬ m.HasChangeOutput)
     (ctx : RuleContext) (c : Candidate) : ¬ Sufficient ctx c m :=
   fun hsuff => h hsuff.hasChangeOutput
-
-/-- A change mode without a change output is a lower-bound mode for no candidate, also not for one
-with one source value pool. -/
-theorem not_lowerBoundMode_of_not_hasChangeOutput {m : ChangeMode} (h : ¬ m.HasChangeOutput)
-    (ctx : RuleContext) (c : Candidate) : ¬ LowerBoundMode ctx c m :=
-  fun hlb => h hlb.1
 
 /-! ## A candidate between a change mode without a change output and its successor -/
 

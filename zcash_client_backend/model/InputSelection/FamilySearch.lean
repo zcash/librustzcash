@@ -1,6 +1,5 @@
 import InputSelection.AttemptSteps
 import InputSelection.ListLeastCountErr
-import InputSelection.AttemptLowerBound
 import InputSelection.ListExcept
 
 /-!
@@ -21,9 +20,9 @@ The search within a family (`SearchContext.familySearch`) has two parts.
   (`SearchLists.familyLeastCountErr`) for each searched change mode of the attempt
   (`SearchContext.searchedModes`), in the order of the strategy (`SearchContext.familyLeastCounts`).
   A searched change mode is a change mode that the change strategy lists for the attempt. It has no
-  change output, or it is a lower-bound mode for the attempt whose change threshold is an amount.
-  The first search that returns an error ends the search within the attempt with that error, before
-  the wallet evaluates any member of the family.
+  change output, or its change threshold is an amount. The first search that returns an error ends
+  the search within the attempt with that error, before the wallet evaluates any member of the
+  family.
 * Otherwise the wallet evaluates the members with the counts that the searches returned, in
   increasing order and each once (`LeastCount.ascending`, `SearchContext.familyCandidates`), with
   the run over candidates.
@@ -39,10 +38,9 @@ increasing order and each once are exactly the counts that the searches returned
 (`LeastCount.mem_ascending_iff`, `LeastCount.pairwise_ascending`,
 `SearchContext.mem_ascending_familyLeastCounts_iff`); each change mode of
 `SearchContext.searchedModes` has a search with a result when no search returns an error
-(`SearchContext.exists_mem_of_familyLeastCounts_eq_ok`); a searched change mode with a change output
-is a lower-bound mode for the attempt (`SearchContext.lowerBoundModeFor_of_mem_searchedModes`); and
-an error is the error of the first search with one, at the first count of its binary search at which
-the step returns an error (`SearchContext.exists_of_familyLeastCounts_eq_error`,
+(`SearchContext.exists_mem_of_familyLeastCounts_eq_ok`); and an error is the error of the first
+search with one, at the first count of its binary search at which the step returns an error
+(`SearchContext.exists_of_familyLeastCounts_eq_error`,
 `SearchContext.exists_probe_of_familyLeastCounts_eq_error`).
 
 No definition or theorem of this module names a particular value pool.
@@ -151,30 +149,22 @@ pool or with none, the wallet makes no binary search. The argument `sc` is the f
 
 * `m` has no change output. The binary search finds the least count whose member covers the payouts
   and the mode fee of `m` (`Candidate.covers`);
-* `m` is a lower-bound mode for `a` (`SearchContext.LowerBoundModeFor`), and its change threshold is
-  an amount (`(m.changeThreshold? sc.settings).isSome`). The binary search finds the least count
-  whose member is sufficient in `m`. No surplus of a candidate whose input totals sum to at most
-  `MAX_MONEY` reaches a change threshold above `MAX_MONEY`, so a binary search for a change mode
-  with a greater change threshold finds no count. -/
+* the change threshold of `m` is an amount (`(m.changeThreshold? sc.settings).isSome`). The binary
+  search finds the least count whose member is sufficient in `m`. No surplus of a candidate whose
+  input totals sum to at most `MAX_MONEY` reaches a change threshold above `MAX_MONEY`, so a binary
+  search for a change mode with a greater change threshold finds no count. -/
 def searchedModes (sc : SearchContext) (a : Attempt) : List ChangeMode :=
   (sc.listedModes a.kind a.sourceSummary).filter fun m =>
     decide (¬ m.HasChangeOutput ∨
-      (sc.LowerBoundModeFor a m ∧ (m.changeThreshold? sc.settings).isSome))
+      (m.changeThreshold? sc.settings).isSome)
 
 /-- A change mode is in `sc.searchedModes a` exactly when the change strategy lists it for `a`, and
-it has no change output, or is a lower-bound mode for `a` with a change threshold that is an
-amount. -/
+it has no change output or its change threshold is an amount. -/
 theorem mem_searchedModes_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) :
     m ∈ sc.searchedModes a ↔
       m ∈ sc.listedModes a.kind a.sourceSummary ∧
-        (¬ m.HasChangeOutput ∨
-          (sc.LowerBoundModeFor a m ∧ (m.changeThreshold? sc.settings).isSome)) := by
+        (¬ m.HasChangeOutput ∨ (m.changeThreshold? sc.settings).isSome) := by
   rw [searchedModes, List.mem_filter, decide_eq_true_iff]
-
-/-- A searched change mode with a change output is a lower-bound mode for the attempt. -/
-theorem lowerBoundModeFor_of_mem_searchedModes {sc : SearchContext} {a : Attempt} {m : ChangeMode}
-    (h : m ∈ sc.searchedModes a) (hchange : m.HasChangeOutput) : sc.LowerBoundModeFor a m :=
-  (((mem_searchedModes_iff ..).mp h).2.resolve_left fun hno => hno hchange).1
 
 /-- The searches for the least counts of a family. The argument `sc` is the fixed context, `lists`
 is the note lists of the search, `a` is the attempt, `n` is the choice of earlier counts, `x` is

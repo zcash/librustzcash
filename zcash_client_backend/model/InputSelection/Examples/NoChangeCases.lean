@@ -1,3 +1,4 @@
+import InputSelection.LowerBoundFacts
 import InputSelection.NoChangeFacts
 import InputSelection.FailureReport
 import InputSelection.ChangeChoice
@@ -288,14 +289,11 @@ example :
       ¬ RuleV3 ctx (oneInput p2pkh 52_000) noChangeLast := by
   decide
 
-/-- An exact payment is admissible without a change output, and not sufficient. The change mode
-without a change output is no lower-bound mode, and the P2PKH change output is one. -/
+/-- An exact payment is admissible without a change output, and not sufficient. -/
 example :
     let ctx := (noChangeSearch .reject 1_000).attemptContext generalIronwood
     Admissible ctx (oneInput p2pkh 52_000) noChangeThenP2pkh ∧
-      ¬ Sufficient ctx (oneInput p2pkh 52_000) noChangeThenP2pkh ∧
-      ¬ LowerBoundMode ctx (oneInput p2pkh 52_000) noChangeThenP2pkh ∧
-      LowerBoundMode ctx (oneInput p2pkh 52_000) p2pkhMode := by
+      ¬ Sufficient ctx (oneInput p2pkh 52_000) noChangeThenP2pkh := by
   decide
 
 /-! ## The theorems applied to examples -/
@@ -327,13 +325,27 @@ example (action : DustAction) (c : Candidate) :
       (contextOf action 1_000).surplus c noChangeLast = 0 :=
   ruleV1Holds_noChangeOutput_iff_of_auxiliaryFee?_eq_none rfl
 
-/-- No candidate is sufficient without a change output, and the change mode is a lower-bound mode
-for no candidate, by `not_sufficient_of_not_hasChangeOutput` and
-`not_lowerBoundMode_of_not_hasChangeOutput`. -/
+/-- No candidate is sufficient without a change output, by `not_sufficient_of_not_hasChangeOutput`.
+-/
 example (action : DustAction) (c : Candidate) :
-    ¬ Sufficient (contextOf action 1_000) c noChangeThenP2pkh ∧
-      ¬ LowerBoundMode (contextOf action 1_000) c noChangeThenP2pkh :=
-  ⟨not_sufficient_of_not_hasChangeOutput id _ _, not_lowerBoundMode_of_not_hasChangeOutput id _ _⟩
+    ¬ Sufficient (contextOf action 1_000) c noChangeThenP2pkh :=
+  not_sufficient_of_not_hasChangeOutput id _ _
+
+/-- The hypothesis `m.HasChangeOutput` of `admissible_of_totals_le` is needed. Without a change
+output, one P2PKH input of 52,000 has the surplus 0 and is admissible, and one of 72,001 has the
+surplus 20,001, above the cap 20,000, and is not admissible. Every other hypothesis of the theorem
+holds. -/
+example :
+    ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
+      c.CountsAgree → c.TotalsLe c' → c'.CountsAgree → sumClasses c'.totals ≤ MAX_MONEY →
+      (m.changeThreshold ctx.settings = some 0 ∨ ¬ m.IsOneShieldedOutput ∨
+        ctx.settings.hasMemo = false) →
+      Admissible ctx c m → Admissible ctx c' m := by
+  intro h
+  have hadm := h (contextOf .reject 1_000) (oneInput p2pkh 52_000) (oneInput p2pkh 72_001)
+    noChangeThenP2pkh (by decide) ⟨rfl, by decide⟩ (by decide) (by decide)
+    (Or.inr (Or.inl (by decide))) (by decide)
+  exact absurd hadm (by decide)
 
 /-- The input of 53,600 under `addDustToFee` with the policy dust threshold 500. The wallet does not
 admit the surplus 1,600 without a change output, so with the P2PKH change output, rules V0 and V1

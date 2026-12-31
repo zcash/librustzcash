@@ -182,7 +182,7 @@ example :
 Let the last first set of the unlocked class be sufficient in Ironwood change and within the limits,
 in a request that passes the checks and the test of the range. Then the search does not return "no
 result". -/
-example {sc : SearchContext} {lists : SearchLists} {v : WalletView} (hg : sc.Guarantees)
+example {sc : SearchContext} {lists : SearchLists} {v : WalletView}
     (hc : sc.PassesChecks) (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
     (hL : unlockedAlone ∈ sc.policy.attemptLocks)
@@ -193,7 +193,7 @@ example {sc : SearchContext} {lists : SearchLists} {v : WalletView} (hg : sc.Gua
       ironwoodOne
         (Candidate.ofNotes (fun _ => []) (sc.lastFirstSet lists unlockedAlone)).counts)) :
     ∃ run, sc.runRequest lists = .ok run ∧ run.outcome ≠ .noResult :=
-  SearchContext.runRequest_ne_noResult_of_outputsAlone hg hc hagree hpass hvalid
+  SearchContext.runRequest_ne_noResult_of_outputsAlone hc hagree hpass hvalid
     (r := { locks := unlockedAlone, outputs := sc.lastFirstSet lists unlockedAlone
             withNotes := true })
     (List.mem_flatMap.mpr ⟨unlockedAlone, hL,

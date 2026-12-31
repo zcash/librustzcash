@@ -7,7 +7,6 @@ import InputSelection.Examples.OneSourceFixtures
 
 The examples use the fixed context `oneSearch` of the module `OneSourceFixtures`:
 
-* lower-bound modes for an attempt;
 * a size estimate that falls when a spend is added, under which the sequence ends before a
   sufficient candidate within the limits;
 * an empty selection that is sufficient and within the limits, while the search has no result.
@@ -19,33 +18,11 @@ every example module.
 namespace InputSelection.Examples.OneSourceModeCases
 
 open InputSelection
-open InputSelection.SearchContext (lowerBoundModeFor_of_mem_of_single)
 open InputSelection.Examples.Fixtures
-  (saplingOne ironwoodOne orchardOne note ironwoodAttempt nu8Layout partialEstimate
+  (saplingOne ironwoodOne note ironwoodAttempt nu8Layout partialEstimate
     partialContext_validEstimate stylesFromNU6_3 ironwoodPayment rejectSettings ironwoodCounts)
 open InputSelection.Examples.OneSourceFixtures
-  (oneSearch oneSearch_guarantees paymentIronwood ironwoodLists globalTwo)
-
-/-! ## Lower-bound modes for an attempt -/
-
-/-- Under the closure states from NU6.3, Orchard is in the first stage of closure. For the attempt
-with the only source value pool Ironwood, the change in Ironwood and the change in Sapling are
-lower-bound modes, and the change in Orchard is not. For an attempt with the source value pools
-Orchard and Ironwood, the change in Orchard is not a lower-bound mode either. -/
-example :
-    oneSearch.LowerBoundModeFor ironwoodAttempt ironwoodOne ∧
-      oneSearch.LowerBoundModeFor ironwoodAttempt saplingOne ∧
-      ¬ oneSearch.LowerBoundModeFor ironwoodAttempt orchardOne ∧
-      ¬ oneSearch.LowerBoundModeFor
-        { ironwoodAttempt with sources := PoolSet.ofBools false true true } orchardOne ∧
-      oneSearch.LowerBoundModeFor
-        { ironwoodAttempt with sources := PoolSet.ofBools false true true } ironwoodOne := by
-  decide
-
-/-- Under the guarantees, every change mode with a change output that the change strategy lists for
-an attempt with one source value pool is a lower-bound mode for it. -/
-example : oneSearch.LowerBoundModeFor ironwoodAttempt saplingOne :=
-  lowerBoundModeFor_of_mem_of_single oneSearch_guarantees rfl (by decide) trivial
+  (oneSearch paymentIronwood ironwoodLists globalTwo)
 
 /-! ## A size estimate that falls when a spend is added -/
 

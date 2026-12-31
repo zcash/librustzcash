@@ -29,9 +29,8 @@ The module holds these theorems:
   unswept proposal has the change mode and the balance of the result
   (`SearchContext.unsweptProposal_none`, `SearchContext.runRequest_unsweptProposal_changeModes`);
 * for the reason "change would be dust", when the candidate of the record is sufficient with the
-  dust action `allowDustChange` and its change mode is a lower-bound mode for an attempt with two or
-  more source value pools, the request with that dust action has a result whose unswept proposal has
-  a change mode, when the fee rule returns no error
+  dust action `allowDustChange`, the request with that dust action has a result whose unswept
+  proposal has a change mode, when the fee rule returns no error
   (`SearchContext.DustReportFacts.unsweptProposal_passes`).
 
 No definition or theorem of this module names a particular value pool.
@@ -223,9 +222,8 @@ variable {v : WalletView}
 
 Hypotheses: the facts of a report "change would be dust" hold (`SearchContext.DustReportFacts`); in
 the rule context of the attempt of its record with the dust action `.allowDustChange`, the candidate
-of the record is sufficient in the change mode of the record; that change mode is a lower-bound mode
-for the attempt of the record when that attempt has two or more source value pools; and no call of
-the wallet in the search within an attempt that the wallet searches for the fixed context
+of the record is sufficient in the change mode of the record; and no call of the wallet in the
+search within an attempt that the wallet searches for the fixed context
 `sc.withDustAction .allowDustChange` returns the error of the fee rule.
 
 Conclusion: the function for a request for `sc.withDustAction .allowDustChange` returns a value `r`
@@ -237,8 +235,6 @@ theorem DustReportFacts.unsweptProposal_passes {run : SearchRun} {rec : AttemptR
     (hfacts : sc.DustReportFacts lists v run rec surplus threshold)
     (hsuff : Sufficient ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
       rec.record.candidate rec.record.changeMode)
-    (hlb : 2 ≤ rec.attempt.sources.card →
-      sc.LowerBoundModeFor rec.attempt rec.record.changeMode)
     (hnofee : ∀ a' ∈ (sc.withDustAction .allowDustChange).searched lists,
       ¬ (sc.withDustAction .allowDustChange).FeeErrorCall lists a') :
     ∃ r a notes m b, (sc.withDustAction .allowDustChange).runRequest lists = .ok r ∧
@@ -248,7 +244,7 @@ theorem DustReportFacts.unsweptProposal_passes {run : SearchRun} {rec : AttemptR
           ((sc.withDustAction .allowDustChange).listedModes a.kind a.sourceSummary) modes) →
         ∃ m' b', (sc.withDustAction .allowDustChange).unsweptProposal a notes m b modes? =
           .passes m' b' := by
-  obtain ⟨r, hrun, a, notes, m, b, hr⟩ := (hfacts.allowDustRequest hsuff hlb).2 hnofee
+  obtain ⟨r, hrun, a, notes, m, b, hr⟩ := (hfacts.allowDustRequest hsuff).2 hnofee
   refine ⟨r, a, notes, m, b, hrun, hr, fun modes? hmodes => ?_⟩
   obtain ⟨m', b', hp, _⟩ := runRequest_unsweptProposal_passes hrun hr hmodes
   exact ⟨m', b', hp⟩

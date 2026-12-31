@@ -38,7 +38,7 @@ def oneSearch : SearchContext :=
   { evalSearch with listedModes := fun k src => oneModes k src.pools }
 
 /-- The fixed context `oneSearch` has the guarantees, by `decide`. -/
-theorem oneSearch_guarantees : oneSearch.Guarantees where
+example : oneSearch.Guarantees where
   rules := fun k => by cases k <;> decide
   baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide

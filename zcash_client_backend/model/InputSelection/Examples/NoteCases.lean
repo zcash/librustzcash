@@ -178,18 +178,16 @@ example (n : NoteCounts) :
 
 /-! ## The dominance of the most valuable notes -/
 
-/-- In `fee5000Context`, the mode fee for `threeCounts` is 20,000. The candidate of the
-oldest notes, worth 48,000, does not pay the payment of 40,000 and the mode fee, and is not
-sufficient. The candidate of `betweenSelection`, worth 75,000, has the surplus 15,000 and is
-sufficient in one change output in Ironwood. That change mode is a lower-bound mode for it,
-because Ironwood is open. The candidate of the most valuable notes, worth 85,000, has the
-surplus 25,000. -/
+/-- In `fee5000Context`, the mode fee for `threeCounts` is 20,000. The candidate of the oldest
+notes, worth 48,000, does not pay the payment of 40,000 and the mode fee, and is not sufficient. The
+candidate of `betweenSelection`, worth 75,000, has the surplus 15,000 and is sufficient in one
+change output in Ironwood. The candidate of the most valuable notes, worth 85,000, has the surplus
+25,000. -/
 example :
     fee5000Context.modeFee ironwoodOne threeCounts = 20_000 ∧
       ¬ RuleV0 fee5000Context oldestSelection.candidate ironwoodOne ∧
       ¬ Sufficient fee5000Context oldestSelection.candidate ironwoodOne ∧
       fee5000Context.surplus betweenSelection.candidate ironwoodOne = 15_000 ∧
-      LowerBoundMode fee5000Context betweenSelection.candidate ironwoodOne ∧
       Sufficient fee5000Context betweenSelection.candidate ironwoodOne ∧
       fee5000Context.surplus (twoPoolByValue.mostValuable threeNoteCounts).candidate ironwoodOne =
         25_000 := by
@@ -205,7 +203,7 @@ example (a : MostValuableArrangement twoPoolNotes) (limits : Limits) :
           (a.mostValuable (NoteCounts.ofNotes betweenSelection.notes)).candidate.counts) ↔
         limits.WithinLimits nu8Layout
           (nu8Layout.layout fee5000Context ironwoodOne betweenSelection.candidate.counts)) :=
-  MostValuableArrangement.dominance (by decide) (by decide) (by decide) a limits nu8Layout
+  MostValuableArrangement.dominance (by decide) (by decide) a limits nu8Layout
 
 /-! ## The test of a search -/
 
@@ -216,8 +214,8 @@ a sufficient selection with these spend counts exists. -/
 example :
     ∃ s : Selection twoPoolNotes, NoteCounts.ofNotes s.notes = threeNoteCounts ∧
       Sufficient fee5000Context s.candidate ironwoodOne :=
-  (MostValuableArrangement.exists_sufficient_iff (a := twoPoolByValue) (by decide) (by decide)
-    (by decide)).mpr (by decide)
+  (MostValuableArrangement.exists_sufficient_iff (by decide) (by decide) twoPoolByValue _ _).mpr
+    (by decide)
 
 /-- The converse direction of the test holds only with the bound on the spend counts. For
 four Sapling spends and two Ironwood spends, the most valuable notes hold the three Sapling
@@ -331,8 +329,7 @@ not sufficient. The most valuable notes with the same spend counts are the note 
 candidate has the surplus 2,000, which is positive and less than the policy dust threshold, and is
 not admissible. -/
 example :
-    LowerBoundMode nu8MemoContext dustSelection.candidate ironwoodOne ∧
-      nu8MemoContext.surplus dustSelection.candidate ironwoodOne = 0 ∧
+    nu8MemoContext.surplus dustSelection.candidate ironwoodOne = 0 ∧
       Admissible nu8MemoContext dustSelection.candidate ironwoodOne ∧
       ¬ Sufficient nu8MemoContext dustSelection.candidate ironwoodOne ∧
       nu8MemoContext.surplus (dustByValue.mostValuable (NoteCounts.ofNotes
@@ -348,12 +345,11 @@ of "sufficient" is false. -/
 example :
     ¬ ∀ (floor : Nat) (e : EligibleNotes floor) (ctx : RuleContext) (m : ChangeMode)
       (s : Selection e) (a : MostValuableArrangement e),
-      e.totalValue ≤ MAX_MONEY → LowerBoundMode ctx s.candidate m →
-        Admissible ctx s.candidate m →
+      e.totalValue ≤ MAX_MONEY → Admissible ctx s.candidate m →
         Admissible ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m := by
   intro h
   have hadm := h 1_000 dustNotes nu8MemoContext ironwoodOne dustSelection dustByValue (by decide)
-    (by decide) (by decide)
+    (by decide)
   exact absurd hadm (by decide)
 
 /-! ## Eligible notes worth more than `MAX_MONEY` in all -/
@@ -390,13 +386,11 @@ def rangeByValue : MostValuableArrangement rangeNotes :=
     mostValuableFirst := by decide }
 
 /-- The eligible notes are worth `MAX_MONEY + 20` in all. In `nu8Context`, the candidate of
-`rangeSelection` has the sum of input totals `MAX_MONEY` and is sufficient in one change
-output in Ironwood, a lower-bound mode for it. The most valuable notes with the same spend
-counts hold the Sapling note 20. Their input totals sum to `MAX_MONEY + 10`, and their
-candidate is not sufficient. -/
+`rangeSelection` has the sum of input totals `MAX_MONEY` and is sufficient in one change output in
+Ironwood. The most valuable notes with the same spend counts hold the Sapling note 20. Their input
+totals sum to `MAX_MONEY + 10`, and their candidate is not sufficient. -/
 example :
     rangeNotes.totalValue = MAX_MONEY + 20 ∧
-      LowerBoundMode nu8Context rangeSelection.candidate ironwoodOne ∧
       Sufficient nu8Context rangeSelection.candidate ironwoodOne ∧
       sumClasses (rangeByValue.mostValuable (NoteCounts.ofNotes
           rangeSelection.notes)).candidate.totals =
@@ -411,11 +405,10 @@ sufficiency part of `MostValuableArrangement.dominance` is false. -/
 example :
     ¬ ∀ (floor : Nat) (e : EligibleNotes floor) (ctx : RuleContext) (m : ChangeMode)
       (s : Selection e) (a : MostValuableArrangement e),
-      LowerBoundMode ctx s.candidate m → Sufficient ctx s.candidate m →
+      Sufficient ctx s.candidate m →
         Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m := by
   intro h
   have hsuff := h 5 rangeNotes nu8Context ironwoodOne rangeSelection rangeByValue (by decide)
-    (by decide)
   exact absurd hsuff.admissible.inRange (by decide)
 
 end InputSelection.Examples.NoteCases

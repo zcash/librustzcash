@@ -17,23 +17,21 @@ The module holds these theorems:
 
 * the step: the member with the count `a + 1` is the member with the count `a` and one more note in
   the last value pool, worth the value of the next note of the list (`Family.addsNote_member_succ`);
-  members with positive counts have the same source value pools (`Family.sources_member_eq`), their
-  spend counts and input totals agree (`Family.countsAgree_member`), and their input totals sum to
-  at most `MAX_MONEY` when the eligible notes and the transparent outputs that every candidate of
-  the attempt spends are worth at most `MAX_MONEY` in all
+  the spend counts and the input totals of a member agree (`Family.countsAgree_member`), and its
+  input totals sum to at most `MAX_MONEY` when the eligible notes and the transparent outputs that
+  every candidate of the attempt spends are worth at most `MAX_MONEY` in all
   (`Family.sumClasses_totals_member_le_maxMoney`);
 * two families with the same last value pool, the same earlier notes outside the last value
   pool, and the same first `a` notes of their lists have the same member with the count `a`
   (`Family.member_eq_of_take_eq`, `Family.member_eq_of_earlier_eq_off_last`,
   `Family.member_eq_of_order_eq_take`);
 * a property of candidates that one more note of the list keeps holds for the members with greater
-  counts (`Family.candidate_of_le`). In a lower-bound mode, under a fee rule, a sufficient member
-  stays sufficient with a greater count (`Family.sufficient_member_of_le`);
+  counts (`Family.candidate_of_le`). Under a fee rule, a sufficient member stays sufficient with a
+  greater count (`Family.sufficient_member_of_le`);
 * for one change mode: when the floor of the eligible notes is the floor of the fee rule, the
   eligible notes and the transparent outputs that every candidate of the attempt spends are worth at
-  most `MAX_MONEY` in all, the change mode is a lower-bound mode for the members, and some member
-  with a positive count is sufficient in it, the checked mode fee in that change mode of every
-  member is present (`Family.modeFeeUnder?_isSome_member`);
+  most `MAX_MONEY` in all, and some member with a positive count is sufficient in it, the checked
+  mode fee in that change mode of every member is present (`Family.modeFeeUnder?_isSome_member`);
 * a member whose layout is within the limits stays within the limits with a smaller count
   (`Family.withinLimits_member_of_le`);
 * the evaluation of a member is `balanceInModeUnder` on its inputs (`Family.evaluate`), and the
@@ -220,26 +218,6 @@ theorem counts_member_last_pos (F : Family e) {a : Nat} (ha : 1 ≤ a)
   rw [counts_member_last]
   omega
 
-/-- Members with positive counts have the same source value pools. If `1 ≤ a` and `1 ≤ b`, then
-the member with the count `a` and the member with the count `b` have the same source value
-pools. -/
-theorem sources_member_eq (F : Family e) {a b : Nat} (ha : 1 ≤ a) (hb : 1 ≤ b) :
-    (F.member a).candidate.sources = (F.member b).candidate.sources := by
-  funext y
-  rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff, Candidate.sources_eq_true_iff]
-  by_cases hy : y = F.last
-  · rw [hy, counts_member_last, counts_member_last]
-    omega
-  · rw [counts_member_of_ne F a hy, counts_member_of_ne F b hy]
-
-/-- The lower-bound mode is the same for all members with positive counts. If `1 ≤ a` and
-`1 ≤ b`, then `m` is a lower-bound mode for the member with the count `a` exactly when `m` is a
-lower-bound mode for the member with the count `b`. -/
-theorem lowerBoundMode_member_iff (F : Family e) {a b : Nat} (ha : 1 ≤ a) (hb : 1 ≤ b)
-    (ctx : RuleContext) (m : ChangeMode) :
-    LowerBoundMode ctx (F.member a).candidate m ↔ LowerBoundMode ctx (F.member b).candidate m :=
-  lowerBoundMode_iff_of_sources_eq (F.sources_member_eq ha hb) ctx m
-
 /-- The spend counts and the input totals of every member agree. -/
 theorem countsAgree_member (F : Family e) (a : Nat) : (F.member a).candidate.CountsAgree :=
   Selection.countsAgree_candidate _
@@ -272,23 +250,21 @@ theorem candidate_of_le {F : Family e} {P : Candidate → Prop} {a b : Nat}
     · rw [← Nat.add_assoc, F.member_succ_candidate_of_length_le (by omega)]
       exact hprev
 
-/-- A sufficient member stays sufficient with a greater count, in a lower-bound mode.
+/-- A sufficient member stays sufficient with a greater count.
 
 Hypotheses: `ctx` has the mode fee under `rule`, and the eligible notes are over the floor of
 `rule`. The eligible notes and the transparent outputs that every candidate of the attempt spends
-are worth at most `MAX_MONEY` in all. The change mode `m` is a lower-bound mode for the member with
-the count `a`, and `1 ≤ a ≤ b`.
+are worth at most `MAX_MONEY` in all, and `1 ≤ a ≤ b`.
 
 Conclusion: if the member with the count `a` is sufficient in `m`, then the member with the
 count `b` is sufficient in `m`. -/
 theorem sufficient_member_of_le {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode} {a b : Nat}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
-    (hlb : LowerBoundMode ctx (F.member a).candidate m) (ha : 1 ≤ a) (hab : a ≤ b)
+    (ha : 1 ≤ a) (hab : a ≤ b)
     (h : Sufficient ctx (F.member a).candidate m) : Sufficient ctx (F.member b).candidate m :=
   candidate_of_le (P := fun c => Sufficient ctx c m) (fun k hak hk hprev =>
     sufficient_of_addNote hfee (F.countsAgree_member k)
-      ((F.lowerBoundMode_member_iff (b := k) ha (by omega) ctx m).mp hlb)
       (F.addsNote_member_succ hk) (F.counts_member_last_pos (by omega) (by omega))
       (Nat.le_of_lt (F.floor_lt_value_getElem hk))
       (F.sumClasses_totals_member_le_maxMoney hrange (k + 1)) hprev) hab h
@@ -311,8 +287,8 @@ statement is about one change mode `m`.
 
 Hypotheses: `ctx` has the mode fee under `rule`. The floor of the eligible notes is the floor of
 `rule`, and the eligible notes and the transparent outputs that every candidate of the attempt
-spends are worth at most `MAX_MONEY` in all. The change mode `m` is a lower-bound mode for the
-member with the count 1. The member with a count `b` with `1 ≤ b` is sufficient in `m`.
+spends are worth at most `MAX_MONEY` in all. The member with a count `b` with `1 ≤ b` is sufficient
+in `m`.
 
 Conclusion: for every count `a`, the checked mode fee for `m` and the spend counts of the member
 with the count `a` holds an amount. For `a ≤ b`, the mode fee is at most that of the member
@@ -320,14 +296,13 @@ with the count `b`; for `b < a`, the member with the count `a` is sufficient. -/
 theorem modeFeeUnder?_isSome_member {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode} {b : Nat}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
-    (hlb : LowerBoundMode ctx (F.member 1).candidate m) (hb : 1 ≤ b)
+    (hb : 1 ≤ b)
     (hsuff : Sufficient ctx (F.member b).candidate m) (a : Nat) :
     (lctx.modeFeeUnder? rule ctx m (F.member a).candidate.counts).isSome := by
   cases Nat.lt_or_ge b a with
   | inl hlt =>
-    have hlbb := (F.lowerBoundMode_member_iff (Nat.le_refl 1) hb ctx m).mp hlb
     exact admissible_modeFeeUnder?_isSome hfee
-      (sufficient_member_of_le hfee hrange hlbb hb (Nat.le_of_lt hlt) hsuff).admissible
+      (sufficient_member_of_le hfee hrange hb (Nat.le_of_lt hlt) hsuff).admissible
   | inr hge =>
     exact LayoutContext.modeFeeUnder?_isSome_of_counts_le (F.counts_member_le hge)
       (admissible_modeFeeUnder?_isSome hfee hsuff.admissible)
@@ -339,13 +314,13 @@ Then `balanceInModeUnder lctx rule ctx m inputs` is not `.error .feeUnavailable`
 theorem balanceInModeUnder_ne_feeUnavailable {ctx : RuleContext} {lctx : LayoutContext}
     {rule : FeeRule} {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode} {b a : Nat}
     {inputs : BalanceInputs} (hfee : ctx.HasModeFee lctx rule)
-    (hrange : e.totalValue ≤ MAX_MONEY) (hlb : LowerBoundMode ctx (F.member 1).candidate m)
+    (hrange : e.totalValue ≤ MAX_MONEY)
     (hb : 1 ≤ b) (hsuff : Sufficient ctx (F.member b).candidate m)
     (hinputs : inputs.toCandidate = (F.member a).candidate) :
     balanceInModeUnder lctx rule ctx m inputs ≠ .error .feeUnavailable := by
   intro herr
   obtain ⟨_, hgt⟩ := (balanceInModeUnder_eq_feeUnavailable_iff lctx rule ctx m inputs).mp herr
-  have hsome := modeFeeUnder?_isSome_member hfee hrange hlb hb hsuff a
+  have hsome := modeFeeUnder?_isSome_member hfee hrange hb hsuff a
   have hcounts : inputs.counts = (F.member a).candidate.counts := congrArg Candidate.counts hinputs
   rw [LayoutContext.modeFeeUnder?_isSome_iff, ← hcounts] at hsome
   omega

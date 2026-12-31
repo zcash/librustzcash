@@ -56,7 +56,7 @@ open InputSelection.Examples.RequestFixtures
 /-! ## The fixed context -/
 
 /-- The fixed context `requestSearch` has the guarantees, by `decide`. -/
-theorem requestSearch_guarantees : requestSearch.Guarantees where
+example : requestSearch.Guarantees where
   rules := fun k => by cases k <;> decide
   baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
@@ -324,12 +324,12 @@ example :
       ∃ a notes m b, r.outcome = .result a notes m b :=
   SearchContext.runRequest_result (m := ironwoodOne)
     (s := (view.attemptEligible requestSearch.params.floor payIronwood.sources
-      payIronwood.locks).allNotes) requestSearch_guarantees (by decide) view_agreesWith
+      payIronwood.locks).allNotes) (by decide) view_agreesWith
     ((SearchContext.passesRange_iff_of_agreesWith view_agreesWith).mpr (by decide))
     (partialContext_validEstimate stylesFromNU6_3)
     (.paymentPool (r := { locks := payIronwood.locks, outputs := [], withNotes := true })
       (by decide) rfl rfl (by decide) (by decide) (by decide)) (by decide) (by decide)
-    (fun h => absurd h (by decide)) (by decide) (by decide) (fun _ _ _ _ => rfl)
+    (by decide) (by decide) (fun _ _ _ _ => rfl)
 
 /- The results of the queries of the view use `List.mergeSort`, which does not reduce under
 `decide`. `#guard` runs the function of the wallet on the lists of the view when the module is

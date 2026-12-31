@@ -72,9 +72,9 @@ The root module, which imports the model modules:
 `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`,
 `AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`,
 `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`,
-`CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`,
-`OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`,
-`AttemptSteps`, `FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`,
+`CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `OneSourceAttempt`,
+`OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`,
+`FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`,
 `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`,
 `RequestCheckOrder`, `AttemptsSearch`, `RequestSearch`, `SearchRecord`, `Request`, `RequestSound`,
 `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`,
@@ -148,9 +148,10 @@ input totals is at most `MAX_MONEY` and the balance equation holds.
 
 - Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`).
 - The failure of rule V2 for an output in a value pool in the first stage of closure beside an input
-  from outside that value pool (`not_ruleV2At_of_outputCountIn_pos`).
+  from outside that value pool (`not_ruleV2At_of_outputCountIn_pos`), and no such input when rule V2
+  holds for the value pool of the change (`sumClassesExcept_counts_eq_zero_of_ruleV2At`).
 - The two forms of rule V2 (`ruleV2At_form1_iff`, `ruleV2At_form2_iff`, `RuleV2Forms`,
-  `ruleV2_iff_forms`).
+  `ruleV2_iff_forms`), and form 2 at the natural-number surplus (`ruleV2At_form2_sub_iff`).
 - The other theorems about rule V2.
 
 ### [`InputSelection/ChangeOutputs.lean`](InputSelection/ChangeOutputs.lean)
@@ -193,10 +194,8 @@ and, without a change memo, `ruleV1Admits_iff_of_not_hasMemo`.
 - Candidates (`Candidate`) and the candidate without an input (`Candidate.empty`).
 - The source value pools of a candidate and the agreement of its spend counts and input totals
   (`Candidate.sources`, `Candidate.CountsAgree`).
-- Candidates of notes (`Candidate.NotesOnly`, with their input totals under agreement,
-  `Candidate.NotesOnly.totals_eq_zero`), with the source value pools of two candidates with the same
-  spend counts and after one more spend in a source value pool (`Candidate.sources_eq_of_counts_eq`,
-  `Candidate.sources_eq_of_counts_eq_addOne`).
+- Candidates of notes (`Candidate.NotesOnly`), with the source value pools of two candidates with
+  the same spend counts (`Candidate.sources_eq_of_counts_eq`).
 - The comparison of two candidates with the same spend counts (`Candidate.TotalsLe`).
 - A candidate with one more input (`Candidate.AddsInput`) with its input totals, their sum, its
   agreement of the counts and the totals, and the change with one more input and the same fee
@@ -372,8 +371,7 @@ the value pool of the error `closedPoolDeposit` (`balanceInMode_closedPoolDeposi
     `ruleV1Holds_noChangeOutput_some_iff`).
   - The cases in which rule V1 does not depend on the auxiliary fee
     (`ChangeMode.ruleV1Admits_iff_of_auxiliaryFee`).
-  - No sufficient candidate and no lower-bound mode (`not_sufficient_of_not_hasChangeOutput`,
-    `not_lowerBoundMode_of_not_hasChangeOutput`).
+  - No sufficient candidate (`not_sufficient_of_not_hasChangeOutput`).
   - A surplus that the wallet does not admit, compared with the successor
     (`ruleV1Holds_successor_of_not_ruleV1Holds`), with the conditions under which the wallet admits
     it with the successor, and in neither change mode (`ruleV0_and_ruleV1Holds_toMode_iff`,
@@ -641,38 +639,25 @@ which are floors of input classes under every fee rule
 
 ### [`InputSelection/LowerBound.lean`](InputSelection/LowerBound.lean)
 
-- Lower-bound modes on a set of source value pools (`LowerBoundModeOn`), lower-bound modes for a
-  candidate as lower-bound modes on its source value pools (`LowerBoundMode`) with their form in
-  terms of the spend counts (`lowerBoundMode_iff`), their dependence on a candidate only through its
-  source value pools (`lowerBoundMode_iff_of_sources_eq`, `lowerBoundMode_iff_of_counts_eq`,
-  `lowerBoundMode_iff_of_counts_eq_addOne`).
 - The theorems about a candidate with more value, each with those hypotheses of the glossary entry
   "Candidate with more value" that it needs:
   - Rule V3 (`ruleV3_iff_of_sourceSummary_eq`, `ruleV3_iff_of_counts_eq`).
   - Rule V1 above the change threshold (`ruleV1Holds_of_totals_le`).
-  - Form 1 of rule V2 (`ruleV2At_form1_of_totals_le`).
-  - The input totals 0 outside the notes of the value pool of the change, in a lower-bound mode, for
-    change in a value pool in the first stage of closure and a candidate of notes whose spend counts
-    and input totals agree (`LowerBoundMode.sumClassesExcept_totals_eq_zero`).
+  - Forms 1 and 2 of rule V2 (`ruleV2At_form1_of_totals_le`, `ruleV2At_form2_of_totals_le`).
   - Rule V2 for a value pool that is not in the first stage of closure
     (`ruleV2At_of_ne_firstStage`).
-  - Rule V2 in a lower-bound mode, when rules V0 and V2 hold for the candidate with less value
+  - Rule V2 in every change mode, when rule V2 holds for the candidate with less value
     (`ruleV2Holds_of_totals_le`).
-  - A sufficient candidate that stays sufficient with more value in a lower-bound mode
-    (`sufficient_of_totals_le`).
+  - A sufficient candidate that stays sufficient with more value (`sufficient_of_totals_le`).
   - Candidates with the same spend counts are within the limits together
     (`Limits.withinLimits_layout_iff_of_counts_eq`, `sufficient_and_withinLimits_iff_of_totals_le`).
-  - A lower-bound mode for a candidate with spend counts that are no greater
-    (`LowerBoundMode.of_counts_le`).
 - The facts about notes that these theorems need for the most valuable notes are proved in the
   module `MostValuable`.
 
 ### [`InputSelection/LowerBoundFacts.lean`](InputSelection/LowerBoundFacts.lean)
 
 - A sufficient candidate stays sufficient with one more note, with the hypotheses of the glossary
-  entry "One more note": in a lower-bound mode (`sufficient_of_addNote`), and in every change mode
-  when the note is in the value pool of the change whenever that value pool is in the first stage of
-  closure (`ruleV2Holds_of_addNote`, `sufficient_of_addNote_of_changePool`).
+  entry "One more note" (`ruleV2Holds_of_addNote`, `sufficient_of_addNote`).
 - Admissible candidates with more value (`admissible_of_totals_le`).
 
 ### [`InputSelection/Notes.lean`](InputSelection/Notes.lean)
@@ -740,17 +725,6 @@ which are floors of input classes under every fee rule
 - The condition under which a selection with given spend counts exists
   (`EligibleNotes.exists_selection_counts_iff`).
 
-### [`InputSelection/AttemptLowerBound.lean`](InputSelection/AttemptLowerBound.lean)
-
-- A lower-bound mode for an attempt as a lower-bound mode on its source value pools
-  (`SearchContext.LowerBoundModeFor`) with its equivalence with `LowerBoundMode` for a candidate
-  with the source value pools of the attempt (`SearchContext.lowerBoundModeFor_iff`), its form for
-  one source value pool (`SearchContext.lowerBoundModeFor_single_iff`).
-- The lower-bound modes among the listed change modes of an attempt with one source value pool under
-  the guarantees (`SearchContext.lowerBoundModeFor_of_mem_of_single`).
-- Transparent change is a lower-bound mode for every attempt
-  (`SearchContext.lowerBoundModeFor_transparent`).
-
 ## Least counts and families
 
 ### [`InputSelection/LeastCount.lean`](InputSelection/LeastCount.lean)
@@ -776,14 +750,13 @@ which are floors of input classes under every fee rule
   counts and candidates.
 - Families with the same members (`Family.member_eq_of_take_eq`,
   `Family.member_eq_of_earlier_eq_off_last`, `Family.member_eq_of_order_eq_take`).
-- The step from one member to the next (`Family.addsNote_member_succ`) and the source value pools,
-  the lower-bound mode, the agreement of the counts and the totals and the range of the members
-  (`Family.sources_member_eq`, `Family.lowerBoundMode_member_iff`, `Family.countsAgree_member`,
+- The step from one member to the next (`Family.addsNote_member_succ`), and the agreement of the
+  counts and the totals and the range of the members (`Family.countsAgree_member`,
   `Family.sumClasses_totals_member_le_maxMoney`).
 - A property of candidates that one more note of the list keeps, for the members with greater counts
-  (`Family.candidate_of_le`), and, in a lower-bound mode, a sufficient member with a count of at
-  least 1 stays sufficient with a greater count when the eligible notes and the transparent outputs
-  of the attempt are worth at most `MAX_MONEY` in all (`Family.sufficient_member_of_le`).
+  (`Family.candidate_of_le`), and a sufficient member with a count of at least 1 stays sufficient
+  with a greater count when the eligible notes and the transparent outputs of the attempt are worth
+  at most `MAX_MONEY` in all (`Family.sufficient_member_of_le`).
 - Under `LayoutContext.EstimateMonotone`, a member within the limits stays within the limits with a
   smaller count (`Family.withinLimits_member_of_le`).
 - The checked mode fee along a family with a sufficient member
@@ -820,7 +793,6 @@ which are floors of input classes under every fee rule
   on the lists of the attempt (`SearchLists.earlierNotes_congr`, `SearchLists.valueMember_congr`,
   `SearchLists.ageMember_congr`, `SearchLists.valueProbe_congr`, `SearchLists.ageProbe_congr`,
   `SearchLists.valueLeastCount_congr`, `SearchLists.ageLeastCount_congr`).
-- The bound on the spend counts of a member by value (`SearchLists.valueMember_counts_le`).
 - The source value pools of a member with a note in each source value pool of the attempt
   (`SearchLists.valueMember_sources_eq`, `SearchLists.ageMember_sources_eq`).
 
@@ -916,8 +888,8 @@ which are floors of input classes under every fee rule
   - For such a change mode and without an error, the least count with errors is `.ok` of the least
     count (`SearchLists.valueLeastCountErr_eq_ok`, `SearchLists.ageLeastCountErr_eq_ok`).
   - For lists that agree with the view and pass the test of the range, an attempt of the list and a
-    family with a sufficient member with a positive count in a lower-bound mode, no step for that
-    change mode returns an error (`SearchContext.valueStep_isOk_of_mem_attempts`,
+    family with a sufficient member with a positive count in a change mode, no step for that change
+    mode returns an error (`SearchContext.valueStep_isOk_of_mem_attempts`,
     `SearchContext.ageStep_isOk_of_mem_attempts`,
     `SearchContext.valueLeastCountErr_eq_ok_of_mem_attempts`,
     `SearchContext.ageLeastCountErr_eq_ok_of_mem_attempts`).
@@ -933,8 +905,7 @@ which are floors of input classes under every fee rule
   `LeastCount.mem_ascending_iff`, `LeastCount.pairwise_ascending`).
 - The candidate of a member of a family (`SearchContext.memberCandidate`).
 - The searched change modes of an attempt (`SearchContext.searchedModes`,
-  `SearchContext.mem_searchedModes_iff`), of which one with a change output is a lower-bound mode
-  (`SearchContext.lowerBoundModeFor_of_mem_searchedModes`).
+  `SearchContext.mem_searchedModes_iff`).
 - The searches for the least counts of a family (`SearchContext.familyLeastCounts`).
 - The members that the wallet evaluates (`SearchContext.familyCandidates`).
 - The step of a family (`SearchContext.familyStep`, `SearchContext.familyStep_of_error`,
@@ -1926,7 +1897,7 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 
 ### [`InputSelection/OneSourceComplete.lean`](InputSelection/OneSourceComplete.lean)
 
-- The witness, completeness and the fewest notes are under the guarantees and a valid size estimate
+- The witness, completeness and the fewest notes are under a valid size estimate
   (`LayoutContext.ValidEstimate`), for lists that agree with the view and pass the test of the range
   and an attempt of the list with one source value pool.
 - The witness of completeness (`SearchContext.witness_of_sufficient`).
@@ -1952,8 +1923,7 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 
 - The earlier value pools and the last value pool of an attempt (`Attempt.earlierPools`,
   `Attempt.lastPool?`, with `Attempt.members_eq_earlierPools_append`, `Attempt.source_of_lastPool?`,
-  `Attempt.nodup_earlierPools`, `Attempt.mem_earlierPools_iff`,
-  `Attempt.two_le_card_of_earlierPools_ne_nil`).
+  `Attempt.nodup_earlierPools`, `Attempt.mem_earlierPools_iff`).
 - The choices of earlier counts of an attempt (`SearchContext.earlierChoices`) with their theorems:
   membership, order and no choice twice, for an attempt of the list and lists that agree with the
   view (`SearchContext.mem_earlierChoices_iff`, `SearchContext.pairwise_earlierChoices`,
@@ -3362,7 +3332,7 @@ functions for an all-funds request share (`AllFundsRequest.choiceOutcome`,
 - Sums over the input classes (`sumClasses`, `sumClassesExcept`) with their lemmas
   (`sumClasses_eq_add_sumClassesExcept`, `le_sumClasses`, `sumClasses_le_sumClasses`,
   `sumClassesExcept_congr`, `sumClassesExcept_eq_zero`, `sumClassesExcept_eq_zero_iff`,
-  `sumClasses_eq_add_of_eq_add`).
+  `sumClassesExcept_eq_zero_of_imp`, `sumClasses_eq_add_of_eq_add`).
 - Spend counts with one value for each input class (`SpendCounts`), with more spends in one input
   class (`SpendCounts.addMany`, `SpendCounts.addMany_self`, `SpendCounts.addMany_of_ne`,
   `SpendCounts.addMany_zero`, `SpendCounts.addMany_le_addMany`) and with one more
@@ -3751,7 +3721,7 @@ of every group (`ironwoodPools`).
 
 - A fixed context with the guarantees that lists one change output in Ironwood for the attempt in
   the value pool of the payments and one in Sapling and then one in Ironwood for every other attempt
-  (`oneSearch`, `oneSearch_guarantees`), the same with a change memo (`oneMemoSearch`).
+  (`oneSearch`), the same with a change memo (`oneMemoSearch`).
 - The attempt of the kind `paymentPool` with the only source value pool Ironwood (`paymentIronwood`,
   from `ironwoodAttempt` of the module `Fixtures`).
 - Written-out note lists of Ironwood notes (`ironwoodLists`).
@@ -3987,7 +3957,8 @@ actions in Ironwood, which is not active, and which fails the check of the requi
 
 - Candidates with more value under the ZIP 317 rule with the closure states from NU8.
 - Form 2 with more value in the only source value pool.
-- Form 2 for one note with the input totals 0 outside the notes of its value pool.
+- Rule V2 with more value for a candidate that fails rule V0.
+- No input from outside the value pool of the change for one note in the first stage of closure.
 - Counterexamples for hypotheses of `sufficient_of_totals_le`.
 - One more note in a source value pool under the ZIP 317 rule and under a fixed rule, also a note
   worth exactly the floor.
@@ -4207,7 +4178,6 @@ sufficient count of the family by value with the outputs and without them.
   - A change threshold above `MAX_MONEY`.
   - The layout and the mode fee with the change output counted (`twoPaymentsContext`).
   - Rule V3 for another change output.
-  - Transparent change as a lower-bound mode.
   - Calls of `balanceInMode`.
 
 #### [`InputSelection/Examples/TransparentRequestCases.lean`](InputSelection/Examples/TransparentRequestCases.lean)
@@ -4341,7 +4311,7 @@ sufficient count of the family by value with the outputs and without them.
 - A change mode without a change output as the only change mode.
 - An auxiliary fee that is not available (`unavailableSearch`).
 - The successors of a list.
-- Rule V3, sufficiency and lower-bound modes.
+- Rule V3 and sufficiency, and the hypothesis on a change output of `admissible_of_totals_le`.
 - The theorems of `NoChangeFacts`, `ListWithSplits.successor_mem` and the mode fee of a successor
   instantiated (`contextOf`).
 - The lists of change modes are for tests of the general functions.
@@ -4422,7 +4392,6 @@ sufficient count of the family by value with the outputs and without them.
 
 #### [`InputSelection/Examples/OneSourceModeCases.lean`](InputSelection/Examples/OneSourceModeCases.lean)
 
-- Lower-bound modes for an attempt.
 - A size estimate that falls when a spend is added (`bumpyEstimate`, `bumpyLayout`,
   `bumpyLayout_coversSpends`), under which the sequence ends before a sufficient candidate within
   the limits.
@@ -4615,7 +4584,7 @@ sufficient count of the family by value with the outputs and without them.
 #### [`InputSelection/Examples/SearchCases.lean`](InputSelection/Examples/SearchCases.lean)
 
 - The guarantees of the fixed context `requestSearch` of the module `Fixtures`, which has the fixed
-  fee 10,000 (`requestSearch_guarantees`).
+  fee 10,000.
 - Requests that each fail one of three checks (the usable value pools of the payments, the change
   modes, and the closed value pools), requests that fail two checks at once (`secondStageSearch`),
   requests with a payment of a positive value and of the value zero in the first stage of closure
@@ -4704,9 +4673,8 @@ sufficient count of the family by value with the outputs and without them.
 - Fixed contexts with the guarantees and the policy `exclude` (`dustIronwoodSearch`,
   `twoModeDustSearch`, `tightSearch`, `tightClosedSearch`, each with its guarantees).
 - "change would be dust" with a result under the dust action `allowDustChange` alone
-  (`dustAllowedSearch`, `tightAllowedSearch`), two change modes with the same values of the report,
-  each a lower-bound mode (`twoModeDustSearch`), and no result when the closure states change as
-  well.
+  (`dustAllowedSearch`, `tightAllowedSearch`), two change modes with the same values of the report
+  (`twoModeDustSearch`), and no result when the closure states change as well.
 - The theorems about a request with that dust action and about the failure without a reason,
   instantiated on the lists of a view (`dustView`, `dustView_agreesWith`).
 

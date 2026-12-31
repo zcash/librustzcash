@@ -56,8 +56,7 @@ attempt that the wallet searches for the fixed context `sc.withDustAction .allow
 the error of the fee rule.
 
 Conclusion: the function `SearchContext.proposeRequest` for that fixed context returns a result, for
-every `splitsOf` and every `sweep?`. The theorem has no hypothesis on a lower-bound mode, because
-transparent change is one for every attempt. -/
+every `splitsOf` and every `sweep?`. -/
 theorem DustReportFacts.proposeRequest_result_transparent {run : SearchRun} {rec : AttemptRecord}
     {surplus : Zatoshis} {threshold : Option Zatoshis}
     (hfacts : sc.DustReportFacts lists v run rec surplus threshold) {o : TransparentChange}
@@ -71,9 +70,7 @@ theorem DustReportFacts.proposeRequest_result_transparent {run : SearchRun} {rec
   rw [hfacts.surplusEq] at hle
   exact hfacts.proposeRequest_result
     ((hfacts.record.sufficientAllowDust_transparent_iff hm).mpr hle)
-    (fun _ => by
-      rw [hm]
-      exact sc.lowerBoundModeFor_transparent rec.attempt o) hnofee splitsOf sweep?
+    hnofee splitsOf sweep?
 
 /-! ## The balance of a proposal -/
 

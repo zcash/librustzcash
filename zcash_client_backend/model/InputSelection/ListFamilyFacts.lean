@@ -64,7 +64,7 @@ theorem valueLeastCount_searchLists_cap {v : WalletView} {params : SearchParams}
     (hcap : params.cap = limits.cap lctx ctx.closures) (hfee : ctx.HasModeFee lctx rule)
     (hrange : (v.attemptEligible params.floor U L outputs).totalValue ≤ MAX_MONEY)
     (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
-    (hb : 1 ≤ b) (hlb : LowerBoundMode ctx s.candidate m) (hsuff : Sufficient ctx s.candidate m)
+    (hb : 1 ≤ b) (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
     ∃ a, (v.searchLists params).valueLeastCount params U L outputs n x lctx rule ctx
       m = some a ∧ a ≤ b ∧
@@ -88,7 +88,7 @@ theorem valueLeastCount_searchLists_cap {v : WalletView} {params : SearchParams}
     exact hle
   obtain ⟨a, ha, hab, hsuffa, hwithina⟩ :=
     MostValuableArrangement.leastCount_family_cap
-      (A := (v.attemptByValue rule.floor U L outputs)) hfee hrange hvalid hcounts hb hlb hsuff
+      (A := (v.attemptByValue rule.floor U L outputs)) hfee hrange hvalid hcounts hb hsuff
       hwithin
   obtain ⟨_, hahi, _⟩ := Family.leastCount_sound hfee ha
   have hmem := valueMember_searchLists (outputs := outputs) hx hn

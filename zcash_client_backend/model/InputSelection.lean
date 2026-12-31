@@ -110,7 +110,6 @@ import InputSelection.CandidateRun
 import InputSelection.CandidateOutcomes
 import InputSelection.RunResults
 import InputSelection.ProposalFacts
-import InputSelection.AttemptLowerBound
 import InputSelection.OneSourceAttempt
 import InputSelection.OneSourceSound
 import InputSelection.OneSourceComplete
