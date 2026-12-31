@@ -798,6 +798,11 @@ impl PoolClosures {
 }
 ```
 
+The type states what the consensus rules say of each state. In the first stage that is
+the rule of ZIP 219 and of ZIP 2006: the outputs of a transaction in the value pool are
+worth at most as much as its spends there. The selector applies the stricter rule of the
+table above to a value pool in that state (below).
+
 The selector, every change strategy and the check of a proposal read `PoolClosures`. The
 builder checks the consensus states with the same function. Today three places each hold
 a part of these rules, each with a network upgrade as a literal:
@@ -822,10 +827,11 @@ Before NU5, Orchard is not active. A draft ZIP (zcash/zips#1582) would put Sapli
 Orchard in the second stage.
 
 The table is for the target heights at which a wallet builds a transaction now, which
-are after NU8. It leaves out a rule of the past: the protocol specification allows no
-Orchard action, also no dummy action, from a height shortly before NU6.2 until NU6.2
-(section 7.1.2 of the specification for NU7). A function that gives the states for
-every height must make Orchard not usable in that range. This statement was not checked against the protocol specification.
+are after NU8. It leaves out a rule of the past. From block height 3,363,426 on Mainnet,
+and from 4,048,500 on Testnet, until NU6.2, the protocol specification allows no
+Orchard action in a transaction of version 5 or later, also no dummy action (the section
+"Transaction Consensus Rules"). The function that gives the states for every height
+makes Orchard not active in that range.
 
 **The state "not active".** A value pool is not active
 before the network upgrade that introduces it. A value pool is also not active once the
@@ -848,7 +854,7 @@ of section 6.1 refuses every payment in `X`.
 
 The wallet applies this rule to Orchard today (`fees/common.rs:231-243`,
 `proposal.rs:958-1000`). For Sapling the builder applies the rule of ZIP 219, which
-allows the two values to be equal (`check_sapling_pool_deposit`). The consensus rule for Orchard may allow equal values too (section 17.1).
+allows the two values to be equal (`check_sapling_pool_deposit`). The consensus rule for Orchard allows equal values too (ZIP 2006).
 The rule of the first stage is stricter than both, so a transaction that satisfies it
 satisfies them.
 
@@ -6208,7 +6214,7 @@ ZIP 218 bounds.
 | The strategy counts the ephemeral output as change when it records the padding (D17) | Read in the code (`fees/common.rs:513-532,912-959`). Not run. |
 | The current condition for an unpadded Ironwood bundle, and `Step::is_canonical_crossing` | Read in the code |
 | The builder needs the anchor of every value pool that the transaction uses (D21) | Not verified. |
-| The consensus rule for Orchard allows equality (section 6.6) | Not verified. ZIP 258 is the source to check. |
+| The consensus rule for Orchard allows equality (section 6.6) | Read on 2026-12-30 in the source of the protocol specification (section "Transaction Consensus Rules": from NU6.3 the Orchard value balance must be nonnegative) and in ZIP 2006. |
 | The rules of section 17.3, on which the cap of section 6.3 relies | Read on 2026-12-21 in `orchard` 0.17.0, `sapling-crypto` 0.10.0 and this repository at commit `efa723621b`. The four rows of the table are confirmed. Nothing was run. |
 | Property B2 (section 6.3) | It follows from the rules of section 17.3, for the size estimate. The Lean model proves it for the numbers of actions of its layout function, and assumes it for the size estimate (section 19). To be tested against the builder (section 12). |
 | The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for the rules, for input totals that are equal in the transparent classes, and laws S1 and S3 for the ZIP 317 rule and for the fixed rule (section 19). To be tested (section 12). |
