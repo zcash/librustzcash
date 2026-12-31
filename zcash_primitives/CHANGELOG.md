@@ -10,6 +10,35 @@ workspace.
 
 ## [Unreleased]
 
+## [0.33.0-pre.0] - 2026-12-31
+
+### Added
+- `zcash_primitives::transaction::builder`:
+  - `Builder::{lock_time, with_lock_time}`
+  - `DeferredPcztBuilder::{add_sapling_spend, add_sapling_output,
+    with_sapling_padding}`
+  - `Error::{EmptyMiningWindow, LockTimeWithoutEligibleInput,
+    SaplingWitnessDeferralUnsupported}`
+- `zcash_primitives::transaction::fees::transparent::standard_output_size`
+
+### Changed
+- Migrated to `zcash_protocol 0.13.0-pre.0`, `sapling-crypto 0.10.1`.
+- MSRV is now 1.92.
+- `zcash_primitives::transaction::builder::Builder` names
+  `PoolType::ZIP273_TRANSPARENT` in the `Error::TargetIncompatible` that it returns
+  for a transaction with post-quantum transparent inputs or outputs whose version or
+  target height cannot carry them.
+
+### Fixed
+- `zcash_primitives::transaction::TransactionData::{freeze, digest, txid_digests}` and
+  `Transaction::write` reject a v5 or v6 transaction whose Sapling spends have
+  different anchors, as they already do for v7. Those formats encode a single
+  `anchorSapling`, and the first spend's anchor was previously written for all of
+  them.
+- `zcash_primitives::transaction::builder::DeferredPcztBuilder::build_for_pczt`
+  now builds a bundle for which `BundlePadding::bundle_required` is set, even if
+  the pool has no spends or outputs. Previously the fee counted the actions of
+  such a bundle, but the PCZT did not contain it.
 ## [0.32.1] - 2026-12-16
 
 ### Changed

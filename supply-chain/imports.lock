@@ -9,6 +9,10 @@ audited_as = "0.15.1"
 version = "0.6.1"
 audited_as = "0.6.0"
 
+[[unpublished.zcash_primitives]]
+version = "0.33.0-pre.0"
+audited_as = "0.32.1"
+
 [[unpublished.zcash_proofs]]
 version = "0.32.0-pre.0"
 audited_as = "0.31.0"
