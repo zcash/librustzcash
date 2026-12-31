@@ -723,6 +723,30 @@ fn check_non_coinbase_expiry_height<FE, SE>(
     }
 }
 
+/// Returns the value of the Sapling spends minus the value of the Sapling outputs that a caller
+/// added to a builder.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `builder`: the Sapling bundle builder, or `None` if the transaction can have no Sapling bundle.
+///
+/// Outputs: the value balance, which is zero without a bundle builder. If the value balance is
+/// outside the range of a [`ZatBalance`], [`BalanceError::Overflow`] where it is positive, and
+/// [`BalanceError::Underflow`] where it is negative.
+///
+/// Side effects: None.
+fn sapling_value_balance(
+    builder: Option<&sapling::builder::Builder>,
+) -> Result<ZatBalance, BalanceError> {
+    let value_balance = builder
+        .map_or(Ok(0), |builder| builder.try_value_balance::<i64>())
+        // A caller cannot reach this error: the bundle builder refuses a spend or an output that
+        // would give a sum that does not fit an `i64`, and then keeps the sum that it had.
+        .map_err(|_| BalanceError::Overflow)?;
+    ZatBalance::from_i64(value_balance)
+}
+
 /// Refuses a Sapling value balance, the Sapling spends minus outputs, that is negative when NU8
 /// is active at `target_height`.
 ///
@@ -1087,9 +1111,11 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// proving time — install the real anchor and witnesses through the PCZT Updater
     /// role before proving.
     ///
-    /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit, and
-    /// [`Error::SaplingPoolDeposit`] if NU8 is active at the target height and the Sapling outputs
-    /// are worth more than the Sapling spends.
+    /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit.
+    /// Returns [`Error::Balance`] if the value of the Sapling spends minus the value of the Sapling
+    /// outputs is outside the range of a [`ZatBalance`].
+    /// For a value in this range, returns [`Error::SaplingPoolDeposit`] if NU8 is active at the
+    /// target height and the Sapling outputs are worth more than the Sapling spends.
     /// V7 parts satisfy the validation contract of [`Builder::build_for_pczt`],
     /// without requiring the deferred anchors, witnesses, proofs, or signatures.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
@@ -1098,7 +1124,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         check_non_coinbase_expiry_height(self.tx_version, self.expiry_height)?;
-        let sapling_balance = self.sapling_builder.value_balance::<ZatBalance>();
+        let sapling_balance = sapling_value_balance(Some(&self.sapling_builder))?;
         check_sapling_pool_deposit(&self.params, self.target_height, sapling_balance)?;
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
@@ -1840,12 +1866,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     where
         P: consensus::Parameters,
     {
-        let value_balance = self
-            .sapling_builder
-            .as_ref()
-            .map_or_else(ZatBalance::zero, |builder| {
-                builder.value_balance::<ZatBalance>()
-            });
+        let value_balance = sapling_value_balance(self.sapling_builder.as_ref())?;
         check_sapling_pool_deposit(&self.params, self.target_height, value_balance)
     }
 
@@ -2088,11 +2109,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
         let value_balances = [
             transparent_value_balance(&self.transparent_builder)?,
-            self.sapling_builder
-                .as_ref()
-                .map_or_else(ZatBalance::zero, |builder| {
-                    builder.value_balance::<ZatBalance>()
-                }),
+            sapling_value_balance(self.sapling_builder.as_ref())?,
             self.orchard_builder.as_ref().map_or_else(
                 || Ok(ZatBalance::zero()),
                 |builder| {
@@ -2276,8 +2293,11 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// Coinbase builds ignore `fee_rule`; v7 collected fees come from their configuration.
     /// Returns `Error::CoinbaseBlockHeightMismatch` for a v7 bundle at the wrong height,
     /// or `Error::V7Consensus` for a transaction-local v7 rule violation.
-    /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
-    /// before proving if the Sapling outputs are worth more than the Sapling spends.
+    /// Returns [`Error::Balance`] if the value of the Sapling spends minus the value of the Sapling
+    /// outputs is outside the range of a [`ZatBalance`].
+    /// For a value in this range, and when NU8 is active at the target height, returns
+    /// [`Error::SaplingPoolDeposit`] if the Sapling outputs are worth more than the Sapling
+    /// spends. Both errors come before proving.
     /// Returns [`Error::Digest`] if digest precomputation fails, including when a V7
     /// effecting payload exceeds its per-entry size limit. Returns [`Error::Transaction`]
     /// if serialization fails, including for oversized authorizing payloads.
@@ -2854,8 +2874,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// [`Error::TooManySignatureIndices`], [`Error::PcztBalance`], or the
     /// pool-specific `Error::*Pczt` effects-extraction error.
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
-    /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
-    /// if the Sapling outputs are worth more than the Sapling spends.
+    /// Returns [`Error::Balance`] if the value of the Sapling spends minus the value of the Sapling
+    /// outputs is outside the range of a [`ZatBalance`].
+    /// For a value in this range, and when NU8 is active at the target height, returns
+    /// [`Error::SaplingPoolDeposit`] if the Sapling outputs are worth more than the Sapling
+    /// spends.
     /// PQ inputs and outputs require V7 and NU8 activation at the target height;
     /// otherwise this method returns [`Error::TargetIncompatible`]. The default
     /// transaction version at NU8 is V6. A PQ coin with a scheme unsupported
@@ -3225,6 +3248,9 @@ mod testing {
         }
     }
 }
+
+#[cfg(all(test, feature = "circuits"))]
+mod balance_tests;
 
 #[cfg(all(test, feature = "circuits"))]
 mod coinbase_tests;
