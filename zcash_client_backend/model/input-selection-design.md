@@ -807,9 +807,8 @@ a part of these rules, each with a network upgrade as a literal:
 - the builder (`check_sapling_pool_deposit`,
   `zcash_primitives/src/transaction/builder.rs:1583`).
 
-The builder is in `zcash_primitives`. The type and the function therefore belong in
-`zcash_protocol`, beside the consensus parameters. That placement is a decision for the
-maintainer.
+The builder is in `zcash_primitives`. The type and the function are therefore in
+`zcash_protocol`, beside the consensus parameters.
 
 The consensus rules of today give these states:
 
@@ -3427,11 +3426,6 @@ claims.
 
 ### 14.1 Questions without a settled rule
 
-- **The place of the types and functions for closure and for relay dust** (sections 6.6
-  and 15.1). This document proposes `zcash_protocol` for `PoolClosures` and for the
-  function that gives the closure states of the consensus rules. It proposes
-  `zcash_primitives` for the function that gives the relay dust threshold of an output.
-  Both placements need the agreement of a maintainer.
 - **The note-management policy and the change strategy** (section 8.7). This document does
   not say whether the policy is a part of the change strategy or a value beside it, as in
   #3036.
@@ -4262,9 +4256,9 @@ A proposal has no transparent output below its relay dust threshold:
   a ZIP 320 payment, and transparent change. The check covers every path that builds or
   decodes a proposal.
 
-One function of the size of an output should give the relay dust threshold, beside
-`PQ_OUTPUT_DUST_THRESHOLD` in `zcash_primitives`. That placement is a decision for the
-maintainer.
+One function of the size of an output gives the relay dust threshold. The function is
+in `zcash_primitives`, beside `PQ_OUTPUT_DUST_THRESHOLD`: its result is an amount, and
+`zcash_transparent` does not depend on the crate that defines amounts.
 
 ### 15.2 Two kinds of request
 
