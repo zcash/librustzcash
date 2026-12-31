@@ -1,4 +1,5 @@
 import InputSelection.Cap
+import InputSelection.LayoutOutputs
 import InputSelection.Examples.PaddingFixtures
 import InputSelection.Examples.TransparentFixtures
 
@@ -190,6 +191,25 @@ example (c : Candidate) (hv2 : nu8Context.RuleV2Holds c saplingOne) :
   LayoutContext.modeFeeUnder_zip317_of_graceActions_le .standardFromNU8 (lctx := nu8Layout)
     (y := .sapling) (counts := c.counts) (fun h => absurd h (by decide)) (fun _ => Nat.le_refl _)
     (LayoutContext.form_eq_padded_of_changePool hv2 rfl nu8Layout) .one
+
+/-- The Sapling bundle of every candidate `c` that satisfies rule V2 in a change mode `m`, with
+Sapling in the first stage of closure, by `LayoutContext.layout_outputs_of_ruleV2`. With an input
+from outside Sapling, the bundle has as many spends as `c` has Sapling notes, and no output. -/
+example (c : Candidate) (m : ChangeMode) (hv2 : nu8Context.RuleV2Holds c m)
+    (houtside : sumClassesExcept c.counts (.notes .sapling) ≠ 0) :
+    let b := (nu8Layout.layout nu8Context m c.counts).shielded .sapling
+    (b.spends, b.realOutputs + b.dummyOutputs) = (c.counts (.notes .sapling), 0) :=
+  (LayoutContext.layout_outputs_of_ruleV2 (lctx := nu8Layout) (x := .sapling) hv2 rfl).trans
+    (congrArg (Prod.mk _) (ite_eq_right houtside))
+
+/-- The Orchard bundle of every transaction in `nu8Context`, by `LayoutContext.layout_outputs`. The
+bundle has separate actions, and its outputs are the actions for the spends plus the real outputs,
+also in the first stage of closure beside an input from outside Orchard. -/
+example (counts : SpendCounts) (m : ChangeMode) :
+    let b := (nu8Layout.layout nu8Context m counts).shielded .orchard
+    b.realOutputs + b.dummyOutputs = BundlePadding.default.actions
+      (counts (.notes .orchard) + nu8Context.payouts.outputCountIn m.destination .orchard) :=
+  (LayoutContext.layout_outputs nu8Layout nu8Context m counts .orchard).2.2
 
 /-! ## A mode fee that falls -/
 

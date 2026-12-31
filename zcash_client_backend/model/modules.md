@@ -61,20 +61,20 @@ The root module, which imports the model modules:
 `TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`,
 `NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`,
 `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`,
-`BundleGrowth`, `Layout`, `LayoutGrowth`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`,
-`SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`,
-`ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`,
-`Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`,
-`NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`,
-`MostValuableQuery`, `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`,
-`ListMembers`, `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`,
-`SearchContext`, `ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangePoolFacts`,
-`ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`,
-`AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`,
-`ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`,
-`CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `OneSourceAttempt`,
-`OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`,
-`FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`,
+`BundleGrowth`, `Layout`, `LayoutGrowth`, `LayoutClosure`, `LayoutOutputs`, `LayoutSpend`,
+`PaddingFacts`, `SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`,
+`DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`,
+`LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`,
+`NoteOrder`, `LockClasses`, `NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`,
+`NoteListRelations`, `SearchLists`, `MostValuableQuery`, `AttemptNotes`, `AttemptLists`,
+`AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`, `ListFamilies`, `ListFamilyFacts`,
+`AgreeingLists`, `TransparentSources`, `SearchContext`, `ClassOrder`, `OutputSets`, `OutputRange`,
+`ChangeStrategy`, `ChangePoolFacts`, `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`,
+`AttemptFacts`, `FreeOutputs`, `AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`,
+`SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`,
+`EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`,
+`OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`,
+`AttemptSteps`, `FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`,
 `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`,
 `RequestCheckOrder`, `AttemptsSearch`, `RequestSearch`, `SearchRecord`, `Request`, `RequestSound`,
 `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`,
@@ -484,6 +484,14 @@ and the outputs with padding (`BundleLayout.logicalActions_ofCounts`).
   - The layout of value pools in the second stage of closure, not usable and not active, the last
     two for a padding that does not require the bundle (`LayoutContext.layout_notUsable`,
     `LayoutContext.layout_notActive`).
+
+### [`InputSelection/LayoutOutputs.lean`](InputSelection/LayoutOutputs.lean)
+
+- The number of spends and of outputs, real and dummy, of the bundle of a value pool, by its style,
+  its padding and the closure state of the value pool, for every candidate
+  (`LayoutContext.layout_outputs`).
+- The same for a bundle with separate spends and outputs and a candidate for which rule V2 holds
+  (`LayoutContext.layout_outputs_of_ruleV2`).
 
 ### [`InputSelection/LayoutSpend.lean`](InputSelection/LayoutSpend.lean)
 
@@ -3959,7 +3967,8 @@ dust action, two of them with a change memo, for a split and with a ZIP 233 amou
 - The first Sapling spend beside Ironwood notes, by
   `BundleLayout.firstSpendActions_spendsAndOutputs_realOutputsOnly`.
 - The form under rule V2, by `LayoutContext.layout_of_realOutputsOnly` and
-  `LayoutContext.form_eq_padded_of_changePool`.
+  `LayoutContext.form_eq_padded_of_changePool`, and the spends and the outputs of a bundle by
+  `LayoutContext.layout_outputs` and `LayoutContext.layout_outputs_of_ruleV2`.
 - A mode fee that falls with the first input from outside Sapling.
 - The caps for each closure state, and 299 Sapling notes that break the limit alone and not beside
   an Ironwood note.

@@ -863,7 +863,8 @@ In the form `BundleForm.realOutputsOnly`, the outputs of the bundle are its real
 V2 holds, there is none, and the bundle has as many logical actions as spends, and the same ZIP 218
 number (`LayoutContext.layout_of_realOutputsOnly`). For the same style of the bundle and the same
 closure state of the value pool, two transactions with the same source classes have bundles in the
-same form (`LayoutContext.form_eq_of_sameSources`).
+same form (`LayoutContext.form_eq_of_sameSources`). The theorem `LayoutContext.layout_outputs` is
+about the numbers of spends and of outputs for each style and closure state.
 
 ### Padding of a caller
 
