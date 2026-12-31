@@ -9,6 +9,148 @@ workspace.
 
 ## [Unreleased]
 
+## [0.19.0-pre.0] - 2026-12-31
+
+### Added
+- `zcash_keys::address::UnifiedAddress::prune_to_request`
+- `zcash_keys::encoding::UnifiedEncodingError::InvalidZip273Item`
+- `zcash_keys::keys`:
+  - `BirthdayHeightError`
+  - `IncomingViewingKeyError`
+  - `ReceiverRequirementError::NoUnifiedAddresses`
+  - `UnifiedFullViewingKey::{birthday_height, with_birthday_height,
+    default_address_at_height, from_zip273, with_zip273, has_zip273, zip273,
+    zip273_index_mapping, zip273_receiver_set}`
+  - `UnifiedIncomingViewingKey::{birthday_height, with_birthday_height,
+    address_in_epoch, default_address_at_height, zip273_index_mapping,
+    zip273_receiver_at, zip273_receiver_set}`
+- `zcash_keys::keys::transparent::zip48::FullViewingKey::participant_index`
+- `zcash_keys::keys::zip273`:
+  - `FullViewingKey`, `ReceiverSet`, `ReceiverConflict` and `ViewingKeyError`
+  - `testing::arb_receiver_set` (under the `test-dependencies` feature)
+- `zcash_keys::keys::zip273::zip48`:
+  - `BatchExport`, `PolicyExport`, `ExportError` and `PolicyMismatch`
+  - `PolicyId`
+  - `WalletPolicy::{network, identifier, address_indices, export_range}`
+  - `PolicyError::{DuplicateCosigner, ConflictingKey}`
+  - `OwnKeyError::WrongPolicyNetwork`
+
+### Changed
+- Migrated to `zcash_protocol 0.13.0-pre.0`, `zcash_address 0.16.0-pre.0`,
+  `sapling-crypto 0.10.1`.
+- MSRV is now 1.92.
+- The module `zcash_keys::keys::transparent::pq` has moved to
+  `zcash_keys::keys::zip273`. The items that concern ZIP 273 receivers are renamed:
+  - in `zcash_keys::keys::zip273`:
+    - `PqKeyTree` -> `KeyTree`
+    - `PqKeyOrigin` -> `KeyOrigin`
+    - `PqKeyPathError` -> `KeyPathError`
+    - `PqDerivationError` -> `DerivationError`
+    - `PqSignError` -> `SignError`
+    - `SeedPqSigner` -> `SeedSigner`
+    - `pq_receiver` -> `public_key_receiver`
+    - `zip48::PqWalletPolicy` -> `zip48::WalletPolicy`
+    - `zip48::testing::arb_pq_wallet_policy` ->
+      `zip48::testing::arb_wallet_policy`
+  - in `zcash_keys::address`:
+    - `Receiver::PqP2sh` -> `Receiver::Zip273`
+    - `TransparentReceiver::PqP2sh` -> `TransparentReceiver::Zip273`
+    - `TransparentReceiver::pq_p2sh` -> `TransparentReceiver::zip273`
+    - `UnifiedAddress::{from_pq_p2sh_receiver, has_pq_p2sh, pq_p2sh}` ->
+      `UnifiedAddress::{from_zip273_receiver, has_zip273, zip273}`
+  - in `zcash_keys::keys`:
+    - `UnifiedIncomingViewingKey::{with_pq_p2sh_receivers, has_pq_p2sh, pq_p2sh}`
+      -> `UnifiedIncomingViewingKey::{with_zip273_receivers, has_zip273, zip273}`
+    - `ReceiverRequirements::{PQ_P2SH_ONLY, with_pq_p2sh, pq_p2sh}` ->
+      `ReceiverRequirements::{ZIP273_ONLY, with_zip273, zip273}`
+    - `UnifiedAddressRequest::PQ_P2SH_ONLY` -> `UnifiedAddressRequest::ZIP273_ONLY`
+    - `AddressGenerationError::PqP2shIndexOutOfRange` ->
+      `AddressGenerationError::Zip273IndexNotAuthorized`, which also reports an
+      index that the index mapping of the key does not define
+    - `ReceiverRequirementError::IncompatibleWithPqP2sh` ->
+      `ReceiverRequirementError::IncompatibleWithZip273`
+- `zcash_keys::keys`:
+  - `UnifiedAddressRequest::AllAvailableKeys` now takes a
+    `zcash_protocol::zip315::Epoch`. Use `zcash_protocol::zip315::Parameters::epoch`
+    to get the epoch at a block height, or pass `Epoch::Zip252` to keep the previous
+    behavior.
+    - In the epoch `Epoch::Zip219`, the request omits the Sapling receiver of a key
+      that can derive an Orchard receiver.
+    - In the epoch `Epoch::Zip205`, the request returns an error.
+      `zcash_protocol::zip315::Parameters::epoch` returns this epoch for a height
+      from Sapling activation to NU5. Use `default_address_at_height` to get the
+      default address at such a height.
+  - `UnifiedIncomingViewingKey::to_receiver_requirements` now takes an `Epoch`
+    argument, and applies the same rules.
+- `zcash_keys::keys::UnifiedFullViewingKey`:
+  - `to_unified_incoming_viewing_key` now returns
+    `Result<UnifiedIncomingViewingKey, IncomingViewingKeyError>`. The derived key
+    holds the birthday height of the full viewing key, and the receivers of its
+    post-quantum P2SH item (typecode `0x04`). The error is
+    `IncomingViewingKeyError::UnsupportedItem` for an item with a scheme or script
+    pattern that this crate does not support. The method previously returned an
+    incoming viewing key without the item.
+  - `address`, `find_address` and `default_address` return addresses with the
+    post-quantum P2SH receivers of such a key, and
+    `AddressGenerationError::ReceiverTypeNotSupported` for an item that this crate
+    does not support.
+  - `subsumes_ufvk` and `is_equivalent_to` compare the keys and the authorized
+    addresses of post-quantum P2SH items.
+- `zcash_keys::keys::{UnifiedFullViewingKey, UnifiedIncomingViewingKey}::decode`:
+  - A metadata item with typecode `0xC0` is the birthday height of the key instead
+    of unknown metadata.
+  - A key with an index mapping for post-quantum P2SH receivers (typecode `0xE2`) is
+    accepted. Read the mapping with `zip273_index_mapping`. The absence of a mapping
+    authorizes an address for every receiver.
+  - A Revision 0 key that holds an item of typecode `0x04` is rejected.
+- `zcash_keys::keys::UnifiedFullViewingKey::{decode, parse}` return an error for a
+  Revision 2 key whose item of typecode `0x04` is structurally invalid or holds an
+  invalid ZIP 48 policy, and for a key that authorizes a post-quantum address at a
+  diversifier index other than 0.
+- `zcash_keys::keys::UnifiedIncomingViewingKey`:
+  - `with_zip273_receivers` (previously `with_pq_p2sh_receivers`) takes an
+    `Option<Zip273IndexMapping>` as its second argument. Pass `None` to keep the
+    previous behavior. If the receivers come from another viewing key, pass the
+    `zip273_index_mapping` of that key, because `None` authorizes an address for
+    every receiver.
+  - `with_zip273_receivers` accepts a key that holds a Sapling item, or a data item
+    with an unrecognized typecode. It previously returned an error.
+  - `decode` accepts a key that holds a Sapling item beside a list of post-quantum
+    P2SH receivers, and returns an error if a key authorizes one post-quantum P2SH
+    receiver at two diversifier indices.
+  - `subsumes` and `==` compare the set of post-quantum P2SH receivers and the
+    authorized addresses. The order of the receivers in the list does not matter.
+  - For a key with post-quantum P2SH receivers, `to_receiver_requirements`, and
+    therefore `UnifiedAddressRequest::AllAvailableKeys`, omit the Sapling receiver.
+    To derive an address with a Sapling receiver, use a request that omits the
+    post-quantum P2SH receiver, such as `UnifiedAddressRequest::SHIELDED`. If the
+    index mapping of the key is empty, they omit the post-quantum P2SH receiver
+    instead.
+  - `receiver_requirements`, `address`, `find_address` and `default_address` omit the
+    legacy transparent receiver of a key with post-quantum P2SH receivers, unless the
+    request requires it. `ReceiverRequirement::Allow` is not sufficient.
+- In `zcash_keys::keys::zip273::zip48`:
+  - Construct a policy with
+    `WalletPolicy::new(network, required, &ordered_cosigner_ids)`, then call `extend`
+    with the initial batches. Updates accept gaps and identical overlaps.
+  - `WalletPolicy::check_own_keys` rejects a policy with a different coin type than
+    the wallet.
+  - `Cosigner::keys` returns an iterator of absolute child indices and key references
+    instead of a slice.
+- `zcash_keys::address::UnifiedAddress` decoding omits a metadata item with typecode
+  `0xC0` (ZIP 316 Viewing Key Birthday Height), so the decoded address no longer
+  holds it and does not re-encode it.
+- `zcash_keys::address::Address::can_receive_as` returns `true` for
+  `PoolType::LEGACY_TRANSPARENT` only for an address that holds a P2PKH or P2SH
+  receiver, and `true` for `PoolType::ZIP273_TRANSPARENT` only for an address that
+  holds a post-quantum P2SH receiver.
+
+### Removed
+- `zcash_keys::keys::transparent::pq::zip48`:
+  - `PqWalletPolicy::address_count`. Iterate `WalletPolicy::address_indices` to find
+    the children for which the policy defines an address.
+  - `PolicyError::BatchStart`. Conflicts at an occupied child now return
+    `PolicyError::ConflictingKey`.
 ## [0.18.1] - 2026-12-16
 
 ### Added
