@@ -109,14 +109,15 @@ example :
         .ok (.result (withFree (output pqSingle 500 1) (.transparent pqChange))) := by
   decide +kernel
 
-/-- With a further post-quantum output that is no coinbase output, the source summary keeps the fact
-about coinbase outputs, and the fact about post-quantum outputs holds, by
-`Attempt.sourceSummary_withSources_append`. -/
+/-- With a further post-quantum output that is no coinbase output, the source summary has a
+transparent source class and a source class with post-quantum outputs. It has a source class with
+coinbase outputs exactly when the attempt has one, by `Attempt.sourceSummary_withSources_append`. -/
 example (a : Attempt) :
     (a.withSources a.sources (a.outputs ++ [output pqSingle 500 1])).sourceSummary =
-      { pools := a.sources, coinbase := a.sourceSummary.coinbase, postQuantum := true } := by
+      { pools := a.sources, transparent := true, coinbase := a.sourceSummary.coinbase
+        postQuantum := true } := by
   rw [Attempt.sourceSummary_withSources_append, SourceSummary.mk.injEq]
-  exact ⟨rfl, Bool.or_false _, Bool.or_true _⟩
+  exact ⟨rfl, Bool.or_true _, Bool.or_false _, Bool.or_true _⟩
 
 /-- The transparent inputs of every proposal of a request have distinct outpoints, and each is in a
 source class of the request, by `SearchContext.proposeRequest_transparentInputs`. Two of them can

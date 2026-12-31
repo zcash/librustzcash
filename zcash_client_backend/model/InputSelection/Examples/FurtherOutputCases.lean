@@ -43,12 +43,13 @@ def further : List SpendableOutput := [output p2pkh 500 1]
 
 /-- A further transparent output gives the attempt of the proposal the kind `general`, although the
 source value pools are those of the result, by `Attempt.kind_withSources_of_outputs_ne`. The source
-summary is that of the result: a P2PKH output that is no coinbase output changes neither of the two
-facts. Without a further output, the attempt is that of the result, of the kind `paymentPool`. -/
+summary is that of the result, but with a transparent source class: a P2PKH output that is no
+coinbase output is in no class with coinbase outputs or with post-quantum outputs. Without a further
+output, the attempt is that of the result, of the kind `paymentPool`. -/
 example :
     (payIronwood.withSources payIronwood.sources further).kind = .general ∧
       (payIronwood.withSources payIronwood.sources further).sourceSummary =
-        payIronwood.sourceSummary ∧
+        { payIronwood.sourceSummary with transparent := true } ∧
       payIronwood.withSources payIronwood.sources = payIronwood ∧
       payIronwood.kind = .paymentPool :=
   ⟨Attempt.kind_withSources_of_outputs_ne (List.cons_ne_nil _ _) _, rfl,

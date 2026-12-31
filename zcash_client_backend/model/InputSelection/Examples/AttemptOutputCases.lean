@@ -34,14 +34,24 @@ def oneNoteLists : SearchLists := ironwoodLists [note 30_000 0] [note 30_000 0]
 
 /-! ## The source summary and the spend counts -/
 
-/-- An attempt whose candidates spend a P2PKH coinbase output and a post-quantum output has both
-bits in its source summary. The attempt `withOutput` has neither. -/
+/-- An attempt whose candidates spend a P2PKH coinbase output and a post-quantum output has all
+three facts about the transparent source classes in its source summary. The attempt `withOutput`,
+whose candidates spend one P2PKH output that is no coinbase output, has only the fact that a
+transparent input class is a source class. -/
 example :
     ({ withOutput with outputs := [output p2pkhCoinbase 9_000 0, output pqSingle 9_000 1] } :
         Attempt).sourceSummary =
-        { pools := PoolSet.single .ironwood, coinbase := true, postQuantum := true } ∧
-      withOutput.sourceSummary = .ofPools (PoolSet.single .ironwood) :=
+        { pools := PoolSet.single .ironwood, transparent := true, coinbase := true
+          postQuantum := true } ∧
+      withOutput.sourceSummary =
+        { pools := PoolSet.single .ironwood, transparent := true, coinbase := false
+          postQuantum := false } :=
   ⟨rfl, rfl⟩
+
+/-- The facts of the source summary of every attempt agree, by `Attempt.factsAgree_sourceSummary`:
+an attempt with a source class with coinbase outputs has a transparent source class. -/
+example (a : Attempt) (h : a.sourceSummary.coinbase = true) : a.sourceSummary.transparent = true :=
+  a.factsAgree_sourceSummary (.inl h)
 
 /-- Without a transparent output, the source summary of an attempt is that of the notes of its
 source value pools, by `Attempt.sourceSummary_of_outputs_eq_nil`. -/

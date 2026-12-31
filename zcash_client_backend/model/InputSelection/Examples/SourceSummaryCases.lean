@@ -10,7 +10,9 @@ The input classes that hold coinbase outputs and post-quantum outputs; the sourc
 candidate of notes, of the candidate of a list of notes for each value pool, and of candidates with
 one Ironwood note and one transparent input; candidates with the same source classes; and a context
 of the rules whose change strategy lists other change modes for a source class with coinbase
-outputs, with two candidates that have the same source value pools and differ in rule V3.
+outputs, with two candidates that have the same source value pools and differ in rule V3. The module
+also has source summaries whose facts about the transparent source classes do not agree, which no
+candidate has.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -66,11 +68,13 @@ example (notes : Pool → List Note) :
     (Candidate.ofNotes notes).sourceSummary = .ofPools (Candidate.ofNotes notes).sources :=
   (Candidate.notesOnly_ofNotes notes).sourceSummary_eq
 
-/-- With an Ironwood note and one transparent input, the only source value pool is Ironwood. A
-source class holds coinbase outputs with a P2PKH coinbase input, and a source class holds
-post-quantum outputs with a post-quantum input. -/
+/-- With an Ironwood note and one transparent input, the only source value pool is Ironwood, and a
+transparent input class is a source class. A source class holds coinbase outputs with a P2PKH
+coinbase input, and a source class holds post-quantum outputs with a post-quantum input. With a
+P2PKH input that is no coinbase output, neither holds. -/
 example :
     (∀ t, (noteAndInput t).sourceSummary.pools = PoolSet.single .ironwood) ∧
+      (∀ t, (noteAndInput t).sourceSummary.transparent = true) ∧
       (noteAndInput p2pkhCoinbase).sourceSummary.coinbase = true ∧
       (noteAndInput p2pkhCoinbase).sourceSummary.postQuantum = false ∧
       (noteAndInput pqSingle).sourceSummary.coinbase = false ∧
@@ -78,7 +82,30 @@ example :
       (noteAndInput p2pkh).sourceSummary.coinbase = false ∧
       (noteAndInput p2pkh).sourceSummary.postQuantum = false :=
   ⟨fun t => (Candidate.pools_sourceSummary _).trans
-    (funext fun x => by cases x <;> rfl), by decide⟩
+    (funext fun x => by cases x <;> rfl),
+    fun t => decide_eq_true ⟨.transparent t, by
+      show 0 < 0 + countsAt t 1 (.transparent t)
+      rw [countsAt, SpendCounts.single_self]
+      decide, rfl⟩, by decide⟩
+
+/-- The source summary of a candidate with one Ironwood note alone has no transparent source class,
+by `Candidate.transparent_sourceSummary_eq_false_iff`. -/
+example : (oneNote .ironwood 60_000).sourceSummary.transparent = false :=
+  (Candidate.transparent_sourceSummary_eq_false_iff _).mpr (by decide)
+
+/-- Three source summaries without a transparent source class, and with a source class with coinbase
+outputs, with post-quantum outputs, or with both. Their facts do not agree
+(`SourceSummary.FactsAgree`), and no candidate has one of them, by
+`Candidate.factsAgree_sourceSummary`. -/
+example (U : PoolSet) (c : Candidate) :
+    ∀ src ∈ [SourceSummary.mk U false true false, ⟨U, false, false, true⟩, ⟨U, false, true, true⟩],
+      ¬ src.FactsAgree ∧ c.sourceSummary ≠ src := by
+  have hnot : ∀ src ∈
+      [SourceSummary.mk U false true false, ⟨U, false, false, true⟩, ⟨U, false, true, true⟩],
+      ¬ src.FactsAgree := by
+    simp [SourceSummary.FactsAgree]
+  exact fun src hsrc =>
+    ⟨hnot src hsrc, fun h => hnot src hsrc (h ▸ c.factsAgree_sourceSummary)⟩
 
 /-- Two Ironwood notes and one Ironwood note have the same source summary, by
 `Candidate.sourceSummary_eq_of_counts_eq_addOne`: the second note is in a source class. -/

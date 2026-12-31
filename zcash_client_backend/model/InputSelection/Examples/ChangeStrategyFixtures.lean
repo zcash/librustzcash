@@ -26,14 +26,14 @@ def strategyWith (policy : TransparentChangePolicy) : ChangeStrategy :=
 /-- The empty set of value pools. -/
 def noPools : PoolSet := fun _ => false
 
-/-- The source summary of a transaction that spends no note and no coinbase output. The argument
-`postQuantum` is `true` when a source class holds post-quantum outputs. -/
+/-- The source summary of a transaction that spends transparent outputs, no note and no coinbase
+output. The argument `postQuantum` is `true` when a source class holds post-quantum outputs. -/
 def withoutNotes (postQuantum : Bool) : SourceSummary :=
-  { pools := noPools, coinbase := false, postQuantum := postQuantum }
+  { pools := noPools, transparent := true, coinbase := false, postQuantum := postQuantum }
 
 /-- The source summary of a transaction that spends notes of the value pools `U`, coinbase outputs,
 and no post-quantum output. -/
 def coinbaseWith (U : PoolSet) : SourceSummary :=
-  { pools := U, coinbase := true, postQuantum := false }
+  { pools := U, transparent := true, coinbase := true, postQuantum := false }
 
 end InputSelection.Examples.ChangeStrategyFixtures

@@ -573,13 +573,19 @@ exactly when its notes are a source class.
 
 ### Source summary
 
-The source value pools of a transaction, and two facts about its source classes: whether one holds
-coinbase outputs, and whether one holds post-quantum outputs (`SourceSummary`). A change strategy of
-this model reads the source value pools and these two facts about the source classes, and nothing
-else about them. The source summary of a candidate is `Candidate.sourceSummary`. For a candidate of
-notes it is that of the notes of its source value pools (`SourceSummary.ofPools`,
+The source value pools of a transaction, and three facts about its source classes: whether one is a
+transparent input class, whether one holds coinbase outputs, and whether one holds post-quantum
+outputs (`SourceSummary`). The list of a change strategy of this model depends on the source classes
+only through the source summary. The source summary of a candidate is `Candidate.sourceSummary`. For
+a candidate of notes it is that of the notes of its source value pools (`SourceSummary.ofPools`,
 `Candidate.NotesOnly.sourceSummary_eq`). Two candidates can have the same source value pools and
 different source summaries.
+
+A value of the type `SourceSummary` can have a source class with coinbase outputs or with
+post-quantum outputs and no transparent source class. The facts of such a value do not agree
+(`SourceSummary.FactsAgree`). The facts of the source summary of every candidate, of every attempt
+and of every potential attempt agree (`Candidate.factsAgree_sourceSummary`,
+`Attempt.factsAgree_sourceSummary`, `PotentialAttempt.factsAgree_sourceSummary`).
 
 ### Change modes that the change strategy lists
 

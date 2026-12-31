@@ -201,16 +201,21 @@ and, without a change memo, `ruleV1Admits_iff_of_not_hasMemo`.
 ### [`InputSelection/SourceSummary.lean`](InputSelection/SourceSummary.lean)
 
 - The source summary of a transaction (`SourceSummary`):
-  - The source value pools, and whether a source class holds coinbase outputs and post-quantum
-    outputs; with the decidability of a predicate for every source summary
-    (`SourceSummary.decForall`).
+  - The source value pools, whether a source class is a transparent input class, and whether a
+    source class holds coinbase outputs and post-quantum outputs; with the decidability of a
+    predicate for every source summary (`SourceSummary.decForall`).
+  - The agreement of the facts about the transparent source classes (`SourceSummary.FactsAgree`,
+    `SourceSummary.factsAgree_of_any`), which holds for every candidate
+    (`Candidate.factsAgree_sourceSummary`).
   - The source summary of the notes of a set of value pools (`SourceSummary.ofPools`), and that of a
     candidate (`Candidate.sourceSummary`, `Candidate.pools_sourceSummary`).
 - Candidates with the same source classes, with the same spend counts, and with one more spend in a
   source class have the same source summary (`Candidate.sourceSummary_eq_of_pos_iff`,
   `Candidate.sourceSummary_eq_of_counts_eq`, `Candidate.sourceSummary_eq_of_counts_eq_addOne`).
 - The source summary of a candidate of notes is that of the notes of its source value pools
-  (`Candidate.NotesOnly.sourceSummary_eq`).
+  (`Candidate.NotesOnly.sourceSummary_eq`), and a source summary of a candidate has no transparent
+  source class exactly for a candidate of notes
+  (`Candidate.transparent_sourceSummary_eq_false_iff`).
 
 ### [`InputSelection/Mode.lean`](InputSelection/Mode.lean)
 
@@ -1661,7 +1666,8 @@ applied to each record (`Records.map`).
   `Attempt.generalAttempts`, `Attempt.mem_toList_paymentPool?_iff`,
   `Attempt.mem_generalAttempts_iff`).
 - The source summary of the candidates of an attempt (`Attempt.sourceSummary`,
-  `Attempt.sourceSummary_of_outputs_eq_nil`, `Attempt.sourceSummary_ofNotes`).
+  `Attempt.sourceSummary_of_outputs_eq_nil`, `Attempt.sourceSummary_ofNotes`), whose facts agree
+  (`Attempt.factsAgree_sourceSummary`).
 - The candidates of an attempt without a note (`Attempt.candidatesWithoutNotes`,
   `Attempt.mem_candidatesWithoutNotes_iff`).
 
@@ -2088,7 +2094,8 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 ### [`InputSelection/PotentialAttempts.lean`](InputSelection/PotentialAttempts.lean)
 
 - Potential attempts, with source value pools and transparent input classes (`PotentialAttempt`),
-  and their source summary (`PotentialAttempt.sourceSummary`).
+  and their source summary (`PotentialAttempt.sourceSummary`), whose facts agree
+  (`PotentialAttempt.factsAgree_sourceSummary`).
 - The potential attempts of a request (`SearchContext.generalSourceSets`,
   `SearchContext.potentialAttempts`, with `SearchContext.mem_generalSourceSets_iff` and
   `SearchContext.mem_potentialAttempts_iff`), and those of a request without a source class
@@ -3874,6 +3881,7 @@ action, two of them with a change memo, for a split and with a ZIP 233 amount.
 - The source summaries of a candidate of notes, of the candidate of a list of notes for each value
   pool, and of candidates with one Ironwood note and one transparent input (`noteAndInput`).
 - Candidates with the same source classes.
+- Source summaries whose facts do not agree, which no candidate has.
 - A context whose list depends on the coinbase outputs (`coinbaseContext`), in which two candidates
   have the same source value pools and differ in rule V3, with rule V3 as a function of the source
   summary.
@@ -4560,7 +4568,8 @@ sufficient count of the family by value with the outputs and without them.
 - A request whose only sources are transparent classes (`aloneSearch`): its potential attempts, the
   check of the change modes, and the required amount without a pair for the input sizes that the
   wallet knows.
-- The potential attempts of a request with and without a source class.
+- The potential attempts of a request with and without a source class, and whether their source
+  summaries have a transparent source class.
 - The theorems about them.
 
 #### [`InputSelection/Examples/MemoErrorCases.lean`](InputSelection/Examples/MemoErrorCases.lean)

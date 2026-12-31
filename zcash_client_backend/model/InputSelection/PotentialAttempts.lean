@@ -22,7 +22,9 @@ The module holds these theorems:
   (`SearchContext.potentialAttempts_of_no_sources`);
 * every attempt of the list of the attempts has its kind, its source value pools and the classes of
   its outputs among the potential attempts (`SearchContext.toPotential_mem_potentialAttempts`), with
-  the source summary of the attempt (`SearchContext.sourceSummary_toPotential`).
+  the source summary of the attempt (`SearchContext.sourceSummary_toPotential`);
+* the facts of the source summary of a potential attempt agree
+  (`PotentialAttempt.factsAgree_sourceSummary`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -59,13 +61,21 @@ instance : DecidableEq PotentialAttempt := fun p q =>
     PotentialAttempt.ext_iff.symm
 
 /-- The source summary of a potential attempt. The argument `p` is the potential attempt. The result
-has the source value pools of `p`. Its field `coinbase` is `true` exactly when some class of
-`p.classes` holds coinbase outputs, and its field `postQuantum` is `true` exactly when some class of
-`p.classes` holds post-quantum outputs. -/
+has the source value pools of `p`. Its field `transparent` is `true` exactly when `p.classes` is not
+empty. Its field `coinbase` is `true` exactly when some class of `p.classes` holds coinbase outputs,
+and its field `postQuantum` is `true` exactly when some class of `p.classes` holds post-quantum
+outputs. -/
 def sourceSummary (p : PotentialAttempt) : SourceSummary :=
   { pools := p.sources
+    transparent := !p.classes.isEmpty
     coinbase := p.classes.any fun t => (InputClass.transparent t).isCoinbase
     postQuantum := p.classes.any fun t => (InputClass.transparent t).isPostQuantum }
+
+/-- The facts of the source summary of the potential attempt `p` agree: with a class of coinbase
+outputs or a post-quantum class among `p.classes`, `p.sourceSummary` has a transparent source class.
+-/
+theorem factsAgree_sourceSummary (p : PotentialAttempt) : p.sourceSummary.FactsAgree :=
+  SourceSummary.factsAgree_of_any _ _ _ _
 
 end PotentialAttempt
 
@@ -212,9 +222,18 @@ theorem sourceSummary_toPotential {a : Attempt}
       exact ⟨o, ho, hp⟩
     · intro ⟨o, ho, hp⟩
       exact ⟨o.cls, (sc.mem_classes_toPotential_iff a _).mpr ⟨h o ho, o, ho, rfl⟩, hp⟩
-  show SourceSummary.mk _ _ _ = SourceSummary.mk _ _ _
+  have htransparent : (!(sc.toPotential a).classes.isEmpty) = !a.outputs.isEmpty := by
+    rw [Bool.eq_iff_iff, Bool.not_eq_true', Bool.not_eq_true',
+      List.isEmpty_eq_false_iff_exists_mem, List.isEmpty_eq_false_iff_exists_mem]
+    constructor
+    · intro ⟨t, ht⟩
+      obtain ⟨_, o, ho, _⟩ := (sc.mem_classes_toPotential_iff a t).mp ht
+      exact ⟨o, ho⟩
+    · intro ⟨o, ho⟩
+      exact ⟨o.cls, (sc.mem_classes_toPotential_iff a _).mpr ⟨h o ho, o, ho, rfl⟩⟩
+  show SourceSummary.mk _ _ _ _ = SourceSummary.mk _ _ _ _
   rw [SourceSummary.mk.injEq]
-  exact ⟨rfl, hany _, hany _⟩
+  exact ⟨rfl, htransparent, hany _, hany _⟩
 
 /-- Every attempt of the list of the attempts has its kind, its source value pools and the classes
 of its outputs among the potential attempts: `sc.toPotential a ∈ sc.potentialAttempts`. -/

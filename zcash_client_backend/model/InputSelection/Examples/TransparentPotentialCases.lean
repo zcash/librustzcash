@@ -8,7 +8,8 @@ A request whose only sources are transparent classes: its potential attempts, th
 change modes, which it passes, and the required amount of the reason "insufficient funds" without a
 pair, which depends on the input sizes that the wallet knows. The same request with value pools
 alone, and with value pools and a transparent class. The module also has the theorems about the
-potential attempts, instantiated.
+potential attempts, instantiated, and the fact about transparent source classes in their source
+summaries.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -38,6 +39,22 @@ example :
       (∀ p ∈ (search 300).potentialAttempts, ∀ x, p.sources x = false) ∧
       (search 300).checkError? = none ∧ (search 100).checkError? = none := by
   decide
+
+/-- The source summaries of the potential attempts. With two transparent classes as the only
+sources, each has a transparent source class. With the value pools as the only sources, none has
+one. -/
+example :
+    (∀ p ∈ (aloneSearch [p2pkh, otherLegacy] 300).potentialAttempts,
+        p.sourceSummary.transparent = true) ∧
+      ∀ p ∈ requestSearch.potentialAttempts, p.sourceSummary.transparent = false := by
+  decide
+
+/-- The facts of the source summary of every potential attempt agree, by
+`PotentialAttempt.factsAgree_sourceSummary`: a potential attempt with a post-quantum class has a
+transparent source class. -/
+example (p : PotentialAttempt) (h : p.sourceSummary.postQuantum = true) :
+    p.sourceSummary.transparent = true :=
+  p.factsAgree_sourceSummary (.inr h)
 
 /-! ## The required amount without a pair -/
 

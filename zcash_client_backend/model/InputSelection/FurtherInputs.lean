@@ -36,9 +36,9 @@ The module holds these theorems:
 * the attempt with the source value pools and the transparent inputs of the result is the attempt of
   the result (`Attempt.withSources_self`), and with other source value pools or other transparent
   inputs the kind is `general` (`Attempt.kind_withSources_of_ne`,
-  `Attempt.kind_withSources_of_outputs_ne`). With further transparent inputs, each of the two facts
-  of the source summary holds when it holds for the attempt of the result or for a further output
-  (`Attempt.sourceSummary_withSources_append`).
+  `Attempt.kind_withSources_of_outputs_ne`). With further transparent inputs, each fact of the
+  source summary about the transparent source classes holds when it holds for the attempt of the
+  result or because of a further output (`Attempt.sourceSummary_withSources_append`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -82,20 +82,25 @@ theorem kind_withSources_of_outputs_ne {a : Attempt} {outputs : List SpendableOu
   ite_eq_right fun ⟨_, houtputs⟩ => h houtputs
 
 /-- The source summary of the attempt with further transparent inputs. The outputs are those that
-every candidate of `a` spends, followed by `further`. Each of the two facts of the source summary
-holds exactly when it holds for `a` or for an output of `further`: a class with coinbase outputs,
-and a class with post-quantum outputs. -/
+every candidate of `a` spends, followed by `further`. The result has a transparent source class
+exactly when `a` has one or `further` is not empty. It has a source class with coinbase outputs
+exactly when `a` has one or some output of `further` is in such a class, and the same holds for a
+source class with post-quantum outputs. -/
 theorem sourceSummary_withSources_append (a : Attempt) (U : PoolSet)
     (further : List SpendableOutput) :
     (a.withSources U (a.outputs ++ further)).sourceSummary =
       { pools := U
+        transparent := a.sourceSummary.transparent || !further.isEmpty
         coinbase := a.sourceSummary.coinbase ||
           further.any fun o => (InputClass.transparent o.cls).isCoinbase
         postQuantum := a.sourceSummary.postQuantum ||
           further.any fun o => (InputClass.transparent o.cls).isPostQuantum } := by
-  show SourceSummary.mk _ _ _ = _
+  have htransparent : (!(a.outputs ++ further).isEmpty) =
+      (!a.outputs.isEmpty || !further.isEmpty) := by
+    cases a.outputs <;> rfl
+  show SourceSummary.mk _ _ _ _ = _
   rw [SourceSummary.mk.injEq]
-  exact ⟨rfl, List.any_append, List.any_append⟩
+  exact ⟨rfl, htransparent, List.any_append, List.any_append⟩
 
 /-- The attempt with the source value pools `U` has the source value pools `U`. -/
 theorem sources_withSources (a : Attempt) (U : PoolSet) (outputs : List SpendableOutput) :

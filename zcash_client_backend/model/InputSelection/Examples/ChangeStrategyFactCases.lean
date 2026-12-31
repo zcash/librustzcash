@@ -151,11 +151,12 @@ output, as a change mode or as a successor, by `ChangeStrategy.isPostQuantum_of_
 `SuccessorsFollow.head?_eq`: for every change strategy, all closure states, every set of value pools
 in which the account can receive change, both kinds of attempt, and all other sources. -/
 example (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures) (canReceive : PoolSet)
-    (k : AttemptKind) (U : PoolSet) (coinbase : Bool) :
-    p2pkhMode ∉ s.modes hasMemo closures canReceive k ⟨U, coinbase, true⟩ ∧
-      noChangeThenP2pkh ∉ s.modes hasMemo closures canReceive k ⟨U, coinbase, true⟩ := by
-  have hmode : p2pkhMode ∉ s.modes hasMemo closures canReceive k ⟨U, coinbase, true⟩ := fun hm =>
-    absurd (ChangeStrategy.isPostQuantum_of_mem_modes rfl hm) (by decide)
+    (k : AttemptKind) (U : PoolSet) (transparent coinbase : Bool) :
+    p2pkhMode ∉ s.modes hasMemo closures canReceive k ⟨U, transparent, coinbase, true⟩ ∧
+      noChangeThenP2pkh ∉
+        s.modes hasMemo closures canReceive k ⟨U, transparent, coinbase, true⟩ := by
+  have hmode : p2pkhMode ∉ s.modes hasMemo closures canReceive k ⟨U, transparent, coinbase, true⟩ :=
+    fun hm => absurd (ChangeStrategy.isPostQuantum_of_mem_modes rfl hm) (by decide)
   refine ⟨hmode, fun hm => hmode ?_⟩
   obtain ⟨pre, post, h⟩ := List.append_of_mem hm
   have hhead := (s.baseList_modes _ closures canReceive k _).successorsFollow.head?_eq h
@@ -170,8 +171,8 @@ list goes to one value pool, by `ChangeStrategy.changePool_eq_of_mem_modes`, for
 strategy and transparent inputs of every kind. -/
 example (s : ChangeStrategy) (hasMemo : Bool) (canReceive : PoolSet)
     (k : AttemptKind) (coinbase postQuantum : Bool) (m m' : ChangeMode) (x y : Pool)
-    (hm : m ∈ s.modes hasMemo fromNU8 canReceive k ⟨noPools, coinbase, postQuantum⟩)
-    (hm' : m' ∈ s.modes hasMemo fromNU8 canReceive k ⟨noPools, coinbase, postQuantum⟩)
+    (hm : m ∈ s.modes hasMemo fromNU8 canReceive k ⟨noPools, true, coinbase, postQuantum⟩)
+    (hm' : m' ∈ s.modes hasMemo fromNU8 canReceive k ⟨noPools, true, coinbase, postQuantum⟩)
     (hx : changePool m.destination = some x) (hy : changePool m'.destination = some y) : x = y :=
   ChangeStrategy.changePool_eq_of_mem_modes (fun _ => rfl) (by decide) hm hm' hx hy
 
@@ -181,7 +182,7 @@ can receive change in every value pool. From NU6.3, with Sapling and Ironwood op
 have two. -/
 example (policy : TransparentChangePolicy) (hasMemo coinbase postQuantum : Bool) :
     ((strategyWith policy).modes hasMemo fromNU8 allPools .general
-        ⟨noPools, coinbase, postQuantum⟩).countP
+        ⟨noPools, true, coinbase, postQuantum⟩).countP
           (fun m => decide m.IsOneShieldedOutput) ≤ 1 ∧
       ((strategyWith .shieldChange).modes false fromNU6_3 allPools .general
         (withoutNotes false)).countP (fun m => decide m.IsOneShieldedOutput) = 2 := by

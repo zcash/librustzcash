@@ -258,10 +258,12 @@ the key `changeModes` is an error. The input has the key `listedChangeModes` ins
 
 The value of `listedChangeModes` must be the list of the change modes that the change strategy lists
 for the source summary of the candidate of `inputs`, in the order of the change strategy. The list
-can be empty. The counts of `inputs` determine that source summary:
+can be empty. The counts of `inputs` determine that source summary, so a case has no key for it:
 
 - its field `pools` is the set of the value pools with a positive count of notes: the value pools
   `x` for which `counts` has a positive value at the key `notes.x`;
+- its field `transparent` is `true` when `counts` has a positive value at a key that begins with
+  `transparent.`, and `false` otherwise;
 - its field `coinbase` is `true` when `counts` has a positive value at a key that begins with
   `transparent.` and ends with `.true`, and `false` otherwise;
 - its field `postQuantum` is `true` when `counts` has a positive value at a key that begins with
@@ -628,8 +630,8 @@ For `valueTooLow`, the key `required` is present also without an amount:
 
 This document has one case with an expected result, and is an input for both commands. The candidate
 has one note of 100 in Ironwood. So the source summary of the candidate has the source value pool
-Ironwood, and its fields `coinbase` and `postQuantum` are `false`. The change strategy lists one
-change output in Ironwood for this source summary.
+Ironwood, and its fields `transparent`, `coinbase` and `postQuantum` are `false`. The change
+strategy lists one change output in Ironwood for this source summary.
 
 ```json
 {

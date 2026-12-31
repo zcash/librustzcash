@@ -16,7 +16,8 @@ The module holds these theorems:
   order of the number of their source value pools (`Attempt.pairwise_card_generalAttempts`);
 * a candidate with the source value pools of an attempt and with the transparent outputs that every
   candidate of the attempt spends has the source summary of the attempt
-  (`Attempt.sourceSummary_ofNotes`).
+  (`Attempt.sourceSummary_ofNotes`);
+* the facts of the source summary of an attempt agree (`Attempt.factsAgree_sourceSummary`).
 
 The rounds of a request and the list of its attempts are in the module `Rounds`. No definition or
 theorem of this module names a particular value pool.
@@ -139,14 +140,22 @@ theorem pairwise_card_generalAttempts (pools : PoolSet) (L : AttemptLocks)
   omega
 
 /-- The source summary of the candidates of an attempt. The argument `a` is the attempt. The result
-has the source value pools of `a`. Its field `coinbase` is `true` exactly when some output of
-`a.outputs` has a class of coinbase outputs, and its field `postQuantum` is `true` exactly when some
-output of `a.outputs` has a post-quantum class. The change strategy lists the change modes of an
-attempt from its kind and this summary. -/
+has the source value pools of `a`. Its field `transparent` is `true` exactly when `a.outputs` is not
+empty. Its field `coinbase` is `true` exactly when some output of `a.outputs` has a class of
+coinbase outputs, and its field `postQuantum` is `true` exactly when some output of `a.outputs` has
+a post-quantum class. The change strategy lists the change modes of an attempt from its kind and
+this summary. -/
 def sourceSummary (a : Attempt) : SourceSummary :=
   { pools := a.sources
+    transparent := !a.outputs.isEmpty
     coinbase := a.outputs.any fun o => (InputClass.transparent o.cls).isCoinbase
     postQuantum := a.outputs.any fun o => (InputClass.transparent o.cls).isPostQuantum }
+
+/-- The facts of the source summary of the attempt `a` agree: with an output of a class of coinbase
+outputs or of a post-quantum class among `a.outputs`, `a.sourceSummary` has a transparent source
+class. -/
+theorem factsAgree_sourceSummary (a : Attempt) : a.sourceSummary.FactsAgree :=
+  SourceSummary.factsAgree_of_any _ _ _ _
 
 /-- The source summary of an attempt without a transparent output is that of the notes of its source
 value pools: if `a.outputs = []`, then `a.sourceSummary = .ofPools a.sources`. -/
@@ -175,9 +184,21 @@ theorem sourceSummary_ofNotes {a : Attempt} {notes : Pool → List Note}
       exact ⟨o, ho, hp⟩
     · intro ⟨o, ho, hp⟩
       exact ⟨o.cls, (SpendableOutput.countIn_pos_iff a.outputs o.cls).mpr ⟨o, ho, rfl⟩, hp⟩
-  show SourceSummary.mk _ _ _ = SourceSummary.mk _ _ _
+  have htransparent : decide (∃ k, 0 < (Candidate.ofNotes notes a.outputs).counts k ∧
+      k.pool? = none) = !a.outputs.isEmpty := by
+    rw [Bool.eq_iff_iff, decide_eq_true_iff, Bool.not_eq_true',
+      List.isEmpty_eq_false_iff_exists_mem]
+    constructor
+    · intro ⟨k, hpos, hk⟩
+      obtain ⟨t, rfl⟩ := (InputClass.pool?_eq_none_iff k).mp hk
+      obtain ⟨o, ho, _⟩ := (SpendableOutput.countIn_pos_iff a.outputs t).mp hpos
+      exact ⟨o, ho⟩
+    · intro ⟨o, ho⟩
+      exact ⟨.transparent o.cls,
+        (SpendableOutput.countIn_pos_iff a.outputs o.cls).mpr ⟨o, ho, rfl⟩, rfl⟩
+  show SourceSummary.mk _ _ _ _ = SourceSummary.mk _ _ _ _
   rw [SourceSummary.mk.injEq]
-  exact ⟨h, hbit _, hbit _⟩
+  exact ⟨h, htransparent, hbit _, hbit _⟩
 
 /-- The candidates of an attempt without a note. The argument `a` is the attempt. When every
 candidate of `a` spends a transparent output (`a.outputs ≠ []`), the result holds the one list of

@@ -4,10 +4,14 @@ import InputSelection.Candidate
 # The source summary of a transaction
 
 This module defines the source summary (`SourceSummary`): the source value pools, whether a source
-class holds coinbase outputs, and whether a source class holds post-quantum outputs. A source class
-of a candidate is an input class with a positive spend count. A change strategy of this model reads
-the source value pools and these two facts about the source classes, and nothing else about them. So
-the list of change modes that the change strategy lists is a function of the source summary.
+class is a transparent input class, whether a source class holds coinbase outputs, and whether a
+source class holds post-quantum outputs. A source class of a candidate is an input class with a
+positive spend count. The list of change modes that a change strategy of this model lists is a
+function of the source summary, and depends on nothing else about the source classes.
+
+A source summary can have a value that no candidate has: no transparent source class, and also a
+source class with coinbase outputs or with post-quantum outputs. The module defines the condition
+that excludes such a value (`SourceSummary.FactsAgree`).
 
 The module defines the source summary of the notes of a set of value pools
 (`SourceSummary.ofPools`) and of a candidate (`Candidate.sourceSummary`). It holds these theorems:
@@ -17,7 +21,10 @@ The module defines the source summary of the notes of a set of value pools
   (`Candidate.sourceSummary_eq_of_counts_eq`) and a candidate with one more spend in a source class
   (`Candidate.sourceSummary_eq_of_counts_eq_addOne`);
 * the source summary of a candidate of notes is that of the notes of its source value pools
-  (`Candidate.NotesOnly.sourceSummary_eq`).
+  (`Candidate.NotesOnly.sourceSummary_eq`);
+* the source summary of a candidate has no transparent source class exactly when the candidate is a
+  candidate of notes (`Candidate.transparent_sourceSummary_eq_false_iff`);
+* the facts of the source summary of a candidate agree (`Candidate.factsAgree_sourceSummary`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -25,14 +32,18 @@ kind of transparent output.
 
 namespace InputSelection
 
-/-- The source summary of a transaction: the source value pools, and two facts about the source
-classes. A source class is an input class from which the transaction spends at least one input. A
-change strategy of this model reads the source value pools and these two facts about the source
-classes, and nothing else about them. -/
+/-- The source summary of a transaction: the source value pools, and three facts about the
+transparent input classes among the source classes. A source class is an input class from which the
+transaction spends at least one input. The list of a change strategy of this model depends on the
+source classes only through the source summary. A value of this type need not be the source summary
+of a transaction (`SourceSummary.FactsAgree`). -/
 @[ext]
 structure SourceSummary where
   /-- The source value pools: the value pools whose notes are a source class. -/
   pools : PoolSet
+  /-- `true` when some source class is a transparent input class, of any kind and with either
+  coinbase status, and `false` otherwise. -/
+  transparent : Bool
   /-- `true` when some source class holds coinbase outputs (`InputClass.isCoinbase`), and `false`
   otherwise. -/
   coinbase : Bool
@@ -43,26 +54,54 @@ structure SourceSummary where
 namespace SourceSummary
 
 /-- The source summary of the notes of a set of value pools. The argument `U` is the set. The result
-has the source value pools `U`, no source class with coinbase outputs, and no source class with
-post-quantum outputs. -/
+has the source value pools `U` and no transparent source class. So it has no source class with
+coinbase outputs, and no source class with post-quantum outputs. -/
 def ofPools (U : PoolSet) : SourceSummary :=
-  { pools := U, coinbase := false, postQuantum := false }
+  { pools := U, transparent := false, coinbase := false, postQuantum := false }
+
+/-- The facts of the source summary `src` about the transparent source classes agree: if `src` has a
+source class with coinbase outputs or a source class with post-quantum outputs, then `src` has a
+transparent source class. The facts of the source summary of a candidate, of an attempt and of a
+potential attempt agree (`Candidate.factsAgree_sourceSummary`, `Attempt.factsAgree_sourceSummary`,
+`PotentialAttempt.factsAgree_sourceSummary`). -/
+def FactsAgree (src : SourceSummary) : Prop :=
+  src.coinbase = true ∨ src.postQuantum = true → src.transparent = true
+
+/-- `FactsAgree` is decidable. -/
+instance (src : SourceSummary) : Decidable src.FactsAgree :=
+  inferInstanceAs
+    (Decidable (src.coinbase = true ∨ src.postQuantum = true → src.transparent = true))
+
+/-- The facts of a source summary agree when they come from one list `l`: a transparent source class
+exactly when `l` is not empty, a source class with coinbase outputs exactly when some element of `l`
+satisfies the test `p`, and a source class with post-quantum outputs exactly when some element of
+`l` satisfies the test `q`. The argument `U` is the set of the source value pools. -/
+theorem factsAgree_of_any {α : Type} (U : PoolSet) (l : List α) (p q : α → Bool) :
+    FactsAgree
+      { pools := U, transparent := !l.isEmpty, coinbase := l.any p, postQuantum := l.any q } :=
+  match l with
+  | [] => fun h => h.elim (nomatch ·) (nomatch ·)
+  | _ :: _ => fun _ => rfl
 
 /-- For a decidable predicate `P` on the source summaries, the statement "`P` holds for every source
 summary" is decidable. The instance is the conjunction of `P` over the sets of value pools and the
-values of the two Booleans, so `decide` can evaluate it. -/
+values of the three Booleans, so `decide` can evaluate it. -/
 instance decForall (P : SourceSummary → Prop) [DecidablePred P] : Decidable (∀ src, P src) :=
-  decidable_of_iff (∀ (U : PoolSet) (c q : Bool), P ⟨U, c, q⟩)
-    ⟨fun h src => h src.pools src.coinbase src.postQuantum, fun h U c q => h ⟨U, c, q⟩⟩
+  decidable_of_iff (∀ (U : PoolSet) (t c q : Bool), P ⟨U, t, c, q⟩)
+    ⟨fun h src => h src.pools src.transparent src.coinbase src.postQuantum,
+      fun h U t c q => h ⟨U, t, c, q⟩⟩
 
 end SourceSummary
 
 /-- The source summary of a candidate. The argument `c` is the candidate. The result has the source
-value pools `c.sources`. Its field `coinbase` is `true` exactly when `0 < c.counts k` for some input
-class `k` with coinbase outputs, and its field `postQuantum` is `true` exactly when
+value pools `c.sources`. Its field `transparent` is `true` exactly when `0 < c.counts k` for some
+input class `k` without a value pool, which is a transparent input class
+(`InputClass.pool?_eq_none_iff`). Its field `coinbase` is `true` exactly when `0 < c.counts k` for
+some input class `k` with coinbase outputs, and its field `postQuantum` is `true` exactly when
 `0 < c.counts k` for some input class `k` with post-quantum outputs. -/
 def Candidate.sourceSummary (c : Candidate) : SourceSummary :=
   { pools := c.sources
+    transparent := decide (∃ k, 0 < c.counts k ∧ k.pool? = none)
     coinbase := decide (∃ k, 0 < c.counts k ∧ k.isCoinbase = true)
     postQuantum := decide (∃ k, 0 < c.counts k ∧ k.isPostQuantum = true) }
 
@@ -98,6 +137,24 @@ theorem sourceSummary_eq_of_counts_eq_addOne {c c' : Candidate} {k : InputClass}
     omega
   · rw [SpendCounts.addOne_of_ne hj]
 
+/-- The source summary of the candidate `c` has no transparent source class exactly when `c` is a
+candidate of notes: `c.sourceSummary.transparent = false ↔ c.NotesOnly`. -/
+theorem transparent_sourceSummary_eq_false_iff (c : Candidate) :
+    c.sourceSummary.transparent = false ↔ c.NotesOnly :=
+  decide_eq_false_iff_not.trans
+    ⟨fun h k hk => Nat.eq_zero_of_not_pos fun hpos => h ⟨k, hpos, hk⟩,
+      fun h ⟨k, hpos, hk⟩ => Nat.ne_of_gt hpos (h k hk)⟩
+
+/-- The facts of the source summary of the candidate `c` agree: with a source class with coinbase
+outputs or with post-quantum outputs, `c.sourceSummary` has a transparent source class. -/
+theorem factsAgree_sourceSummary (c : Candidate) : c.sourceSummary.FactsAgree := by
+  have hany : ∀ p : TransparentClass → Bool,
+      decide (∃ k, 0 < c.counts k ∧ k.transparent?.any p = true) = true →
+        c.sourceSummary.transparent = true := fun p h =>
+    have ⟨k, hpos, hk⟩ := of_decide_eq_true h
+    decide_eq_true ⟨k, hpos, InputClass.pool?_eq_none_of_any_transparent? hk⟩
+  exact fun h => h.elim (hany _) (hany _)
+
 /-- The source summary of a candidate of notes: if `c.NotesOnly` holds, then `c.sourceSummary` is
 the source summary of the notes of the source value pools of `c`,
 `SourceSummary.ofPools c.sources`. -/
@@ -105,7 +162,8 @@ theorem NotesOnly.sourceSummary_eq {c : Candidate} (h : c.NotesOnly) :
     c.sourceSummary = .ofPools c.sources :=
   have hnone : ∀ p : TransparentClass → Bool, ¬ ∃ k, 0 < c.counts k ∧ k.transparent?.any p = true :=
     fun _ ⟨k, hpos, hk⟩ => Nat.ne_of_gt hpos (h k (InputClass.pool?_eq_none_of_any_transparent? hk))
-  SourceSummary.ext rfl (decide_eq_false (hnone _)) (decide_eq_false (hnone _))
+  SourceSummary.ext rfl ((transparent_sourceSummary_eq_false_iff c).mpr h)
+    (decide_eq_false (hnone _)) (decide_eq_false (hnone _))
 
 end Candidate
 

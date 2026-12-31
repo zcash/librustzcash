@@ -40,7 +40,7 @@ open InputSelection.Examples.SplitFixtures (splitOf)
 open InputSelection.Examples.SweepFixtures (noSplits)
 open InputSelection.Examples.FreeOutputFixtures
 
-/-! ## The two facts -/
+/-! ## The facts about coinbase outputs and post-quantum outputs -/
 
 /-- An output that is no coinbase output, beside a coinbase input at its address, with 4 grace
 actions. The P2PKH coinbase output of 40,000 pays, with Ironwood change. The wallet adds the P2PKH
