@@ -68,28 +68,28 @@ The root module, which imports the model modules:
 `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`,
 `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`,
 `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`,
-`ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`,
-`Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`, `AttemptOutputs`, `LeastCountErr`,
-`BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`,
-`EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`,
-`ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`,
-`EarlierChoices`, `AttemptSequence`, `AttemptSteps`, `FamilySearch`, `CoveringCount`,
-`SeveralSourceAttempt`, `SeveralSourceSound`, `SeveralSourceComplete`, `PotentialAttempts`,
-`TransparentChecks`, `RequestChecks`, `RequestCheckOrder`, `AttemptsSearch`, `RequestSearch`,
-`SearchRecord`, `Request`, `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`,
-`ReportCalls`, `FailureReasons`, `FailureValues`, `ReasonChoice`, `Proposal`, `ProposalOutcome`,
-`FailureReport`, `ReportEntries`, `ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`,
-`RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`,
-`DownwardSearch`, `DustNotes`, `FurtherInputs`, `ClassInputs`, `FurtherTests`, `FurtherSound`,
-`FreeInputStep`, `FreeInputs`, `FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`,
-`SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`,
-`TransparentProposal`, `TransparentOutputs`, `NoChangeProposal`, `StrategyReport`, `WholeSurplus`,
-`ResidualOutput`, `AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`,
-`TakenChoices`, `ChoiceOrder`, `ChoiceWork`, `AllFundsLists`, `AllFundsSelection`,
-`AllFundsFirstGreatest`, `AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`,
-`AllFundsNumbers`, `EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`,
-`AllFundsEverything`, `AllFundsEverythingFacts`, `AllFundsSplit`, `AllFundsFreeInputs`,
-`AllFundsFinal`, `EphemeralRequest` and `AllFundsWork`.
+`ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangePoolFacts`,
+`ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`,
+`AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`,
+`ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`,
+`CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`,
+`OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`,
+`AttemptSteps`, `FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`,
+`SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`,
+`RequestCheckOrder`, `AttemptsSearch`, `RequestSearch`, `SearchRecord`, `Request`, `RequestSound`,
+`RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`,
+`ReasonChoice`, `Proposal`, `ProposalOutcome`, `FailureReport`, `ReportEntries`, `ReportLimit`,
+`ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`, `ListWithSplits`,
+`ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherInputs`,
+`ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputSound`,
+`FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`,
+`RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs`,
+`NoChangeProposal`, `StrategyReport`, `WholeSurplus`, `ResidualOutput`, `AllFundsRequest`,
+`AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`, `ChoiceOrder`,
+`ChoiceWork`, `AllFundsLists`, `AllFundsSelection`, `AllFundsFirstGreatest`, `AllFundsView`,
+`AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`, `EverythingReports`,
+`AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`, `AllFundsEverythingFacts`,
+`AllFundsSplit`, `AllFundsFreeInputs`, `AllFundsFinal`, `EphemeralRequest` and `AllFundsWork`.
 
 </details>
 
@@ -1622,13 +1622,16 @@ applied to each record (`Records.map`).
   coinbase outputs with the policy `requireTransparentChange`
   (`SearchContext.isSourceClass_eq_false_of_requireTransparentChange`).
 
+### [`InputSelection/ChangePoolFacts.lean`](InputSelection/ChangePoolFacts.lean)
+
+The facts about the value pools of the shielded change, for every change strategy: which value pools
+they can be (`ChangeStrategy.of_mem_generalPools`, `ChangeStrategy.of_mem_changePools`), each once
+(`ChangeStrategy.nodup_generalPools`, `ChangeStrategy.nodup_changePools`), and the forms of
+`ChangeStrategy.changePools` (`ChangeStrategy.changePools_cases`).
+
 ### [`InputSelection/ChangeStrategyFacts.lean`](InputSelection/ChangeStrategyFacts.lean)
 
 - The facts about the list of change modes of a change strategy, for every change strategy:
-  - The value pools of the shielded change (`ChangeStrategy.of_mem_generalPools`,
-    `ChangeStrategy.of_mem_changePools`), each once (`ChangeStrategy.nodup_generalPools`,
-    `ChangeStrategy.nodup_changePools`), and the forms of `ChangeStrategy.changePools`
-    (`ChangeStrategy.changePools_cases`).
   - When `ChangeStrategy.shieldedChange` is empty for the kind `general`
     (`ChangeStrategy.shieldedChange_eq_nil_iff`).
   - The two forms of the change outputs of the list (`ChangeStrategy.changeOutputs_cases`) with the

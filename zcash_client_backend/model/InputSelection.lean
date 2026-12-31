@@ -89,6 +89,7 @@ import InputSelection.ClassOrder
 import InputSelection.OutputSets
 import InputSelection.OutputRange
 import InputSelection.ChangeStrategy
+import InputSelection.ChangePoolFacts
 import InputSelection.ChangeStrategyFacts
 import InputSelection.Attempts
 import InputSelection.Rounds
