@@ -9,8 +9,8 @@
 //! This crate provides constants and types that other Zcash crates share:
 //!
 //! - the consensus parameters for each network ([`consensus`]): network upgrades,
-//!   activation heights, consensus branch IDs, block heights, and the target block
-//!   spacing;
+//!   activation heights, consensus branch IDs, block heights, the target block spacing,
+//!   and the closure states of the shielded value pools;
 //! - the amount types [`value::Zatoshis`] and [`value::ZatBalance`], with their bounds;
 //! - the memo types ([`memo`]);
 //! - the transaction identifier [`TxId`];

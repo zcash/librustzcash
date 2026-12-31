@@ -10,7 +10,10 @@ use core::time::Duration;
 #[cfg(feature = "std")]
 use memuse::DynamicUsage;
 
-use crate::constants::{mainnet, regtest, testnet};
+use crate::{
+    ShieldedPool,
+    constants::{mainnet, regtest, testnet},
+};
 
 /// A wrapper type representing blockchain heights.
 ///
@@ -1061,12 +1064,278 @@ pub enum OrchardProtocolRevision {
     V3,
 }
 
+/// The height from which the Orchard pool is disabled on Mainnet, until NU6.2 activates: the
+/// consensus rules allow no Orchard Action in a transaction
+/// ([§ 7.1.2 Transaction Consensus Rules]).
+///
+/// [§ 7.1.2 Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
+const MAINNET_ORCHARD_DISABLED_HEIGHT: BlockHeight = BlockHeight(3_363_426);
+
+/// The height from which the Orchard pool is disabled on Testnet, until NU6.2 activates: the
+/// consensus rules allow no Orchard Action in a transaction
+/// ([§ 7.1.2 Transaction Consensus Rules]).
+///
+/// [§ 7.1.2 Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
+const TESTNET_ORCHARD_DISABLED_HEIGHT: BlockHeight = BlockHeight(4_048_500);
+
+/// The closure state of a shielded value pool: the rule for the spends and the outputs of a
+/// transaction in the value pool.
+///
+/// The Zcash protocol closes a value pool in stages. The purpose of the closure is the migration of
+/// value to a newer value pool.
+///
+/// A greater value of this type is a stricter state. A transaction that satisfies the rule of a
+/// state also satisfies the rule of every lesser state.
+///
+/// A spend or an output of a [dummy note] counts only in the rule of [`PoolClosure::NotActive`].
+///
+/// [dummy note]: https://zips.z.cash/protocol/protocol.pdf#dummynotes
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PoolClosure {
+    /// The value pool is open. The closure state puts no restriction on a transaction.
+    Open,
+    /// The value pool is in the first stage of closure. A transaction adds no value to the value
+    /// pool: its outputs in the value pool are worth at most as much as its spends there.
+    ///
+    /// [ZIP 219] gives this rule for Sapling, and [ZIP 2006] gives this rule for Orchard.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    /// [ZIP 2006]: https://zips.z.cash/zip-2006
+    FirstStage,
+    /// The value pool is in the second stage of closure. A transaction has no output in the value
+    /// pool, except outputs of [dummy notes]. Every other output is excluded, also a payment of the
+    /// value zero.
+    ///
+    /// [dummy notes]: https://zips.z.cash/protocol/protocol.pdf#dummynotes
+    SecondStage,
+    /// The value pool is not active. A transaction has no spend and no output in the value pool,
+    /// also no spend of a [dummy note] and no output of a dummy note.
+    ///
+    /// [dummy note]: https://zips.z.cash/protocol/protocol.pdf#dummynotes
+    NotActive,
+}
+
+/// The [`PoolClosure`] of each [`ShieldedPool`].
+///
+/// Use [`PoolClosures::at_height`] for the states that the consensus rules give. Use
+/// [`PoolClosures::from_fn`] for any other assignment, and [`PoolClosures::stricter`] to combine
+/// two assignments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PoolClosures {
+    sapling: PoolClosure,
+    orchard: PoolClosure,
+    ironwood: PoolClosure,
+}
+
+impl PoolClosures {
+    /// The assignment in which every value pool is [`PoolClosure::Open`].
+    pub const OPEN: Self = Self {
+        sapling: PoolClosure::Open,
+        orchard: PoolClosure::Open,
+        ironwood: PoolClosure::Open,
+    };
+
+    /// Returns the assignment that a function describes.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `f`: the function that returns the state of a given value pool.
+    ///
+    /// Outputs: the assignment that gives each value pool `pool` the state `f(pool)`.
+    ///
+    /// Side effects: None, other than those of `f`.
+    pub fn from_fn(f: impl Fn(ShieldedPool) -> PoolClosure) -> Self {
+        Self {
+            sapling: f(ShieldedPool::Sapling),
+            orchard: f(ShieldedPool::Orchard),
+            ironwood: f(ShieldedPool::Ironwood),
+        }
+    }
+
+    /// Returns the states that the consensus rules give at a height.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `params`: the consensus parameters of the network.
+    /// - `height`: the height of the block that contains the transaction.
+    ///
+    /// Outputs: the state of each value pool:
+    /// - Sapling is [`PoolClosure::NotActive`] before the Sapling upgrade, [`PoolClosure::Open`]
+    ///   from the Sapling upgrade until NU8, and [`PoolClosure::FirstStage`] from NU8 ([ZIP 219]).
+    /// - Orchard is [`PoolClosure::NotActive`] before NU5, [`PoolClosure::Open`] from NU5 until
+    ///   NU6.3, and [`PoolClosure::FirstStage`] from NU6.3 ([ZIP 2006]). There is one exception:
+    ///   Orchard is temporarily disabled, and so [`PoolClosure::NotActive`], from height 3363426
+    ///   on a network of type [`NetworkType::Main`], and from height 4048500 on a network of type
+    ///   [`NetworkType::Test`], until NU6.2 activates
+    ///   ([§ 7.1.2 Transaction Consensus Rules]).
+    /// - Ironwood is [`PoolClosure::NotActive`] before NU6.3, and [`PoolClosure::Open`] from
+    ///   NU6.3.
+    ///
+    /// No value pool is in the state [`PoolClosure::SecondStage`] at any height.
+    ///
+    /// The states do not express every consensus rule about a value pool. For example, they do
+    /// not express the rules for the shielded outputs of a coinbase transaction, or the
+    /// restriction of [ZIP 2006] on the receiver of an Orchard output.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    /// [ZIP 2006]: https://zips.z.cash/zip-2006
+    /// [§ 7.1.2 Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
+    pub fn at_height<P: Parameters>(params: &P, height: BlockHeight) -> Self {
+        let branch = BranchId::for_height(params, height);
+        let branch_closures = Self::for_branch(branch);
+        if orchard_is_disabled(params, height) {
+            Self {
+                orchard: PoolClosure::NotActive,
+                ..branch_closures
+            }
+        } else {
+            branch_closures
+        }
+    }
+
+    /// Returns the states that the consensus rules of a branch give, apart from the rule that
+    /// [`orchard_is_disabled`] evaluates.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `branch`: the consensus branch.
+    ///
+    /// Outputs: the state of each value pool.
+    #[cfg_attr(
+        zcash_unrecognized_consensus_branch = "allow",
+        doc = "For [`BranchId::Unrecognized`], the states are those of the branch that",
+        doc = "[`UnrecognizedBranchId::assumed_rules`] returns."
+    )]
+    ///
+    /// Side effects: None.
+    fn for_branch(branch: BranchId) -> Self {
+        // The state of each value pool, without regard to whether the branch supports Sapling and
+        // Orchard. Where it does not, the state from `activity` below is the stricter one.
+        let closures = match branch {
+            BranchId::Sprout
+            | BranchId::Overwinter
+            | BranchId::Sapling
+            | BranchId::Blossom
+            | BranchId::Heartwood
+            | BranchId::Canopy
+            | BranchId::Nu5
+            | BranchId::Nu6
+            | BranchId::Nu6_1
+            | BranchId::Nu6_2 => Self {
+                sapling: PoolClosure::Open,
+                orchard: PoolClosure::Open,
+                ironwood: PoolClosure::NotActive,
+            },
+            BranchId::Nu6_3 | BranchId::Nu7 => Self {
+                sapling: PoolClosure::Open,
+                orchard: PoolClosure::FirstStage,
+                ironwood: PoolClosure::Open,
+            },
+            BranchId::Nu8 => Self {
+                sapling: PoolClosure::FirstStage,
+                orchard: PoolClosure::FirstStage,
+                ironwood: PoolClosure::Open,
+            },
+            #[cfg(zcash_unstable = "nutachyon")]
+            BranchId::NuTachyon => Self {
+                sapling: PoolClosure::FirstStage,
+                orchard: PoolClosure::FirstStage,
+                ironwood: PoolClosure::Open,
+            },
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => Self::for_branch(id.assumed_rules()),
+        };
+
+        let open_if = |is_supported| {
+            if is_supported {
+                PoolClosure::Open
+            } else {
+                PoolClosure::NotActive
+            }
+        };
+        let activity = Self {
+            sapling: open_if(branch.has_sapling()),
+            orchard: open_if(branch.has_orchard()),
+            ironwood: PoolClosure::Open,
+        };
+
+        closures.stricter(&activity)
+    }
+
+    /// Returns the state of one value pool.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `pool`: the value pool.
+    ///
+    /// Outputs: the state that this assignment gives `pool`.
+    ///
+    /// Side effects: None.
+    pub fn closure(&self, pool: ShieldedPool) -> PoolClosure {
+        match pool {
+            ShieldedPool::Sapling => self.sapling,
+            ShieldedPool::Orchard => self.orchard,
+            ShieldedPool::Ironwood => self.ironwood,
+        }
+    }
+
+    /// Combines two assignments into the least strict assignment that is at least as strict as
+    /// each of them.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `other`: the assignment to combine with this one.
+    ///
+    /// Outputs: the assignment that gives each value pool the stricter of its state in this
+    /// assignment and its state in `other`.
+    ///
+    /// Side effects: None.
+    pub fn stricter(&self, other: &Self) -> Self {
+        Self::from_fn(|pool| self.closure(pool).max(other.closure(pool)))
+    }
+}
+
+/// Returns whether the Orchard pool is temporarily disabled at a height: whether the height is in
+/// the range, before NU6.2, in which the consensus rules of a public network allow no Orchard
+/// Action ([§ 7.1.2 Transaction Consensus Rules]).
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `params`: the consensus parameters of the network.
+/// - `height`: the height of the block that contains the transaction.
+///
+/// Outputs: `true` if NU6.2 is not active at `height`, and `height` is at least
+/// [`MAINNET_ORCHARD_DISABLED_HEIGHT`] on a network of type [`NetworkType::Main`], or at least
+/// [`TESTNET_ORCHARD_DISABLED_HEIGHT`] on a network of type [`NetworkType::Test`]. `false`
+/// otherwise, and always on a network of type [`NetworkType::Regtest`].
+///
+/// Side effects: None.
+///
+/// [§ 7.1.2 Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
+fn orchard_is_disabled<P: Parameters>(params: &P, height: BlockHeight) -> bool {
+    let disabled_height = match params.network_type() {
+        NetworkType::Main => Some(MAINNET_ORCHARD_DISABLED_HEIGHT),
+        NetworkType::Test => Some(TESTNET_ORCHARD_DISABLED_HEIGHT),
+        NetworkType::Regtest => None,
+    };
+    disabled_height.is_some_and(|start| start <= height)
+        && !params.is_nu_active(NetworkUpgrade::Nu6_2, height)
+}
+
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
     use proptest::sample::select;
     use proptest::strategy::{Just, Strategy};
 
-    use super::{BlockHeight, BranchId, NetworkType, Parameters};
+    use super::{BlockHeight, BranchId, NetworkType, Parameters, PoolClosure, PoolClosures};
 
     #[cfg(zcash_unrecognized_consensus_branch = "allow")]
     use proptest::arbitrary::any;
@@ -1138,6 +1407,45 @@ pub mod testing {
         arb_height_for_branch(branch_id, params)
     }
 
+    /// An arbitrary [`PoolClosure`].
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: a strategy that chooses each state with the same probability.
+    ///
+    /// Side effects: None.
+    pub fn arb_pool_closure() -> impl Strategy<Value = PoolClosure> {
+        select(vec![
+            PoolClosure::Open,
+            PoolClosure::FirstStage,
+            PoolClosure::SecondStage,
+            PoolClosure::NotActive,
+        ])
+    }
+
+    /// An arbitrary [`PoolClosures`].
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: a strategy that chooses the state of each value pool independently, as
+    /// [`arb_pool_closure`] does. Every assignment is possible, also an assignment that the
+    /// consensus rules give at no height of any network.
+    ///
+    /// Side effects: None.
+    pub fn arb_pool_closures() -> impl Strategy<Value = PoolClosures> {
+        (arb_pool_closure(), arb_pool_closure(), arb_pool_closure()).prop_map(
+            |(sapling, orchard, ironwood)| PoolClosures {
+                sapling,
+                orchard,
+                ironwood,
+            },
+        )
+    }
+
     #[cfg(feature = "test-dependencies")]
     impl incrementalmerkletree_testing::TestCheckpoint for BlockHeight {
         fn from_u64(value: u64) -> Self {
@@ -1154,7 +1462,7 @@ mod unrecognized_branch_tests {
     use proptest::prelude::*;
 
     use super::{
-        BranchId, MAIN_NETWORK, TEST_NETWORK, UPGRADES_IN_ORDER,
+        BranchId, MAIN_NETWORK, PoolClosures, TEST_NETWORK, UPGRADES_IN_ORDER,
         testing::{arb_branch_id, arb_unrecognized_branch_id},
     };
     use crate::zip315::default_tx_expiry_delta;
@@ -1200,16 +1508,75 @@ mod unrecognized_branch_tests {
             prop_assert_eq!(branch.has_orchard(), exp.has_orchard());
             prop_assert_eq!(branch.orchard_protocol_revision(), exp.orchard_protocol_revision());
             prop_assert_eq!(default_tx_expiry_delta(branch), default_tx_expiry_delta(exp));
+            prop_assert_eq!(PoolClosures::for_branch(branch), PoolClosures::for_branch(exp));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
+    use crate::ShieldedPool;
+
     use super::{
-        BlockHeight, BranchId, MAIN_NETWORK, NetworkUpgrade, Parameters, TEST_NETWORK,
-        UPGRADES_IN_ORDER,
+        BlockHeight, BranchId, MAIN_NETWORK, NetworkUpgrade, Parameters, PoolClosure, PoolClosures,
+        TEST_NETWORK, UPGRADES_IN_ORDER,
+        testing::{arb_pool_closure, arb_pool_closures},
     };
+
+    #[cfg(feature = "local-consensus")]
+    use {
+        super::{H0, NetworkType},
+        crate::local_consensus::LocalNetwork,
+        alloc::vec::Vec,
+    };
+
+    /// Every shielded value pool.
+    const SHIELDED_POOLS: [ShieldedPool; 3] = [
+        ShieldedPool::Sapling,
+        ShieldedPool::Orchard,
+        ShieldedPool::Ironwood,
+    ];
+
+    /// The height in the specification from which Orchard is disabled on Mainnet, until NU6.2.
+    const SPECIFIED_MAINNET_DISABLED_HEIGHT: BlockHeight = BlockHeight(3_363_426);
+
+    /// The height in the specification from which Orchard is disabled on Testnet, until NU6.2.
+    const SPECIFIED_TESTNET_DISABLED_HEIGHT: BlockHeight = BlockHeight(4_048_500);
+
+    /// Each type of public network, with the height in the specification from which Orchard is
+    /// disabled on that network, until NU6.2.
+    #[cfg(feature = "local-consensus")]
+    const PUBLIC_NETWORK_TYPES: [(NetworkType, BlockHeight); 2] = [
+        (NetworkType::Main, SPECIFIED_MAINNET_DISABLED_HEIGHT),
+        (NetworkType::Test, SPECIFIED_TESTNET_DISABLED_HEIGHT),
+    ];
+
+    /// The greatest block height that [`BlockHeight`] can represent.
+    #[cfg(feature = "local-consensus")]
+    const MAX_HEIGHT: BlockHeight = BlockHeight(u32::MAX);
+
+    /// Consensus parameters with a network type and activation heights that a test chooses.
+    #[cfg(feature = "local-consensus")]
+    #[derive(Clone)]
+    struct TypedNetwork {
+        /// The type of the network.
+        network_type: NetworkType,
+        /// The local network whose activation heights the network has.
+        activations: LocalNetwork,
+    }
+
+    #[cfg(feature = "local-consensus")]
+    impl Parameters for TypedNetwork {
+        fn network_type(&self) -> NetworkType {
+            self.network_type
+        }
+
+        fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight> {
+            self.activations.activation_height(nu)
+        }
+    }
 
     #[test]
     fn v7_transaction_support_covers_every_branch() {
@@ -1242,7 +1609,6 @@ mod tests {
     #[test]
     #[cfg(feature = "local-consensus")]
     fn local_epoch_bounds_match_branch_selection() {
-        use crate::local_consensus::LocalNetwork;
         /// The height at which every network upgrade through NU6.2 activates.
         const NU6_2: BlockHeight = BlockHeight(5);
         /// The height at which NU7 activates, where it does.
@@ -1510,5 +1876,313 @@ mod tests {
             BranchId::for_height(&MAIN_NETWORK, BlockHeight(10_000_000)),
             BranchId::Nu8,
         );
+    }
+
+    #[test]
+    fn states_in_the_order_of_their_declaration_are_increasingly_strict() {
+        assert!(PoolClosure::Open < PoolClosure::FirstStage);
+        assert!(PoolClosure::FirstStage < PoolClosure::SecondStage);
+        assert!(PoolClosure::SecondStage < PoolClosure::NotActive);
+    }
+
+    /// Each network upgrade of the network activates at a height of its own. The heights tested are
+    /// every height of every consensus epoch before the last, and the first heights of the last
+    /// epoch.
+    #[test]
+    #[cfg(feature = "local-consensus")]
+    fn a_network_gives_each_pool_the_state_of_the_epoch_at_the_height() {
+        /// The number of blocks between the activations of two successive network upgrades, and
+        /// between the genesis block and the first activation.
+        const ACTIVATION_SPACING: u32 = 10;
+
+        let steps: Vec<_> = UPGRADES_IN_ORDER
+            .iter()
+            .copied()
+            .zip((1u32..).map(|position| H0 + position * ACTIVATION_SPACING))
+            .collect();
+        let network = LocalNetwork::new(&steps).expect("the steps are in activation order");
+        let activation_of = |upgrade| {
+            network
+                .activation_height(upgrade)
+                .expect("every network upgrade activates on the network")
+        };
+        let sapling = activation_of(NetworkUpgrade::Sapling);
+        let nu5 = activation_of(NetworkUpgrade::Nu5);
+        let nu6_3 = activation_of(NetworkUpgrade::Nu6_3);
+        let nu8 = activation_of(NetworkUpgrade::Nu8);
+        let (_, last_activation) = *steps.last().expect("there are network upgrades");
+
+        // The first and the last height of each range, and the states of Sapling, Orchard and
+        // Ironwood at every height of the range.
+        let ranges = [
+            (
+                H0,
+                sapling - 1,
+                [
+                    PoolClosure::NotActive,
+                    PoolClosure::NotActive,
+                    PoolClosure::NotActive,
+                ],
+            ),
+            (
+                sapling,
+                nu5 - 1,
+                [
+                    PoolClosure::Open,
+                    PoolClosure::NotActive,
+                    PoolClosure::NotActive,
+                ],
+            ),
+            (
+                nu5,
+                nu6_3 - 1,
+                [PoolClosure::Open, PoolClosure::Open, PoolClosure::NotActive],
+            ),
+            (
+                nu6_3,
+                nu8 - 1,
+                [
+                    PoolClosure::Open,
+                    PoolClosure::FirstStage,
+                    PoolClosure::Open,
+                ],
+            ),
+            (
+                nu8,
+                last_activation + ACTIVATION_SPACING,
+                [
+                    PoolClosure::FirstStage,
+                    PoolClosure::FirstStage,
+                    PoolClosure::Open,
+                ],
+            ),
+        ];
+
+        for (first, last, exp_states) in ranges {
+            for height in (first.0..=last.0).map(BlockHeight) {
+                let closures = PoolClosures::at_height(&network, height);
+
+                let states = SHIELDED_POOLS.map(|pool| closures.closure(pool));
+                assert_eq!(states, exp_states, "height {height}");
+            }
+        }
+    }
+
+    /// Checks that Orchard is disabled from a given height until NU6.2 activates.
+    ///
+    /// Preconditions: under `params`, NU5 is active at the height before `disabled_height`, NU6.2
+    /// activates after `disabled_height`, and NU6.3 and NU8 activate after NU6.2.
+    ///
+    /// Inputs:
+    /// - `params`: the consensus parameters of the network.
+    /// - `disabled_height`: the first height at which Orchard is disabled.
+    ///
+    /// Outputs: None.
+    ///
+    /// Side effects: panics unless Orchard is open at the height before `disabled_height`, not
+    /// active at `disabled_height` and at the height before NU6.2, and open at the activation of
+    /// NU6.2, with Sapling open and Ironwood not active at each of these heights.
+    fn assert_orchard_disabled_until_nu6_2<P: Parameters>(
+        params: &P,
+        disabled_height: BlockHeight,
+    ) {
+        let nu6_2 = params
+            .activation_height(NetworkUpgrade::Nu6_2)
+            .expect("NU6.2 activates on the network");
+
+        for (height, exp_orchard) in [
+            (disabled_height - 1, PoolClosure::Open),
+            (disabled_height, PoolClosure::NotActive),
+            (nu6_2 - 1, PoolClosure::NotActive),
+            (nu6_2, PoolClosure::Open),
+        ] {
+            let closures = PoolClosures::at_height(params, height);
+
+            let exp_states = [PoolClosure::Open, exp_orchard, PoolClosure::NotActive];
+            let states = SHIELDED_POOLS.map(|pool| closures.closure(pool));
+            assert_eq!(states, exp_states, "height {height}");
+        }
+    }
+
+    #[test]
+    fn from_the_specified_height_until_nu6_2_orchard_is_disabled_on_a_public_network() {
+        assert_orchard_disabled_until_nu6_2(&MAIN_NETWORK, SPECIFIED_MAINNET_DISABLED_HEIGHT);
+        assert_orchard_disabled_until_nu6_2(&TEST_NETWORK, SPECIFIED_TESTNET_DISABLED_HEIGHT);
+    }
+
+    /// Checks that Orchard is not disabled on the regtest network that has the activation heights
+    /// of a given network.
+    ///
+    /// Preconditions: under `params`, NU5 is active at the height before `disabled_height`, NU6.2
+    /// activates, and NU6.3 activates after each height that this function checks.
+    ///
+    /// Inputs:
+    /// - `params`: the consensus parameters that have the activation heights.
+    /// - `disabled_height`: the first height at which Orchard is disabled under `params`.
+    ///
+    /// Outputs: None.
+    ///
+    /// Side effects: panics unless Orchard is open on the regtest network at `disabled_height`, at
+    /// the height before it, at the activation of NU6.2, and at the height before that activation.
+    #[cfg(feature = "local-consensus")]
+    fn assert_orchard_open_on_regtest<P: Parameters>(params: &P, disabled_height: BlockHeight) {
+        let steps: Vec<_> = UPGRADES_IN_ORDER
+            .iter()
+            .filter_map(|upgrade| Some(*upgrade).zip(params.activation_height(*upgrade)))
+            .collect();
+        let regtest = LocalNetwork::new(&steps).expect("the steps are in activation order");
+        let nu6_2 = params
+            .activation_height(NetworkUpgrade::Nu6_2)
+            .expect("NU6.2 activates on the network");
+
+        for height in [disabled_height - 1, disabled_height, nu6_2 - 1, nu6_2] {
+            let closures = PoolClosures::at_height(&regtest, height);
+
+            let orchard = closures.closure(ShieldedPool::Orchard);
+            assert_eq!(orchard, PoolClosure::Open, "height {height}");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "local-consensus")]
+    fn with_orchard_disabled_on_a_public_network_it_is_open_at_the_same_heights_on_regtest() {
+        assert_orchard_open_on_regtest(&MAIN_NETWORK, SPECIFIED_MAINNET_DISABLED_HEIGHT);
+        assert_orchard_open_on_regtest(&TEST_NETWORK, SPECIFIED_TESTNET_DISABLED_HEIGHT);
+    }
+
+    #[test]
+    #[cfg(feature = "local-consensus")]
+    fn without_nu6_2_orchard_stays_disabled_on_a_public_network() {
+        let activations = LocalNetwork::new(&[(NetworkUpgrade::Nu6_1, H0)])
+            .expect("one step is in activation order");
+
+        for (network_type, disabled_height) in PUBLIC_NETWORK_TYPES {
+            let network = TypedNetwork {
+                network_type,
+                activations,
+            };
+
+            for (height, exp_orchard) in [
+                (disabled_height - 1, PoolClosure::Open),
+                (disabled_height, PoolClosure::NotActive),
+                (MAX_HEIGHT, PoolClosure::NotActive),
+            ] {
+                let closures = PoolClosures::at_height(&network, height);
+
+                let orchard = closures.closure(ShieldedPool::Orchard);
+                assert_eq!(orchard, exp_orchard, "{network_type:?}, height {height}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "local-consensus")]
+    fn with_nu6_2_active_by_the_specified_height_orchard_is_never_disabled_on_a_public_network() {
+        for (network_type, disabled_height) in PUBLIC_NETWORK_TYPES {
+            for nu6_2 in [H0, disabled_height - 1, disabled_height] {
+                let activations = LocalNetwork::new(&[
+                    (NetworkUpgrade::Nu6_1, H0),
+                    (NetworkUpgrade::Nu6_2, nu6_2),
+                ])
+                .expect("the steps are in activation order");
+                let network = TypedNetwork {
+                    network_type,
+                    activations,
+                };
+
+                for height in [H0, disabled_height - 1, disabled_height, MAX_HEIGHT] {
+                    let closures = PoolClosures::at_height(&network, height);
+
+                    let orchard = closures.closure(ShieldedPool::Orchard);
+                    assert_eq!(
+                        orchard,
+                        PoolClosure::Open,
+                        "{network_type:?}, NU6.2 at {nu6_2}, height {height}"
+                    );
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn an_assignment_from_a_function_gives_back_the_values_of_the_function(
+            sapling in arb_pool_closure(),
+            orchard in arb_pool_closure(),
+            ironwood in arb_pool_closure(),
+        ) {
+            let state_of = |pool| match pool {
+                ShieldedPool::Sapling => sapling,
+                ShieldedPool::Orchard => orchard,
+                ShieldedPool::Ironwood => ironwood,
+            };
+
+            let closures = PoolClosures::from_fn(state_of);
+
+            for pool in SHIELDED_POOLS {
+                let exp_state = state_of(pool);
+                prop_assert_eq!(closures.closure(pool), exp_state);
+            }
+        }
+
+        #[test]
+        fn two_assignments_in_either_order_have_the_same_stricter_assignment(
+            a in arb_pool_closures(),
+            b in arb_pool_closures(),
+        ) {
+            let a_then_b = a.stricter(&b);
+            let b_then_a = b.stricter(&a);
+
+            prop_assert_eq!(a_then_b, b_then_a);
+        }
+
+        #[test]
+        fn three_assignments_in_either_grouping_have_the_same_stricter_assignment(
+            a in arb_pool_closures(),
+            b in arb_pool_closures(),
+            c in arb_pool_closures(),
+        ) {
+            let left_first = a.stricter(&b).stricter(&c);
+            let b_and_c = b.stricter(&c);
+            let right_first = a.stricter(&b_and_c);
+
+            prop_assert_eq!(left_first, right_first);
+        }
+
+        #[test]
+        fn an_assignment_and_itself_have_that_assignment_as_the_stricter(
+            exp_closures in arb_pool_closures(),
+        ) {
+            let closures = exp_closures.stricter(&exp_closures);
+
+            prop_assert_eq!(closures, exp_closures);
+        }
+
+        #[test]
+        fn an_assignment_and_the_open_assignment_have_the_first_as_the_stricter(
+            exp_closures in arb_pool_closures(),
+        ) {
+            let open_on_the_right = exp_closures.stricter(&PoolClosures::OPEN);
+            let open_on_the_left = PoolClosures::OPEN.stricter(&exp_closures);
+
+            prop_assert_eq!(open_on_the_right, exp_closures);
+            prop_assert_eq!(open_on_the_left, exp_closures);
+        }
+
+        #[test]
+        fn two_assignments_have_for_each_pool_the_stricter_of_its_two_states(
+            a in arb_pool_closures(),
+            b in arb_pool_closures(),
+        ) {
+            let closures = a.stricter(&b);
+
+            for pool in SHIELDED_POOLS {
+                let state = closures.closure(pool);
+                let (state_a, state_b) = (a.closure(pool), b.closure(pool));
+                prop_assert!(state >= state_a);
+                prop_assert!(state >= state_b);
+                prop_assert!(state == state_a || state == state_b);
+            }
+        }
     }
 }
