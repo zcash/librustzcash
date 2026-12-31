@@ -1030,8 +1030,8 @@ value pool in the second stage has no outputs at all: no real output, no dummy o
 and no padding. An Orchard or an Ironwood bundle of such a value pool has no real
 output, and its `enableOutputs` flag is 0. That bundle keeps the minimum of its padding,
 two actions by default, and the output of each action is a dummy note. Section 17.3 gives the counts, and
-section 6.3 the cap. The formal statement of section 19 has that layout for the second
-stage.
+section 6.3 the cap. The layout of the formal statement of section 19 has the counts of the
+forms in the table above, for an open value pool and for both stages of closure.
 
 The builder of the released wallet cannot build a Sapling bundle without outputs, or a
 bundle with `enableOutputs` 0 (section 15.9). A caller
@@ -4282,47 +4282,31 @@ costs.
     of the attempt is open. The strategy of the model (`ChangeStrategy`) then gives the value
     pools of section 8.4. The theorems about a fixed context are also about lists that no
     such strategy gives.
-- **The form of a Sapling bundle in the first stage of closure** (sections 6.3, 6.6 and
-  17.3). The layout of a bundle in the model has the closure state of the value pool as an
-  argument, and not the other inputs of the transaction (`BundleLayout.ofCounts`,
-  `BundleStyle.padsOutputs`). In the first stage of closure a Sapling bundle of the model
-  that is not empty has at least two outputs, also beside an input from outside Sapling.
-  - *The counts.* Let Sapling be in the first stage of closure, by the stricter of the state
-    of the caller and the consensus state, both in this document and in the model. Take a
-    transaction with an input from outside Sapling and a Sapling bundle with at least one
-    spend and no payment or change output. The number that ZIP 218 bounds for the bundle is
-    then greater by 2 in the model than in this document. The logical actions of the bundle
-    are greater by 1 with one Sapling spend, and the same with more. In the second stage of
-    closure, which a caller can impose, the counts of the model are those of this document.
-  - *The cap.* The cap is the lesser of a number from the action limit and a number from the
-    size bound (section 6.3). In the first stage the number from the action limit is that
-    limit minus 2 in the model (`Limits.bundleCap`), and the limit itself in this document.
-    If the number from the size bound (`Limits.sizeCap`) is at most the limit minus 2, the
-    two caps are the same.
+- **The test of the mode fee for free inputs** (sections 10.6 and 15.5). The model admits a
+  number of further inputs of a class only if the mode fee with them is equal to the mode
+  fee `F` of the unswept proposal (`AdmitsFee`). The selector of this document admits a
+  number with a mode fee of at most `F`. Both make their test at every number that they try
+  (`SearchContext.keptSearch` in the model). So the two tests differ only for a number whose
+  mode fee is less than `F`. Section 10.6 names the transactions that can have such a mode
+  fee under the two fee rules. Take the instance of section 14.2, in which `F` is 4,000:
+  - *One or two dust notes, and the layout with all of them is within the limits.* The mode
+    fee with one dust note and with two is 3,000. The model adds none: the transaction pays
+    4,000, and the change is 6,000. The selector of this document adds every dust note, and
+    the transaction pays 3,000.
+  - *Three dust notes, and the layout with three is within the limits.* The mode fee with
+    three is 4,000. The model and the selector of this document both add all three.
+  - *Three dust notes, and the layout with three breaks the size bound,* with the other
+    conditions that section 14.2 has for this case. The model adds none, and the selector of
+    this document adds two.
 
-  For Orchard and for Ironwood the layouts are the same.
-- **The mode fee with free inputs** (sections 10.6 and 15.5). There are two differences:
-  - *The test.* The model admits a number of further inputs of a class only if the mode fee
-    with that number is equal to the mode fee `F` of the unswept proposal
-    (`SearchContext.sameModeFee`). The selector of this document admits a number with a
-    mode fee of at most `F`.
-  - *The search.* The model computes the greatest number with an equal mode fee
-    (`SearchContext.freeCount`) and goes from that number down to 1
-    (`SearchContext.keptSearch`). It does not test the smaller numbers for an equal mode fee
-    again. The theorem `SearchContext.sameModeFee_iff_le_freeCount` is the reason. Let `n` be
-    the number of inputs of the class that the step can add, and let the mode fee with no
-    further input be `F`. Among the numbers from 0 to `n`, those with the mode fee `F` are
-    then the numbers from 0 to that greatest number. The theorem says nothing about a number
-    above `n`. The proof uses that the mode fee does not fall from 0
-    further inputs on. That holds for the layout of the model and for its two fee rules. The
-    theorem says nothing about another layout. With the layout of this document the mode fee
-    can fall at the first input from outside Sapling, and equality can then hold for 0 and
-    for 3 further inputs and not for 1 and 2 (the instance of section 14.2).
+  The model has an instance of the same form as an example
+  (`Examples/FreeInputCountCases.lean`), with a Sapling note of 60,000 and an Ironwood
+  payment of 40,000. Its logical actions and its mode fees with 0, 1, 2 and 3 dust notes are
+  those of section 14.2. The change is 16,000 without a dust note, and 17,500 with the three
+  that the model adds.
 
-  The free inputs of an all-funds request use the same test and the same number in the model
-  (`AllFundsFreeInputs.lean`). A Rust test that gives the model the layout of this document,
-  and keeps the test and the search of the model, compares with neither of the two sets of
-  rules.
+  The free inputs of an all-funds request pass the same test in the model
+  (`AllFundsFreeInputs.lean`).
 - **"No change output" for a request that pays nothing** (section 15.3). The model lists
   "no change output" for every payment without a change memo (`SearchContext.withStrategy`),
   also for a request that pays nothing.
@@ -6812,12 +6796,12 @@ while the Ironwood bundle has more actions than spends.
 | The builder needs the anchor of every value pool that the transaction uses (D21) | Not verified. |
 | The consensus rule for Orchard allows equality (section 6.6) | Read on 2026-12-30 in the source of the protocol specification (section "Transaction Consensus Rules": from NU6.3 the Orchard value balance must be nonnegative) and in ZIP 2006. |
 | The rules of section 17.3, on which the cap of section 6.3 relies | Read on 2026-12-21 in `orchard` 0.17.0, `sapling-crypto` 0.10.0 and this repository at commit `efa723621b`. The four rows for the default forms are confirmed. The row for a Sapling bundle without Output descriptions was read on 2026-12-31 in zcash/sapling-crypto#261 (`Padding::bundle_counts`). Nothing was run. |
-| Property B2 (section 6.3) | It follows from the rules of section 17.3, for the size estimate. The Lean model proves it for the numbers of actions of its layout function, which has its own form of a Sapling bundle in the first stage of closure (section 14.4), and assumes it for the size estimate (section 19). To be tested against the builder (section 12). |
-| The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for these rules, also for input totals that differ in the transparent classes. It proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule, with its own layout function (sections 14.4 and 19). To be tested (section 12). |
+| Property B2 (section 6.3) | It follows from the rules of section 17.3, for the size estimate. The Lean model proves it for the numbers of actions of its layout function, which has the forms of section 6.6, for two spend counts with the same source classes, and for two numbers of shielded change outputs in one value pool. The model assumes the property for the size estimate (section 19). To be tested against the builder (section 12). |
+| The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for these rules, also for input totals that differ in the transparent classes. It proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule, each for a fixed set of source classes, and the bound of law S3 also for the first input of a transparent class (section 19). To be tested (section 12). |
 | Law S4 | To be tested (section 12). |
 | The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. |
 | The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, under the hypotheses that section 19 names. |
-| Among the numbers of free inputs of a class for which the fee rule returns a fee, those with a mode fee of at most `F` come first. For the two fee rules of the repository they are all the numbers from 0 to a greatest number (section 10.6) | Argued in section 10.6, from law S1 for one set of source classes. The Lean model does not prove it. The model proves a statement about numbers with a mode fee equal to `F`, for its own layout and its two fee rules (section 14.4). |
+| Among the numbers of free inputs of a class for which the fee rule returns a fee, those with a mode fee of at most `F` come first. For the two fee rules of the repository they are all the numbers from 0 to a greatest number (section 10.6) | Argued in section 10.6, from law S1 for one set of source classes. The Lean model proves a different statement, for its two fee rules: it is about the numbers for which the fee rule returns a mode fee equal to `F` (sections 14.4 and 19). |
 | The storage contract can be implemented in SQLite | Assessed, not shown. The method of section 9.1 is new, and section 15.9 lists the queries that have no design. |
 | The cost bounds of section 10.4 | Computed. Not measured. |
 | The statements of section 15 about the released code | Read in the code at commit `d43baaf3fb`. Not run. |
@@ -6984,9 +6968,13 @@ sufficient candidate can occur only in such a mode (`Sufficient.hasChangeOutput`
   Within one value pool and one view of the wallet, the position determines the note.
 - Spend counts and input totals, as functions on the input classes (section 15.1).
 - A change mode and a mode.
-- The layout function of section 6.3, with a size estimate that is an argument, and with
-  its own form of a Sapling bundle in the first stage of closure (section 14.4). Its
-  values have the order that the limits use.
+- The layout function of section 6.3, with a size estimate that is an argument. The
+  form of a bundle (`LayoutContext.form`) depends on the kind of the bundle, on the closure
+  state of its value pool, and on whether the transaction has an input from outside the value
+  pool, as in section 6.6. If Sapling is not active, the Sapling bundle of a layout has no
+  dummy output. A candidate for which rule V2 holds has no spend and no real output there.
+  The values of the layout function have the order that
+  the limits use.
 - The mode fee, as a function of the mode and the spend counts. The marginal fee and the
   number of grace actions are parameters of the ZIP 317 fee rule, because the marginal
   fee depends on the height.
@@ -6998,19 +6986,58 @@ sufficient candidate can occur only in such a mode (`Sufficient.hasChangeOutput`
 - The change modes without a shielded change output of section 15.3.
 
 **What the model proves, and what it assumes.** The model constructs the layout function,
-and proves property B2 for the numbers of actions of that function. The size estimate is
+and proves property B2 for the numbers of actions of that function. Two theorems compare two
+spend counts with the same source classes, of which the second is at least the first in
+every entry (`LeSameSources`). One is for a fixed change mode of any kind
+(`LayoutContext.layout_numbersLe_of_counts_le`). The other is for shielded change in one
+value pool, where the second layout can also have more change outputs
+(`LayoutContext.layout_numbersLe`). Neither makes a claim about the first input of a
+class. The size estimate is
 an argument: where a statement needs the bytes of property B2, the statement has the
-hypothesis that the estimate is monotone in the numbers of the layout: the estimate does
-not fall when a bundle gains a spend or a real output. The model
-proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule. In the place of law
+hypothesis that the estimate is monotone in the numbers of the layout. For any two layouts,
+if no number of the first is above that of the second, in each bundle and in the transparent
+part, then the estimate of the first is at most that of the second
+(`LayoutContext.EstimateMonotone`). For example, the estimate does
+not fall when a bundle keeps its form and gains a spend or a real output. The model
+proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule. Law S1 for the spend
+counts has the same hypothesis on the source classes
+(`LayoutContext.modeFeeUnder_le_of_counts_le`). Law S1 for the number of change outputs is
+for shielded change in one value pool and fixed spend counts
+(`LayoutContext.modeFeeUnder_le_of_count_le`). Law S3 is for one more note of a value pool
+that is already a source, and for one more input of any transparent class
+(`LayoutContext.modeFeeUnder_addOne_le_classFloor`). In the place of law
 S4 and of the guarantees of section 8.4, the model has conditions on the list of change
 modes of a strategy and on the context. The condition of the model for a value pool in the
 first stage of closure is that of section 8.4: a strategy lists the value pool only if its
 notes are the only source class (`RuleContext.ListedFirstStageOnlySource`). The list of a
 strategy with a split plan is an
 input: the model does not prove that an implementation of a policy produces a correct
-list. What the model proves about free inputs is for its own layout, its two fee rules and
-its test for an equal mode fee (section 14.4). It is no proof of the rule of section 10.6.
+list. What the model proves about free inputs is for its two fee rules and for its test of
+an equal mode fee (section 14.4). It is no proof of the rule of section 10.6. One definition
+states that the two fees are equal (`AdmitsFee`). A number of further inputs passes the test if
+the fee rule returns a fee for that number and the fee is `F`
+(`SearchContext.sameModeFee`). Two of the theorems are these:
+
+- Let `n` be the number of inputs of a class that the wallet can add in one step, and let `i`
+  be at most `n`. Let the fee rule return the fee `F` for `i` further inputs of the class, and
+  let the transaction with them have an input of the class. Then, for a number `j` from `i`
+  to `n`, the fee rule returns `F` for `j` further inputs exactly when `j` is at most the
+  greatest number up to `n` for which it returns `F`
+  (`SearchContext.sameModeFee_iff_le_freeCount`). The theorem makes no claim from 0 for a
+  class that is not a source: in the instance of section 14.2 the fee is `F` for 0 and for 3
+  further inputs, and not for 1 and 2.
+- Let the unswept proposal be sound (`SearchContext.ProposalSound`), with the mode fee `F`.
+  Let the notes of a second proposal in each value pool be the notes of the unswept proposal
+  there, in the same order, followed by the first notes of a given list, possibly none. Let
+  the transparent inputs of the second proposal start with those of the unswept proposal, in
+  the same order. The further inputs are the inputs after those of the unswept proposal. Let
+  `F'` be the mode fee for the spend counts of the second proposal, in the change mode of the
+  unswept proposal, and let `F'` be at most `F`. Then the surplus of the second proposal in
+  that change mode is the surplus of the unswept proposal, plus the value of the further
+  inputs, plus `F - F'` (`SearchContext.surplus_of_furtherInputs`). The theorem does not
+  assume that the second proposal passes the test of the model. If it passes, `F - F'` is
+  zero.
+
 Law S2 is not a hypothesis, because theorem 1 proves it. The requirement of purity
 needs no statement, because a Lean function is pure.
 
@@ -7133,8 +7160,6 @@ summary:
 - The model has an error of a fee rule without the value of the error.
 - The model has at most two input sizes for each kind of transparent output, and no
   proof of the claim of section 15.4 for one legacy class (section 14.4).
-- The model has no Sapling bundle without outputs in the first stage of closure
-  (section 14.4).
 - The model does not have the test of section 10.6 for free inputs, a mode fee of at most
   that of the unswept proposal (section 14.4).
 
@@ -7146,14 +7171,20 @@ code to the specification, and they can be combined:
   random wallets, and must return the same result, except for requests that a difference
   of section 14.4 affects. The exception covers the whole search of a request: a
   difference can change the outcome of an earlier attempt, also when both programs would
-  give the final candidate the same change mode and the same fee. One difference is the
-  form of a Sapling bundle. The Rust layout function takes that form from sections 6.6 and
+  give the final candidate the same change mode and the same fee. The form of a Sapling
+  bundle is no such difference. The Rust layout function takes that form from sections 6.6 and
   17.3, with the counts of `sapling_crypto::builder::Padding::bundle_counts`, and the
   builder has the same form through `Builder::new_with_pool_closures` and
-  `DeferredPcztBuilder::new_with_pool_closures`. Another difference is the test of the mode
-  fee for free inputs. For the free inputs, the person writes the test and the search of
-  section 10.6, and must not combine the search of the model with the layout of this
-  document. Such tests give
+  `DeferredPcztBuilder::new_with_pool_closures`. The model has the same form, so a test can
+  compare the counts of each bundle in the two layouts. One difference is the test of the mode
+  fee for free inputs. For the free inputs, the person writes the test of section 10.6, a mode
+  fee of at most `F`, in the place of `AdmitsFee`. The order is the same in both: the
+  wallet goes from the greatest number that passes its test down to 1, and visits no number
+  if none passes. It makes the test of the mode fee at every number that it visits, and it
+  stops at the first number whose candidate it keeps. The greatest number can differ between
+  the two tests, and the Rust code can find that number in another way than the model. The
+  difference between the two tests can change the free inputs only where some number of
+  further inputs has a mode fee below `F`. Such tests give
   evidence, not a
   proof. This design assumes this route. The definitions of the model compile to a
   native program without a change (Lean 4.35.0). A program beside the model reads
