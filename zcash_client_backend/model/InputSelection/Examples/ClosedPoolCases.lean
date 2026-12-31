@@ -24,8 +24,9 @@ Under the guarantees of a context of the rules, a closed value pool holds no pay
   closure whose notes are the only source class: with the fee 0, a payment of the value zero gives
   the report "closed value pool", and one zatoshi more in the payment gives a result;
 * for that request and lists that agree with a view, a report "closed value pool" whose value pool
-  is the value pool of the change of one of the entries of the all-notes calls, and a result for
-  which the rule of the closure state of the value pool of the change holds;
+  is the value pool of the change of one of the entries of the all-notes calls, the minimum fee 0 of
+  its fee rule, and a result for which the rule of the closure state of the value pool of the change
+  holds;
 * the attempt in the value pool of the payments, whose shielded change goes to that value pool when
   the account can receive change there and to another one when it cannot, and in which rule V2 holds
   for every candidate with the source value pool of the attempt, in every change mode for which rule
@@ -157,26 +158,40 @@ theorem ironwoodView_agreesWith (payment : Nat) :
 /-- The report "closed value pool" with Ironwood for the payment of the value zero, by
 `SearchContext.runRequestReport_closedValuePool_facts` with the guarantees of `closedChangeSearch`.
 The all-notes calls return entries, and one of the entries has an attempt of the kind `general`, its
-change in Ironwood, and the error `closedPoolDeposit` for Ironwood. For the candidate of that entry,
-the payouts with the ZIP 233 amount plus the mode fee are at most the sum of the input totals of the
-input classes other than the notes of Ironwood. Here both sides are 0. -/
+change in Ironwood, and the error `closedPoolDeposit` for Ironwood. The attempt of that entry has
+the only source value pool Ironwood and no transparent output, and the payouts with the ZIP 233
+amount plus the mode fee of its candidate are 0. -/
 example :
     ∃ entries e,
       (closedChangeSearch 0).allNotesCalls (oneIronwood 20_000) = .ok entries ∧
       e ∈ entries ∧ e.result = .error (.closedPoolDeposit .ironwood) ∧
       e.attempt.kind = .general ∧ changePool e.changeMode.destination = some .ironwood ∧
+      e.attempt.sources = PoolSet.single .ironwood ∧ e.attempt.outputs = [] ∧
       (closedChangeSearch 0).payouts.total +
           ((closedChangeSearch 0).attemptContext e.attempt).modeFee e.changeMode
-            e.candidate.counts ≤
-        sumClassesExcept e.candidate.totals (.notes .ironwood) := by
+            e.candidate.counts = 0 := by
   obtain ⟨entries, _, e, _, hf⟩ := SearchContext.runRequestReport_closedValuePool_facts
     (x := .ironwood) (ironwoodView_agreesWith 0) (partialContext_validEstimate stylesFromNU6_3)
     (by decide)
   have hg := closedChangeSearch_guarantees 0
   refine ⟨entries, e, hf.calls, ?_, hf.resultEq, hf.entry.kindEq hg, hf.entry.changePoolEq hg,
-    hf.entry.outflowLe hg⟩
+    hf.entry.sourcesEq hg, hf.entry.outputsEq hg, hf.entry.outflowEq hg⟩
   rw [hf.entriesEq]
   exact List.mem_append_cons_self
+
+/-- The minimum fee of the fee rule. For the payment of the value zero, the report is "closed value
+pool", so the minimum fee is 0, by `SearchContext.minimumFee_eq_zero_of_closedValuePool`. The
+condition is not sufficient: for the payment of 1, the fee rule is the same, and the request has a
+result with change in Ironwood. -/
+example :
+    (closedChangeSearch 0).feeRule.minimumFee = 0 ∧
+      (closedChangeSearch 1).feeRule = (closedChangeSearch 0).feeRule ∧
+      ((closedChangeSearch 1).runRequest (oneIronwood 20_000)).map SearchRun.outcome =
+        .ok (.result generalIronwood (notesOf [] [] [note 20_000 0]) ironwoodOne
+          { changeValues := [zat 19_999], feePaid := zat 0 }) :=
+  ⟨SearchContext.minimumFee_eq_zero_of_closedValuePool (x := .ironwood)
+    (closedChangeSearch_guarantees 0) (ironwoodView_agreesWith 0)
+    (partialContext_validEstimate stylesFromNU6_3) (by decide), rfl, by decide⟩
 
 /-- The result for the payment of 1. The function for a request returns a result with one change
 output of 19,999 in Ironwood. By `SearchContext.runRequest_result_closureRules` for that result, the

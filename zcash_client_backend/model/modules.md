@@ -2384,16 +2384,17 @@ the conditions for a value of the search and for each error of a request
 
 ### [`InputSelection/ReportClosed.lean`](InputSelection/ReportClosed.lean)
 
-- Rule V2 at a value pool in the first stage of closure, in a rule context with the mode fee under a
-  fee rule, for a selection that passes rule V0 and has a note in each source value pool. It fails
-  when it fails for the candidate of all eligible notes, that candidate passes rule V0, and the
-  change goes to the value pool as the only source value pool
-  (`Selection.not_ruleV2At_of_allNotes`).
+- Rule V2 at a value pool in the first stage of closure that receives the change, in a rule context
+  with the mode fee under a fee rule. It fails for every selection with a note there when the
+  payouts plus the mode fee of the candidate of all eligible notes are 0
+  (`Selection.not_ruleV2At_of_outflow_eq_zero`).
 - The facts of an entry with the error `closedPoolDeposit`, for lists that agree with the view and
   pass the test of the range (`SearchContext.ClosedEntryFacts`,
   `SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls`).
 - The report "closed value pool", for lists that agree with the view and a valid size estimate
-  (`SearchContext.ClosedReportFacts`, `SearchContext.runRequestReport_closedValuePool_facts`).
+  (`SearchContext.ClosedReportFacts`, `SearchContext.runRequestReport_closedValuePool_facts`), and
+  the minimum fee 0 of the fee rule under the guarantees
+  (`SearchContext.minimumFee_eq_zero_of_closedValuePool`).
 
 ### [`InputSelection/ReportDust.lean`](InputSelection/ReportDust.lean)
 
@@ -3331,8 +3332,8 @@ functions for an all-funds request share (`AllFundsRequest.choiceOutcome`,
   the value pools (`sumPools_add`).
 - Sums over the input classes (`sumClasses`, `sumClassesExcept`) with their lemmas
   (`sumClasses_eq_add_sumClassesExcept`, `le_sumClasses`, `sumClasses_le_sumClasses`,
-  `sumClassesExcept_congr`, `sumClassesExcept_eq_zero`, `sumClassesExcept_eq_zero_iff`,
-  `sumClassesExcept_eq_zero_of_imp`, `sumClasses_eq_add_of_eq_add`).
+  `sumClassesExcept_eq_zero`, `sumClassesExcept_eq_zero_iff`, `sumClassesExcept_eq_zero_of_imp`,
+  `sumClasses_eq_add_of_eq_add`).
 - Spend counts with one value for each input class (`SpendCounts`), with more spends in one input
   class (`SpendCounts.addMany`, `SpendCounts.addMany_self`, `SpendCounts.addMany_of_ne`,
   `SpendCounts.addMany_zero`, `SpendCounts.addMany_le_addMany`) and with one more
@@ -3859,8 +3860,8 @@ dust action, two of them with a change memo, for a split and with a ZIP 233 amou
   - A request with its change in its only source value pool, in the first stage of closure, with the
     report "closed value pool" for a payment of the value zero, and with a result for one zatoshi
     more.
-- The theorems about the report and about a result for lists that agree with a view (`ironwoodView`,
-  `ironwoodView_agreesWith`).
+- The theorems about the report, about the minimum fee of its fee rule and about a result for lists
+  that agree with a view (`ironwoodView`, `ironwoodView_agreesWith`).
 - The attempt in the value pool of the payments, with its shielded change in that value pool, or in
   another one when the account cannot receive change there, and with rule V2 for every candidate
   with the source value pool of the attempt that passes rule V3 (`paymentPoolSearch`,
@@ -4661,8 +4662,8 @@ sufficient count of the family by value with the outputs and without them.
 - For each reason, a request with that report and the conclusion of its theorem on the concrete
   values:
   - "limit exceeded" with every entry that covers the payouts breaking a limit.
-  - "closed value pool" with the change in the only source value pool, where a selection with fewer
-    notes passes rule V0 and fails rule V2.
+  - "closed value pool" with the change in the only source value pool, no payouts and the mode fee
+    0, where a selection with fewer notes fails rule V2.
   - "insufficient funds" with no selection that passes rule V0, and a request with that report in
     which a selection without a note in a source value pool passes rule V0.
 - A change mode with more change outputs in another value pool and a lower mode fee

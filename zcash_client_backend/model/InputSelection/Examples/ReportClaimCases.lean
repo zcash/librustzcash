@@ -16,8 +16,9 @@ has both lock classes, and the search on note lists written out by hand reduces 
 The examples of the module:
 
 * "limit exceeded": every entry covers the payouts and breaks the limit on the Ironwood bundle;
-* "closed value pool" with the change in the only source value pool: a selection with fewer notes
-  passes rule V0 and fails rule V2 at the reported value pool, the conclusion of the theorem;
+* "closed value pool" with the change in the only source value pool, no payouts and the mode fee 0:
+  a selection with fewer notes fails rule V2 at the reported value pool, the conclusion of the
+  theorem;
 * "insufficient funds": every entry has the error `valueTooLow`, and no selection passes rule V0;
   a request with the report "insufficient funds" and a selection without a note in one source value
   pool that passes rule V0, because the first spend of an empty bundle costs more than the note is
@@ -95,8 +96,8 @@ so the change in Ironwood is worth as much as the notes of Ironwood that the tra
 rule V2 fails at Ironwood. The report is "closed value pool" with Ironwood, and the only entry fails
 rule V2 at Ironwood. No entry covers the payouts. The selection of the note of 60,000 alone passes
 rule V0 with change in Ironwood, and fails rule V2 at Ironwood: the conclusion of
-`SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls` for an attempt whose only source value
-pool is the reported value pool. -/
+`SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls` for a selection with a note in the
+reported value pool. -/
 example :
     (closedChangeSearch 0).runRequestReport thirtySixtyIronwoodLists =
         .ok (.failure (some (.closedValuePool .ironwood))) ∧

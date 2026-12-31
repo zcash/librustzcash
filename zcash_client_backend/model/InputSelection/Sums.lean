@@ -85,12 +85,6 @@ theorem sumClasses_le_sumClasses {f g : InputClass → Nat} (h : ∀ k, f k ≤ 
     sumClasses f ≤ sumClasses g :=
   ListSum.sum_map_le_sum_map h InputClass.all
 
-/-- If `f j = g j` for every input class `j` other than `k`, then the sum of `f` over the input
-classes other than `k` equals the sum of `g` over those input classes. -/
-theorem sumClassesExcept_congr {f g : InputClass → Nat} {k : InputClass}
-    (h : ∀ j, j ≠ k → f j = g j) : sumClassesExcept f k = sumClassesExcept g k :=
-  ListSum.sum_map_ite_congr h InputClass.all
-
 /-- If `f j = 0` for every input class `j` other than `k`, then the sum of `f` over the input
 classes other than `k` is 0. -/
 theorem sumClassesExcept_eq_zero {f : InputClass → Nat} {k : InputClass}

@@ -229,7 +229,7 @@ explains the hypotheses that many of these theorems have.
 | The only error that can end the search is the error of the fee rule, for lists that agree with the view. | `SearchContext.runRequest_error` | [`RequestErrors.lean`](InputSelection/RequestErrors.lean) |
 | A failure always has a reason, for lists that agree with the view and a valid size estimate. | `SearchContext.runRequestReport_ne_failure_none` | [`ReportReasons.lean`](InputSelection/ReportReasons.lean) |
 | The reason "limit exceeded": the wallet reads the first all-notes call that [covers the payouts](glossary.md#covers-the-payouts) and breaks a limit, and reports the first limit that its layout breaks. Every all-notes call with a change output that covers the payouts breaks a limit. | `SearchContext.runRequestReport_limitExceeded_facts` | [`ReportLimit.lean`](InputSelection/ReportLimit.lean) |
-| The reason "closed value pool": no all-notes call [covers the payouts](glossary.md#covers-the-payouts), and the reported value pool is that of the first call that fails rule V2. | `SearchContext.runRequestReport_closedValuePool_facts` | [`ReportClosed.lean`](InputSelection/ReportClosed.lean) |
+| The reason "closed value pool": no all-notes call [covers the payouts](glossary.md#covers-the-payouts), and the reported value pool is that of the first call that fails rule V2. Under the guarantees, its notes are the only source class of that call, and the payouts plus the mode fee are 0. | `SearchContext.runRequestReport_closedValuePool_facts` | [`ReportClosed.lean`](InputSelection/ReportClosed.lean) |
 | The reason "insufficient funds": in every attempt of the report, no selection with a note in each source value pool passes rule V0 in a listed change mode that is not a split. | `SearchContext.runRequestReport_insufficientFunds_facts` | [`ReportFunds.lean`](InputSelection/ReportFunds.lean) |
 | The reason "change would be dust": let the candidate of the record be sufficient with the dust action `allowDustChange`. Then the request with that dust action has a result or an error that ends the search. | `SearchContext.runRequestReport_changeWouldBeDust_facts` | [`ReportDust.lean`](InputSelection/ReportDust.lean) |
 | The reason "the surplus has no destination": the reported surplus is that of a record without a change output, or that of an all-notes call. | `SearchContext.runRequestReport_surplusHasNoDestination_facts` | [`RecordFacts.lean`](InputSelection/RecordFacts.lean) |
@@ -875,8 +875,15 @@ never the byte budget.
 ### The reason "closed value pool"
 
 For the reason "closed value pool", under the guarantees, the change of the entry that the wallet
-reads goes to the reported value pool. Let that value pool be the only source value pool. Then rule
-V2 fails there for every selection with a note in each source value pool that passes rule V0.
+reads goes to the reported value pool.
+
+- That value pool is the only source value pool of the attempt of the entry, and the attempt has no
+  transparent output.
+- The payouts with the ZIP 233 amount, plus the mode fee of the entry, are 0.
+- Rule V2 fails there for every selection of the eligible notes of the attempt with a note in that
+  value pool.
+- The minimum fee of the fee rule is 0. So a wallet with a fee rule with a positive minimum fee
+  never reports this reason. With the minimum fee 0, a request can also have a result.
 
 ### The reason "insufficient funds"
 
