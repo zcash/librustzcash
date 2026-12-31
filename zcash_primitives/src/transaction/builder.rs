@@ -19,8 +19,8 @@ use ::transparent::{
     bundle::{TxOut, pq},
 };
 use zcash_protocol::{
-    PoolType,
-    consensus::{self, BlockHeight, BranchId, Parameters},
+    PoolType, ShieldedPool,
+    consensus::{self, BlockHeight, BranchId, Parameters, PoolClosure, PoolClosures},
     memo::MemoBytes,
     value::{BalanceError, ZatBalance, Zatoshis},
 };
@@ -747,11 +747,21 @@ fn sapling_value_balance(
     ZatBalance::from_i64(value_balance)
 }
 
-/// Refuses a Sapling value balance, the Sapling spends minus outputs, that is negative when NU8
-/// is active at `target_height`.
+/// Refuses a Sapling value balance, the Sapling spends minus outputs, that adds value to the
+/// Sapling pool where the closure state of the pool forbids this.
 ///
-/// [ZIP 219] requires a nonnegative balance from NU8 activation onward, in every transaction
-/// version.
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `params`: the consensus parameters of the network.
+/// - `target_height`: the height of the block that the transaction targets.
+/// - `value_balance`: the Sapling spends minus outputs of the transaction.
+///
+/// Outputs: nothing, or [`Error::SaplingPoolDeposit`] if `value_balance` is negative and Sapling
+/// is in the state [`PoolClosure::FirstStage`] or [`PoolClosure::SecondStage`] at
+/// `target_height`. The rule of [ZIP 219] applies to every transaction version.
+///
+/// Side effects: None.
 ///
 /// [ZIP 219]: https://zips.z.cash/zip-0219
 fn check_sapling_pool_deposit<P: consensus::Parameters, FE, SE>(
@@ -759,12 +769,17 @@ fn check_sapling_pool_deposit<P: consensus::Parameters, FE, SE>(
     target_height: BlockHeight,
     value_balance: ZatBalance,
 ) -> Result<(), Error<FE, SE>> {
-    if value_balance < ZatBalance::zero()
-        && params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height)
-    {
-        Err(Error::SaplingPoolDeposit { value_balance })
-    } else {
-        Ok(())
+    let closures = PoolClosures::at_height(params, target_height);
+    match closures.closure(ShieldedPool::Sapling) {
+        PoolClosure::FirstStage | PoolClosure::SecondStage
+            if value_balance < ZatBalance::zero() =>
+        {
+            Err(Error::SaplingPoolDeposit { value_balance })
+        }
+        PoolClosure::Open
+        | PoolClosure::FirstStage
+        | PoolClosure::SecondStage
+        | PoolClosure::NotActive => Ok(()),
     }
 }
 
@@ -1860,8 +1875,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         }
     }
 
-    /// Refuses Sapling outputs worth more than the Sapling spends when NU8 is active at
-    /// the target height.
+    /// Refuses Sapling outputs worth more than the Sapling spends when the closure state of
+    /// Sapling at the target height forbids this.
     fn check_sapling_pool_deposit<FE, SE>(&self) -> Result<(), Error<FE, SE>>
     where
         P: consensus::Parameters,
@@ -3251,6 +3266,9 @@ mod testing {
 
 #[cfg(all(test, feature = "circuits"))]
 mod balance_tests;
+
+#[cfg(all(test, feature = "circuits"))]
+mod closure_tests;
 
 #[cfg(all(test, feature = "circuits"))]
 mod coinbase_tests;
