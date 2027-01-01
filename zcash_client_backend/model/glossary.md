@@ -2672,7 +2672,7 @@ makes for a report with more spends in a source value pool than the cap of that 
 
 The attempts of the last round of each group, in the order of the search
 (`SearchContext.reportAttempts`). The last round of a group is the one with its last set of
-transparent outputs (`SearchContext.lastRounds`). When that round has no attempt, the report has no
+transparent outputs (`SearchContext.lastRound`). When that round has no attempt, the report has no
 attempt of the group. The wallet makes the all-notes calls for these attempts, after a search
 without a result and without a record of any attempt. For a request without a transparent source
 class, each group has one round, so they are all the attempts of the list

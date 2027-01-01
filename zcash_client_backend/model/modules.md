@@ -69,27 +69,28 @@ The root module, which imports the model modules:
 `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`,
 `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`,
 `ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`,
-`Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`, `AttemptOutputs`, `LeastCountErr`,
-`BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`,
-`EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`,
-`ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`,
-`EarlierChoices`, `AttemptSequence`, `AttemptSteps`, `FamilySearch`, `CoveringCount`,
-`SeveralSourceAttempt`, `SeveralSourceSound`, `SeveralSourceComplete`, `PotentialAttempts`,
-`TransparentChecks`, `RequestChecks`, `RequestCheckOrder`, `AttemptsSearch`, `RequestSearch`,
-`SearchRecord`, `Request`, `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`,
-`ReportCalls`, `FailureReasons`, `FailureValues`, `ReasonChoice`, `Proposal`, `ProposalOutcome`,
-`FailureReport`, `ReportEntries`, `ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`,
-`RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`,
-`DownwardSearch`, `DustNotes`, `FurtherInputs`, `ClassInputs`, `FurtherTests`, `FurtherSound`,
-`FreeInputStep`, `FreeInputs`, `FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`,
-`SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`,
-`TransparentProposal`, `TransparentOutputs`, `NoChangeProposal`, `StrategyReport`, `WholeSurplus`,
-`ResidualOutput`, `AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`,
-`TakenChoices`, `ChoiceOrder`, `ChoiceWork`, `AllFundsLists`, `AllFundsSelection`,
-`AllFundsFirstGreatest`, `AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`,
-`AllFundsNumbers`, `EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`,
-`AllFundsEverything`, `AllFundsEverythingFacts`, `AllFundsSplit`, `AllFundsFreeInputs`,
-`AllFundsFinal`, `EphemeralRequest` and `AllFundsWork`.
+`Rounds`, `RequestAttempts`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`, `AttemptOutputs`,
+`LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`,
+`SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`,
+`CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`,
+`OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`,
+`FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`,
+`SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`,
+`RequestCheckOrder`, `AttemptsSearch`, `RequestSearch`, `SearchOrder`, `SearchRecord`, `Request`,
+`RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`,
+`FailureValues`, `ReasonChoice`, `Proposal`, `ProposalOutcome`, `FailureReport`, `ReportEntries`,
+`ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`,
+`ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`,
+`FurtherInputs`, `ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`,
+`FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`,
+`SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`,
+`TransparentOutputs`, `NoChangeProposal`, `StrategyReport`, `WholeSurplus`, `ResidualOutput`,
+`AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`,
+`ChoiceOrder`, `ChoiceWork`, `AllFundsLists`, `AllFundsSelection`, `AllFundsFirstGreatest`,
+`AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`,
+`EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`,
+`AllFundsEverythingFacts`, `AllFundsSplit`, `AllFundsFreeInputs`, `AllFundsFinal`,
+`EphemeralRequest` and `AllFundsWork`.
 
 </details>
 
@@ -1497,20 +1498,28 @@ its change threshold (`transparentChangeThreshold`), which is at least its relay
   (`SearchContext.attemptContext_eq`).
 - The test of the change modes (`SearchContext.hasChangeMode`).
 - The attempts of a round (`SearchContext.roundAttempts`, `SearchContext.mem_roundAttempts_iff`,
-  `SearchContext.locks_and_outputs_of_mem_roundAttempts`), of a list of rounds for given value pools
-  of each group (`SearchContext.attemptsFrom`), and of a search from the lists
-  (`SearchContext.eligiblePools`, `SearchContext.attempts`).
+  `SearchContext.locks_and_outputs_of_mem_roundAttempts`), and of a list of rounds for given value
+  pools of each group (`SearchContext.attemptsFrom`), the value pools of each group from the lists
+  (`SearchContext.eligiblePools`), and the ordinary attempts of a group, which are those of its
+  rounds (`SearchContext.ordinaryAttempts`).
 - The rounds of a group and of a request, in their order (`SearchContext.groupRounds`,
   `SearchContext.rounds`), with their lock classes and their sets of transparent outputs
   (`SearchContext.mem_groupRounds_iff`, `SearchContext.mem_groupRounds_of_mem_rounds`,
   `SearchContext.of_mem_rounds`, `SearchContext.outpoints_nodup_of_mem_rounds`), and the last set of
   a group (`SearchContext.lastSet`).
-- The rounds and the attempts of a request without a source class
-  (`SearchContext.rounds_of_no_sources`, `SearchContext.attempts_of_no_sources`).
+- The one round of each group of a request without a source class
+  (`SearchContext.groupRounds_of_no_sources`, `SearchContext.rounds_of_no_sources`).
 - The conditions for an attempt in a list of rounds (`SearchContext.AttemptOf`), which hold exactly
-  for the attempts of the list (`SearchContext.mem_attemptsFrom_iff`,
-  `SearchContext.mem_attempts_iff`).
-- The attempts for another dust action (`SearchContext.attempts_withDustAction`).
+  for the attempts of these rounds (`SearchContext.mem_attemptsFrom_iff`).
+
+### [`InputSelection/RequestAttempts.lean`](InputSelection/RequestAttempts.lean)
+
+- The attempts of a search, in their order (`SearchContext.attempts`), which are those of all rounds
+  of the request (`SearchContext.attempts_eq_attemptsFrom`).
+- An attempt is in the list exactly when it satisfies the conditions
+  (`SearchContext.mem_attempts_iff`).
+- The attempts of a request without a source class (`SearchContext.attempts_of_no_sources`), and the
+  attempts for another dust action (`SearchContext.attempts_withDustAction`).
 
 ### [`InputSelection/RoundOrder.lean`](InputSelection/RoundOrder.lean)
 
@@ -2062,15 +2071,22 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 
 - The search of a request (`SearchContext.search`), which is the search over the list of its
   attempts, and the attempts that the wallet searches (`SearchContext.searched`).
-- The last round of each group (`SearchContext.lastRounds`), as a round of the request, and all
-  rounds for a request without a source class (`SearchContext.mem_rounds_of_mem_lastRounds`,
-  `SearchContext.lastRounds_of_no_sources`).
+- The last round of a group (`SearchContext.lastRound`), as a round of the group
+  (`SearchContext.lastRound_mem_groupRounds`), and as its only round for a request without a source
+  class (`SearchContext.groupRounds_eq_singleton_lastRound`).
 - The attempts of the report (`SearchContext.reportAttempts`), which are those of the last rounds,
   as attempts of the list, all of them for a request without a source class
   (`SearchContext.mem_attempts_of_mem_reportAttempts`,
   `SearchContext.reportAttempts_of_no_sources`).
 - The outcomes of the search of a request (`SearchContext.search_result`,
   `SearchContext.search_error`, `SearchContext.search_noResult`).
+
+### [`InputSelection/SearchOrder.lean`](InputSelection/SearchOrder.lean)
+
+- The preference of the order: the attempts whose search has no result when a later attempt has one
+  (`SearchContext.search_noResult_of_not_rel`, `SearchContext.search_result_preferredLocks`,
+  `SearchContext.search_result_paymentPool`, `SearchContext.search_result_fewerSources`,
+  `SearchContext.search_result_earlierOutputs`).
 
 ### [`InputSelection/SearchRecord.lean`](InputSelection/SearchRecord.lean)
 
@@ -2212,9 +2228,6 @@ the conditions for a value of the search and for each error of a request
 - No call that returns the error of the fee rule (`SearchContext.not_feeErrorCall`), and
   completeness without an error (`SearchContext.runRequest_result_of_searched`,
   `SearchContext.runRequest_result_of_not_feeErrorCall`, `SearchContext.runRequest_result`).
-- The preference of the order (`SearchContext.search_noResult_of_not_rel`,
-  `SearchContext.search_result_preferredLocks`, `SearchContext.search_result_paymentPool`,
-  `SearchContext.search_result_fewerSources`, `SearchContext.search_result_earlierOutputs`).
 
 ### [`InputSelection/ReportPairs.lean`](InputSelection/ReportPairs.lean)
 

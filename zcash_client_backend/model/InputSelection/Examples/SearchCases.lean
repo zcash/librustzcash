@@ -327,8 +327,9 @@ example :
       payIronwood.locks).allNotes) requestSearch_guarantees (by decide) view_agreesWith
     ((SearchContext.passesRange_iff_of_agreesWith view_agreesWith).mpr (by decide))
     (partialContext_validEstimate stylesFromNU6_3)
-    (.paymentPool (r := { locks := payIronwood.locks, outputs := [], withNotes := true })
-      (by decide) rfl rfl (by decide) (by decide) (by decide)) (by decide) (by decide)
+    ((requestSearch.mem_attempts_iff_of_agreesWith view_agreesWith _).mpr
+      (.paymentPool (r := { locks := payIronwood.locks, outputs := [], withNotes := true })
+        (by decide) rfl rfl (by decide) (by decide) (by decide))) (by decide) (by decide)
     (fun h => absurd h (by decide)) (by decide) (by decide) (fun _ _ _ _ => rfl)
 
 /- The results of the queries of the view use `List.mergeSort`, which does not reduce under

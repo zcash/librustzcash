@@ -1,4 +1,4 @@
-import InputSelection.Rounds
+import InputSelection.RequestAttempts
 
 /-!
 # The order of the rounds and of the attempts of a search
@@ -166,6 +166,7 @@ classes: for each two attempts of the list, if the earlier has both lock classes
 both lock classes. -/
 theorem attempts_pairwise_both (sc : SearchContext) (lists : SearchLists) :
     (sc.attempts lists).Pairwise (fun a b => a.locks.both = true → b.locks.both = true) := by
+  rw [attempts_eq_attemptsFrom]
   refine attemptsFrom_pairwise (fun r _ => List.pairwise_of_forall_mem_list ?_)
     (sc.rounds_pairwise_both lists) ?_
   · intro a ha b hb h
@@ -181,6 +182,7 @@ theorem attempts_pairwise_both (sc : SearchContext) (lists : SearchLists) :
 attempts of the list with the same lock classes, the later has the kind `general`. -/
 theorem attempts_pairwise_paymentPool (sc : SearchContext) (lists : SearchLists) :
     (sc.attempts lists).Pairwise (fun a b => a.locks = b.locks → b.kind = .general) := by
+  rw [attempts_eq_attemptsFrom]
   refine attemptsFrom_pairwise (fun r _ => roundAttempts_pairwise ?_ ?_ ?_)
     (sc.rounds_pairwise_outputs lists) ?_
   · exact List.pairwise_of_forall_mem_list fun _ _ _ hb _ => Attempt.kind_of_mem_generalAttempts hb
@@ -203,6 +205,7 @@ source value pools than the later. -/
 theorem attempts_pairwise_card (sc : SearchContext) (lists : SearchLists) :
     (sc.attempts lists).Pairwise (fun a b => a.locks = b.locks → a.outputs = b.outputs →
       a.kind = .general → a.sources.card < b.sources.card) := by
+  rw [attempts_eq_attemptsFrom]
   refine attemptsFrom_pairwise (fun r _ => roundAttempts_pairwise ?_ ?_ ?_)
     (sc.rounds_pairwise_outputs lists) ?_
   · exact (Attempt.pairwise_card_generalAttempts _ r.locks r.outputs).imp fun h _ _ _ => h
@@ -225,6 +228,7 @@ by none. -/
 theorem attempts_pairwise_outputs (sc : SearchContext) (lists : SearchLists) :
     (sc.attempts lists).Pairwise (fun a b => a.locks = b.locks →
       ∃ s, b.outputs = a.outputs ++ s) := by
+  rw [attempts_eq_attemptsFrom]
   refine attemptsFrom_pairwise (fun r _ => List.pairwise_of_forall_mem_list ?_)
     (sc.rounds_pairwise_grow lists) ?_
   · intro a ha b hb _

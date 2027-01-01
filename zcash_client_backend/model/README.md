@@ -185,7 +185,7 @@ definitions in the table. A reader can leave the proofs out.
 | 12 | [`MostValuable.lean`](InputSelection/MostValuable.lean) | `MostValuableArrangement`, `MostValuableArrangement.mostValuable` | `MostValuableArrangement.dominance`. Lower-bound modes are in [`LowerBound.lean`](InputSelection/LowerBound.lean) |
 | 13 | [`AttemptLists.lean`](InputSelection/AttemptLists.lean) | `SearchParams`, `SearchLists`, `WalletView.searchLists` | the fields of `SearchLists`: what the wallet holds after its queries. The view is in [`AttemptNotes.lean`](InputSelection/AttemptNotes.lean) |
 | 14 | [`SearchContext.lean`](InputSelection/SearchContext.lean) | `SearchContext`, `SearchContext.Guarantees` | the fields of `SearchContext`: what every attempt of a search shares |
-| 15 | [`Rounds.lean`](InputSelection/Rounds.lean) | `Round`, `SearchContext.attempts`, `SearchContext.AttemptOf` | `SearchContext.attempts`: the attempts in the order in which the wallet makes them |
+| 15 | [`Rounds.lean`](InputSelection/Rounds.lean), then [`RequestAttempts.lean`](InputSelection/RequestAttempts.lean) | `Round`, `SearchContext.rounds`, `SearchContext.attempts` | `SearchContext.attempts`: the attempts in the order in which the wallet makes them |
 | 16 | [`Evaluation.lean`](InputSelection/Evaluation.lean) | `Evaluation`, `SearchContext.evaluate` | `SearchContext.evaluate`: the change modes that the wallet tests for one candidate |
 | 17 | [`SeveralSourceAttempt.lean`](InputSelection/SeveralSourceAttempt.lean) | `SearchContext.severalSourceSearch`, `SearchContext.attemptSearch` | `SearchContext.attemptSearch`: the search within any attempt |
 | 18 | [`Request.lean`](InputSelection/Request.lean) | `SearchContext.runRequest` | the header comment: the checks of a request in their order |

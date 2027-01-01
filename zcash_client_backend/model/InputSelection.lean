@@ -92,6 +92,7 @@ import InputSelection.ChangeStrategy
 import InputSelection.ChangeStrategyFacts
 import InputSelection.Attempts
 import InputSelection.Rounds
+import InputSelection.RequestAttempts
 import InputSelection.RoundOrder
 import InputSelection.AttemptFacts
 import InputSelection.FreeOutputs
@@ -127,6 +128,7 @@ import InputSelection.RequestChecks
 import InputSelection.RequestCheckOrder
 import InputSelection.AttemptsSearch
 import InputSelection.RequestSearch
+import InputSelection.SearchOrder
 import InputSelection.SearchRecord
 import InputSelection.Request
 import InputSelection.RequestSound

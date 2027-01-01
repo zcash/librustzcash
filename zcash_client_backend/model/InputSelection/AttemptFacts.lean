@@ -255,7 +255,8 @@ theorem eligiblePools_eq_viewPools (hagree : lists.AgreesWith v sc.params) {L : 
 value pools from the view: `sc.attemptsFrom (sc.viewPools v) (sc.rounds lists)`. -/
 theorem attempts_eq_attemptsFrom_viewPools (hagree : lists.AgreesWith v sc.params) :
     sc.attempts lists = sc.attemptsFrom (sc.viewPools v) (sc.rounds lists) := by
-  unfold attempts attemptsFrom
+  rw [attempts_eq_attemptsFrom]
+  unfold attemptsFrom
   rw [List.flatMap_def, List.flatMap_def,
     List.map_congr_left fun r hr => by rw [eligiblePools_eq_viewPools hagree (of_mem_rounds hr).1]]
 

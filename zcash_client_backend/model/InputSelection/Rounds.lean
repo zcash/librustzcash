@@ -2,11 +2,13 @@ import InputSelection.Attempts
 import InputSelection.OutputSets
 
 /-!
-# The rounds of a request and the attempts of a search, in their order
+# The rounds of a request, in their order
 
 This module defines a round of the search (`Round`), the rounds of a request in the order in which
-the wallet makes them (`SearchContext.rounds`), and the list of the attempts of a search
-(`SearchContext.attempts`), computed from the lists of the search and the fixed context alone.
+the wallet makes them (`SearchContext.rounds`), and the attempts of a round, of a list of rounds and
+of a group (`SearchContext.roundAttempts`, `SearchContext.attemptsFrom`,
+`SearchContext.ordinaryAttempts`), computed from the lists of the search and the fixed context
+alone.
 
 A round has the lock classes of a group and a set of transparent outputs that every candidate of the
 round spends. A round has first the attempt with these outputs alone, when the set is not empty
@@ -29,24 +31,22 @@ notes: with the last first set, or the empty set when there is none, and with ea
 
 The module holds these theorems:
 
-* an attempt is in the list exactly when it satisfies the conditions for the rounds of the request
-  and the value pools that the wallet computes from the lists (`SearchContext.AttemptOf`,
-  `SearchContext.mem_attempts_iff`);
+* an attempt is an attempt of a list of rounds exactly when it satisfies the conditions for these
+  rounds and the value pools of each group (`SearchContext.AttemptOf`,
+  `SearchContext.mem_attemptsFrom_iff`);
 * a round of a request has the lock classes of a group, and its outputs are a set of transparent
   outputs of that group (`SearchContext.mem_groupRounds_iff`, `SearchContext.of_mem_rounds`); for
   lists that agree with the view, no outpoint occurs twice in it
   (`SearchContext.outpoints_nodup_of_mem_rounds`);
-* for a request without a source class, the rounds are one round for each group, without a
-  transparent output (`SearchContext.rounds_of_no_sources`), and the attempts are those of each
-  group (`SearchContext.attempts_of_no_sources`);
+* for a request without a source class, each group has one round, without a transparent output
+  (`SearchContext.groupRounds_of_no_sources`, `SearchContext.rounds_of_no_sources`);
 * the rule context of an attempt is the rule context of its kind
-  (`SearchContext.attemptContext_eq`), and the list does not depend on the dust action
-  (`SearchContext.attempts_withDustAction`).
+  (`SearchContext.attemptContext_eq`).
 
-The order of the attempts is in the module `RoundOrder`. The facts about each attempt of the list,
-and the value pools of each group from the view of the wallet, are in the module `AttemptFacts`. No
-definition or theorem of this module names a particular value pool.
--/
+The list of the attempts of a request is in the module `RequestAttempts`, and the order of the
+attempts is in the module `RoundOrder`. The facts about each attempt of the list, and the value
+pools of each group from the view of the wallet, are in the module `AttemptFacts`. No definition or
+theorem of this module names a particular value pool. -/
 
 namespace InputSelection
 
@@ -216,12 +216,12 @@ the lock classes. The value pool `x` is in the result when `x` has queries and t
 def eligiblePools (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks) : PoolSet :=
   fun x => sc.queried x && decide (0 < lists.eligibleCount L x)
 
-/-- The attempts of a search, in the order in which the wallet makes them. The argument `sc` is the
-fixed context, and `lists` is the lists of the search. The result is
-`sc.attemptsFrom (sc.eligiblePools lists) (sc.rounds lists)`: the attempts of the rounds of the
-request. The wallet computes it from the lists and the fixed context alone. -/
-def attempts (sc : SearchContext) (lists : SearchLists) : List Attempt :=
-  sc.attemptsFrom (sc.eligiblePools lists) (sc.rounds lists)
+/-- The ordinary attempts of a group of lock classes, in their order. The argument `sc` is the fixed
+context, `lists` is the lists of the search, and `L` is the lock classes of the group. The result is
+the attempts of the rounds of the group (`SearchContext.groupRounds`), for the value pools of the
+group from the lists (`SearchContext.eligiblePools`). -/
+def ordinaryAttempts (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks) : List Attempt :=
+  sc.attemptsFrom (sc.eligiblePools lists) (sc.groupRounds lists L)
 
 /-- The conditions under which the wallet makes an attempt in a list of rounds. The argument `sc` is
 the fixed context, and `rs` is the list of rounds. For the lock classes `L` of a group, `pools L` is
@@ -313,13 +313,6 @@ theorem mem_attemptsFrom_iff (sc : SearchContext) (pools : AttemptLocks → Pool
       exact ⟨r, hr, (mem_roundAttempts_iff sc _ r _).mpr ⟨hlisted, .inr
         ((r.mem_notesAttempts_iff _ _ _).mpr ⟨hnotes, .inr ⟨k, hk1, hk2, rfl⟩⟩)⟩⟩
 
-/-- An attempt is in the list of the attempts of a search exactly when it satisfies the conditions
-for the rounds of the request and the value pools that the wallet computes from the lists:
-`sc.AttemptOf (sc.eligiblePools lists) (sc.rounds lists)`. -/
-theorem mem_attempts_iff (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
-    a ∈ sc.attempts lists ↔ sc.AttemptOf (sc.eligiblePools lists) (sc.rounds lists) a :=
-  sc.mem_attemptsFrom_iff _ _ a
-
 /-! ## The rounds of a request -/
 
 /-- The rounds of a group. A round `r` is in `sc.groupRounds lists L` exactly when it has the lock
@@ -378,6 +371,15 @@ theorem outpoints_nodup_of_mem_rounds {sc : SearchContext} {lists : SearchLists}
 
 /-! ## A request without a source class -/
 
+/-- A group of a request without a source class has one round: the round with the lock classes of
+the group, the empty set of transparent outputs, and notes. -/
+theorem groupRounds_of_no_sources {sc : SearchContext} (h : ∀ t, sc.isSourceClass t = false)
+    (lists : SearchLists) (L : AttemptLocks) :
+    sc.groupRounds lists L = [{ locks := L, outputs := [], withNotes := true }] := by
+  rw [groupRounds, firstSets_of_no_sources h, lastFirstSet_of_no_sources h,
+    laterSets_of_no_sources h]
+  rfl
+
 /-- The rounds of a request without a source class are one round for each group of the policy, in
 the order of the groups: the round with the lock classes of the group, the empty set of transparent
 outputs, and notes. -/
@@ -385,33 +387,8 @@ theorem rounds_of_no_sources {sc : SearchContext} (h : ∀ t, sc.isSourceClass t
     (lists : SearchLists) :
     sc.rounds lists = sc.policy.attemptLocks.map fun L =>
       { locks := L, outputs := [], withNotes := true } := by
-  have hgroup : ∀ L, sc.groupRounds lists L =
-      [{ locks := L, outputs := [], withNotes := true }] := by
-    intro L
-    rw [groupRounds, firstSets_of_no_sources h, lastFirstSet_of_no_sources h,
-      laterSets_of_no_sources h]
-    rfl
   rw [rounds, ← List.flatMap_singleton' (sc.policy.attemptLocks.map _), List.flatMap_map]
-  exact congrArg (List.flatMap · _) (funext hgroup)
-
-/-- The attempts of a search for a request without a source class are the attempts of each group of
-the policy, in the order of the groups. For the lock classes `L` of a group, these are the attempt
-in the value pool of the payments (`Attempt.paymentPool?`) and the attempts of the kind `general`
-(`Attempt.generalAttempts`) for the value pools `sc.eligiblePools lists L`, without a transparent
-output, and without the attempts for which the change strategy lists no change mode. -/
-theorem attempts_of_no_sources {sc : SearchContext} (h : ∀ t, sc.isSourceClass t = false)
-    (lists : SearchLists) :
-    sc.attempts lists = sc.policy.attemptLocks.flatMap fun L =>
-      ((Attempt.paymentPool? sc.payouts (sc.eligiblePools lists L) L).toList ++
-        Attempt.generalAttempts (sc.eligiblePools lists L) L).filter sc.hasChangeMode := by
-  rw [attempts, attemptsFrom, rounds_of_no_sources h, List.flatMap_map]
-  rfl
-
-/-- The attempts do not depend on the dust action: the list of the attempts for
-`sc.withDustAction action` is the list for `sc`, for the same lists of the search. -/
-theorem attempts_withDustAction (sc : SearchContext) (action : DustAction)
-    (lists : SearchLists) : (sc.withDustAction action).attempts lists = sc.attempts lists :=
-  rfl
+  exact congrArg (List.flatMap · _) (funext (groupRounds_of_no_sources h lists))
 
 end SearchContext
 
