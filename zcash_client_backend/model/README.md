@@ -742,18 +742,19 @@ notes and outputs.
 
 Before the search, the wallet checks the request in order:
 
-1. no value pool in the first or the second stage of closure holds a payment,
-2. every value pool that holds a payment is usable,
-3. every value pool whose bundle the padding of the caller requires is usable,
-4. each transparent output among the payouts is worth at least its relay dust threshold,
-5. coinbase outputs are not the only sources of a request with a transparent output among its
+1. the request pays something: it has a payout, or a ZIP 233 amount of more than 0,
+2. no value pool in the first or the second stage of closure holds a payment,
+3. every value pool that holds a payment is usable,
+4. every value pool whose bundle the padding of the caller requires is usable,
+5. each transparent output among the payouts is worth at least its relay dust threshold,
+6. coinbase outputs are not the only sources of a request with a transparent output among its
    payouts or of a payment for which the change strategy has the policy `requireTransparentChange`,
-6. a request that names an ephemeral receiver names no other transparent receiver,
-7. and the change strategy lists a change mode for some potential attempt.
+7. a request that names an ephemeral receiver names no other transparent receiver,
+8. and the change strategy lists a change mode for some potential attempt.
 
 The error of the request is the error of the first check that fails.
 
-After the seven checks, the wallet applies the test of the range, to the notes and the transparent
+After the eight checks, the wallet applies the test of the range, to the notes and the transparent
 outputs of the source classes together. A failed check is an error of the request, and so is a
 failed test of the range.
 
@@ -773,9 +774,9 @@ a source, and the lists of storage hold only outputs at the receiver. The model 
 given. The spend policy can permit a value pool, and that is no error. Such a request can still have
 a payment in a value pool, and shielded change.
 
-The wallet routes each payment to a receiver of the address of the payment before it checks the
-request, and the first two checks pass for the payments that it routed. The model has no routing and
-takes the payouts as given.
+The wallet makes the first check, routes each payment to a receiver of the address of the payment,
+and then makes the other checks. The two checks of the payments in the value pools pass for the
+payments that it routed. The model has no routing and takes the payouts as given.
 
 ### The facts about a result
 
@@ -1001,7 +1002,7 @@ This part also covers the free inputs of a proposal.
 - An uneconomic output is a spendable transparent output worth more than 0 and at most the floor of
   its class.
 - A free input is a dust note or an uneconomic output that the wallet spends in addition to the
-  inputs of the result, where the mode fee with the spend is the mode fee without it.
+  inputs of the result, where the mode fee with the spend is at most the mode fee without it.
 
 The wallet takes the dust notes of a value pool from its most-valuable list for the lock classes of
 the attempt of the result, in the order of the list.
@@ -1022,8 +1023,9 @@ transparent input, also beside a transparent payout and with transparent change.
 ### The search for free inputs
 
 For each value pool and each class, the wallet finds the greatest number of further spends in it for
-which the mode fee with that many further spends is the mode fee of the unswept proposal. It then
-goes through the counts from that number down to 1.
+which the fee rule returns a mode fee of at most the mode fee of the unswept proposal. It then goes
+through the counts from that number down to 1. The mode fee does not fall with further spends, so
+each of these counts has the mode fee of the unswept proposal.
 
 Each candidate has the inputs of the proposal that the wallet kept from the steps before, and the
 first inputs of this step. It keeps the first candidate with that many first dust notes, or first
@@ -1384,9 +1386,10 @@ have no common output.
 
 For a recipient of ZIP 320, the fee of the second transaction and the size of its output are given.
 
-The wallet makes the checks of the request before it calls a function of the model. The model has a
-part of them as a proposition, on which the theorems depend (`AllFundsRequest.MeetsPreconditions`),
-and has no function that returns their errors.
+The wallet makes the checks of the request before it calls a function of the model. The check that a
+payment request pays something is not one of them: an all-funds request fixes one output that
+receives what is left. The model has a part of them as a proposition, on which the theorems depend
+(`AllFundsRequest.MeetsPreconditions`), and has no function that returns their errors.
 
 Take a request that names no ephemeral receiver, and whose spend policy permits only value pools
 that are not usable. The request can satisfy the proposition, and names no input class. For

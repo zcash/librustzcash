@@ -16,11 +16,13 @@ inputs and its parts on these values.
 The examples of the module:
 
 * a bundle with separate actions with one spend and one change output (`orchardSearch`): with the
-  default padding and two grace actions no further spend has the mode fee of the unswept proposal;
-  with five grace actions the free input is added; with a padding of the caller whose minimum is
-  three, the bundle has three actions with and without the free input, and the free input is added;
-* the hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`, which a mode
-  fee other than that of the result violates;
+  default padding and two grace actions no further spend passes the fee test; with five grace
+  actions the free input is added; with a padding of the caller whose minimum is three, the bundle
+  has three actions with and without the free input, and the free input is added;
+* the hypothesis on 0 further spends of `SearchContext.passesFeeTest_iff_le_freeCount`, which a
+  bound below the mode fee of the result violates;
+* the hypothesis on the mode fee of `SearchContext.passesFeeTest_iff_modeFeeUnder_eq`, which a bound
+  above the mode fee of the result violates;
 * one more spend in a bundle of each style, by the theorems of the module `BundleGrowth`, and a
   bundle with separate actions with one real output and no spend, which has room for a spend;
 * two value pools in which the wallet looks for free inputs, which share the grace actions, so that
@@ -81,7 +83,7 @@ example :
     (orchardSearch.runRequest orchardLists).map SearchRun.outcome =
         .ok (.result generalOrchard orchardNotes orchardOne
           { changeValues := [zat 17_000], feePaid := zat 3_000 }) ∧
-      orchardSearch.sameModeFee generalOrchard orchardOne 3_000
+      orchardSearch.passesFeeTest generalOrchard orchardOne 3_000
         (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 1 = false ∧
       orchardSearch.freeCount generalOrchard orchardOne 3_000
         (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 1 = 0 ∧
@@ -91,15 +93,34 @@ example :
           balance := { changeValues := [zat 17_000], feePaid := zat 3_000 } } := by
   decide
 
-/-- The hypothesis of `SearchContext.sameModeFee_iff_le_freeCount` on 0 further spends is needed.
-With 2,000 in place of the mode fee 3,000 of the result, the mode fee with 0 further spends is not
-2,000, and the greatest number of further spends is 0: the count 0 is at most that number, but the
-mode fee with it is not 2,000. -/
+/-- With any number `n` of inputs in the step, the number of further spends is 0, because one
+further spend does not pass the fee test (`SearchContext.freeCount_eq_zero_of_passesFeeTest_one`).
+-/
+example (n : Nat) :
+    orchardSearch.freeCount generalOrchard orchardOne 3_000
+      (Candidate.ofNotes orchardNotes).counts (.notes .orchard) n = 0 :=
+  SearchContext.freeCount_eq_zero_of_passesFeeTest_one (by decide) n
+
+/-- The hypothesis of `SearchContext.passesFeeTest_iff_le_freeCount` on 0 further spends is needed.
+With 2,000 in place of the mode fee 3,000 of the result, 0 further spends do not pass the fee test,
+and the greatest number of further spends is 0: the count 0 is at most that number, but does not
+pass. -/
 example :
-    orchardSearch.sameModeFee generalOrchard orchardOne 2_000
+    orchardSearch.passesFeeTest generalOrchard orchardOne 2_000
         (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 0 = false ∧
       orchardSearch.freeCount generalOrchard orchardOne 2_000
         (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 1 = 0 := by
+  decide
+
+/-- The hypothesis of `SearchContext.passesFeeTest_iff_modeFeeUnder_eq`, that `F` is at most the
+mode fee of the kept proposal, cannot be dropped. With 5,000 in place of the mode fee 3,000 of the
+result, one further spend passes the fee test, and the mode fee with it is 4,000, not 5,000. -/
+example :
+    let counts := (Candidate.ofNotes orchardNotes).counts
+    orchardSearch.passesFeeTest generalOrchard orchardOne 5_000 counts (.notes .orchard) 1 = true ∧
+      orchardSearch.layout.modeFeeUnder orchardSearch.feeRule
+        (orchardSearch.attemptContext generalOrchard) orchardOne
+        (counts.addMany (.notes .orchard) 1) = 4_000 := by
   decide
 
 /-- One more spend in a bundle with separate actions, by

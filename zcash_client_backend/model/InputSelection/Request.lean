@@ -8,19 +8,20 @@ This module defines the function that the wallet runs for a request (`SearchCont
 up to the end of the search over the attempts. The wallet checks the request in a fixed order
 (`SearchContext.checkError?`):
 
-1. no value pool in the first or the second stage of closure holds a payment
+1. the request pays something (`SearchContext.PaysSomething`);
+2. no value pool in the first or the second stage of closure holds a payment
    (`SearchContext.NoClosedPoolPayment`);
-2. every value pool that holds a payment is usable (`SearchContext.PaymentPoolsUsable`);
-3. every value pool whose bundle the padding of the caller requires is usable
+3. every value pool that holds a payment is usable (`SearchContext.PaymentPoolsUsable`);
+4. every value pool whose bundle the padding of the caller requires is usable
    (`SearchContext.RequiredBundlesUsable`);
-4. each transparent output that the request fixes is worth at least its relay dust threshold
+5. each transparent output that the request fixes is worth at least its relay dust threshold
    (`SearchContext.PayoutsAboveRelayDust`);
-5. a request with a transparent output among its payouts, or with the policy
+6. a request with a transparent output among its payouts, or with the policy
    `requireTransparentChange`, does not name coinbase outputs as its only sources
    (`SearchContext.NotOnlyCoinbase`);
-6. a request that names an ephemeral receiver names no other transparent receiver
+7. a request that names an ephemeral receiver names no other transparent receiver
    (`SearchContext.EphemeralAlone`);
-7. the change strategy lists a change mode for some potential attempt
+8. the change strategy lists a change mode for some potential attempt
    (`SearchContext.HasPotentialChangeMode`).
 
 The error of the request (`RequestError`) is the error of the first check that fails. When every

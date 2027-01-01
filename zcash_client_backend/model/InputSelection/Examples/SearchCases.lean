@@ -91,9 +91,9 @@ def secondStageSearch : SearchContext :=
     closures := fun | .sapling => .secondStage | _ => .notClosed }
 
 /-- Two checks fail at once, and the error is that of the check of the closed value pools, which the
-wallet makes first. With Sapling not usable, the payment of the value zero in Sapling also
-fails the check of the usable value pools. With Sapling usable and a change strategy that lists no
-change mode, it also fails the check of the change modes. -/
+wallet makes before the other two. With Sapling not usable, the payment of the value zero in Sapling
+also fails the check of the usable value pools. With Sapling usable and a change strategy that lists
+no change mode, it also fails the check of the change modes. -/
 example :
     ¬ { secondStageSearch with usable := PoolSet.ofBools false true true }.PaymentPoolsUsable ∧
       ({ secondStageSearch with usable := PoolSet.ofBools false true true }.runRequest
@@ -110,10 +110,10 @@ def firstStageSearch (value : Nat) : SearchContext :=
     payouts := { saplingPayment with payments := fun | .sapling => [value] | _ => [] }
     closures := fun | .sapling => .firstStage | _ => .notClosed }
 
-/-- A request with a payment in the first stage of closure fails the first check, for a payment of
-40,000 and for a payment of the value zero. The error is the same when the request also fails
-another check: with Sapling not usable, the check of the usable value pools, and with a change
-strategy that lists no change mode, the check of the change modes. -/
+/-- A request with a payment in the first stage of closure fails the check of the closed value
+pools, for a payment of 40,000 and for a payment of the value zero. The error is the same when the
+request also fails another check: with Sapling not usable, the check of the usable value pools, and
+with a change strategy that lists no change mode, the check of the change modes. -/
 example :
     (∀ value ∈ [40_000, 0],
       ((firstStageSearch value).runRequest oneIronwood).map SearchRun.outcome =

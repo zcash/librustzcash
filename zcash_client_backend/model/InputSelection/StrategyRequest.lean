@@ -189,7 +189,7 @@ theorem checkErrorFor?_of_not_hasMemo {sc : SearchContext} (s : ChangeStrategy)
     refine congrArg some ((sc.strategyError_eq_iff s e e).mpr ?_)
     by_cases hp : e = .noPotentialChangeMode
     · subst hp
-      have hmodes := ((checkError?_eq_noPotentialChangeMode_iff _).mp he).2.2.2.2.2.2
+      have hmodes := ((checkError?_eq_noPotentialChangeMode_iff _).mp he).2.2.2.2.2.2.2
       exact .inl ⟨rfl, .inr ⟨(withMemo_eq_self h).symm ▸ hmodes, rfl⟩⟩
     · exact .inr ⟨hp, rfl⟩
 
@@ -204,7 +204,7 @@ theorem changePool_eq_none_of_noChangeOutputForMemo {sc : SearchContext} {s : Ch
     (hm : m ∈ ((sc.withMemo false).withStrategy s).listedModes p.kind p.sourceSummary) :
     changePool m.destination = none := by
   obtain ⟨herror, hwithout⟩ := (sc.checkErrorFor?_eq_noChangeOutputForMemo_iff s).mp h
-  have hfails := ((checkError?_eq_noPotentialChangeMode_iff _).mp herror).2.2.2.2.2.2
+  have hfails := ((checkError?_eq_noPotentialChangeMode_iff _).mp herror).2.2.2.2.2.2.2
   have hmemo : sc.settings.hasMemo = true := by
     cases hs : sc.settings.hasMemo with
     | true => rfl

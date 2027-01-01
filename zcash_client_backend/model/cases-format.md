@@ -362,6 +362,10 @@ The payouts of a request, with these keys:
 The amounts in this type are of the type `Nat` and not `Zatoshis`, so an amount above `MAX_MONEY` is
 no error.
 
+The payouts can pay nothing: no payment, no transparent payment, no ephemeral output and the ZIP 233
+amount 0. A case is a call of a balance function, and the program makes no check of a request. So it
+returns the result of the balance function for such payouts, and not the error of the request.
+
 ```json
 {
   "payments": {"sapling": [], "orchard": [], "ironwood": [60, 0]},

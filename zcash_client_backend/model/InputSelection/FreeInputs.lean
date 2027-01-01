@@ -164,11 +164,9 @@ theorem KeepsModeAndFee.modeFee_trial {P : Proposal} (hk : sc.KeepsModeAndFee a 
           (Candidate.ofNotes notes a.outputs).counts := by
   have hjn : j ≤ s.length := Nat.le_trans hjk (freeCount_le ..)
   refine ⟨hjn, ?_⟩
-  have hkF := sameModeFee_freeCount_of_pos (Nat.lt_of_lt_of_le hj1 hjk)
-  obtain ⟨_, hFle⟩ := (sc.sameModeFee_eq_true_iff ..).mp hkF
-  have h0 := (sc.sameModeFee_zero_iff a m _ P.candidate.counts s.cls).mpr ⟨hk.modeFee_eq, hFle⟩
-  obtain ⟨hfee, _⟩ := (sc.sameModeFee_eq_true_iff ..).mp
-    ((sameModeFee_iff_le_freeCount h0 hjn).mpr hjk)
+  obtain ⟨hfee, _⟩ := (passesFeeTest_iff_modeFeeUnder_eq
+    (Nat.le_of_eq hk.modeFee_eq.symm) s.cls j).mp
+    ((passesFeeTest_iff_le_freeCount (fun h => absurd h (Nat.ne_of_gt hj1)) hjn).mpr hjk)
   rw [ClassInputs.counts_add (hs.take j), ClassInputs.cls_take,
     ClassInputs.length_take_of_le hjn]
   exact hfee

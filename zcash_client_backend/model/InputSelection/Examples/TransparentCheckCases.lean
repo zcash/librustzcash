@@ -8,7 +8,8 @@ import InputSelection.Examples.RequestFixtures
 # Examples for the checks about transparent outputs and transparent sources
 
 The checks of a request about the relay dust threshold, coinbase outputs and ephemeral receivers,
-with their errors, and the order of the seven checks:
+with their errors, and the order of the checks after the first, which is the check that the request
+pays something:
 
 * the boundary of the relay dust threshold for a P2PKH output, for a post-quantum output and for the
   ephemeral output of a ZIP 320 payment, for every dust action;
@@ -19,7 +20,7 @@ with their errors, and the order of the seven checks:
   of a request that names one ephemeral receiver, with coinbase outputs as its only permitted
   transparent sources and without a permitted transparent input class;
 * a request in which given checks fail (`failing`): the checks that fail when each error is the
-  first, and the two checks of each adjacent pair of the order.
+  first, and the two checks of each adjacent pair among the seven checks after the first.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -80,8 +81,9 @@ example :
       transparentPayments := [⟨25_000, p2pkhOutputSize⟩, ⟨53, p2pkhOutputSize⟩] } }.checkError? =
       some .payoutBelowRelayDust :=
   (SearchContext.checkError?_eq_payoutBelowRelayDust_iff _).mpr
-    ⟨by decide, by decide, by decide, (SearchContext.not_payoutsAboveRelayDust_iff _).mpr
-      ⟨⟨53, p2pkhOutputSize⟩, by decide, by decide⟩⟩
+    ⟨by decide, by decide, by decide, by decide,
+      (SearchContext.not_payoutsAboveRelayDust_iff _).mpr
+        ⟨⟨53, p2pkhOutputSize⟩, by decide, by decide⟩⟩
 
 /-! ## Coinbase outputs as the only sources -/
 
@@ -131,7 +133,7 @@ example (pools : PoolSet) (sources : TransparentSources)
     (∀ t, sources.permitted t = true → t.coinbase = true) ∧
       ∀ x, (sourcesSearch twoTransparentPayments pools sources).requestPools x = false :=
   ((SearchContext.not_notOnlyCoinbase_iff _).mp
-    ((SearchContext.checkError?_eq_onlyCoinbaseSources_iff _).mp h).2.2.2.2).2.2
+    ((SearchContext.checkError?_eq_onlyCoinbaseSources_iff _).mp h).2.2.2.2.2).2.2
 
 /-- The transparent source classes of a request that permits P2PKH outputs with both coinbase
 statuses. With transparent payments, the class of the coinbase outputs is no source class. With a
@@ -229,12 +231,13 @@ example (modes : AttemptKind → SourceSummary → List ChangeMode) (lists : Sea
     ({ receiverAloneSearch with
       listedModes := modes }).runRequest lists = .error .noPotentialChangeMode :=
   have h : let sc := receiverAloneSearch
-      sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
-        sc.PayoutsAboveRelayDust ∧ sc.NotOnlyCoinbase ∧ sc.EphemeralAlone := by
+      sc.PaysSomething ∧ sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧
+        sc.RequiredBundlesUsable ∧ sc.PayoutsAboveRelayDust ∧ sc.NotOnlyCoinbase ∧
+        sc.EphemeralAlone := by
     decide
   SearchContext.runRequest_of_checkError?_eq_some
     ((SearchContext.checkError?_eq_noPotentialChangeMode_iff _).mpr
-      ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2,
+      ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
         SearchContext.not_hasPotentialChangeMode_of_no_source (fun _ => rfl) fun _ => rfl⟩) lists
 
 /-- The conditions of the failed check for every request, by
@@ -244,13 +247,15 @@ ephemeral receiver. -/
 example (sc : SearchContext) (h : sc.checkError? = some .ephemeralWithOtherReceiver) :
     1 ≤ sc.transparentSources.ephemeralReceivers :=
   ((SearchContext.not_ephemeralAlone_iff sc).mp
-    ((SearchContext.checkError?_eq_ephemeralWithOtherReceiver_iff sc).mp h).2.2.2.2.2).1
+    ((SearchContext.checkError?_eq_ephemeralWithOtherReceiver_iff sc).mp h).2.2.2.2.2.2).1
 
 /-! ## The order of the checks -/
 
-/-- The errors of the seven checks, in the order in which the wallet makes the checks. The error of
-the closed value pools holds Sapling, the error of the payments holds Ironwood, and the error of the
-required bundles holds Orchard. -/
+/-- The errors of the seven checks after the check that the request pays something, in the order in
+which the wallet makes the checks. A request that pays nothing has no payment, so the checks of the
+payments cannot fail together with that first check. The error of the closed value pools holds
+Sapling, the error of the payments holds Ironwood, and the error of the required bundles holds
+Orchard. -/
 def errorsInOrder : List RequestError :=
   [.closedPoolPayment .sapling, .paymentPoolNotUsable .ironwood, .requiredBundleNotUsable .orchard,
     .payoutBelowRelayDust, .onlyCoinbaseSources, .ephemeralWithOtherReceiver,
@@ -289,16 +294,16 @@ def failing (errors : List RequestError) : SearchContext :=
     listedModes := fun k src =>
       if .noPotentialChangeMode ∈ errors then [] else requestSearch.listedModes k src }
 
-/-- When no check fails, there is no error. Each of the seven errors is the error of the first check
-that fails for some request. -/
+/-- When no check fails, there is no error. Each of the errors of `errorsInOrder` is the error of
+the first check that fails for some request. -/
 example :
     (failing []).checkError? = none ∧
       ∀ e ∈ errorsInOrder, (failing [e]).checkError? = some e := by
   decide
 
-/-- Whether each of the seven checks passes, in the order in which the wallet makes the checks. The
-argument `sc` is the fixed context. The result has `true` for a check that passes, and `false` for a
-check that fails. -/
+/-- Whether each of the seven checks after the check that the request pays something passes, in the
+order in which the wallet makes the checks. The argument `sc` is the fixed context. The result has
+`true` for a check that passes, and `false` for a check that fails. -/
 def passed (sc : SearchContext) : List Bool :=
   [decide sc.NoClosedPoolPayment, decide sc.PaymentPoolsUsable, decide sc.RequiredBundlesUsable,
     decide sc.PayoutsAboveRelayDust, decide sc.NotOnlyCoinbase, decide sc.EphemeralAlone,
@@ -320,8 +325,8 @@ example :
   decide
 
 /-- The checks that fail in the request `failing [pair.1, pair.2]`, for each adjacent pair `pair` of
-the order: both checks of the pair. With the check of the coinbase outputs, the check of the change
-modes fails too. -/
+`errorsInOrder`: both checks of the pair. With the check of the coinbase outputs, the check of the
+change modes fails too. -/
 example :
     (errorsInOrder.zip errorsInOrder.tail).map
         (fun pair => passed (failing [pair.1, pair.2])) =
@@ -333,8 +338,8 @@ example :
         [true, true, true, true, true, false, false]] := by
   decide
 
-/-- For each adjacent pair of the order, the error is that of the first check of the pair, and the
-function for a request returns it. -/
+/-- For each adjacent pair of `errorsInOrder`, the error is that of the first check of the pair, and
+the function for a request returns it. -/
 example :
     ∀ pair ∈ errorsInOrder.zip errorsInOrder.tail,
       (failing [pair.1, pair.2]).checkError? = some pair.1 ∧

@@ -2549,24 +2549,29 @@ no potential attempt has a transparent class (`SearchContext.potentialAttempts_o
 
 ### Checks of a request
 
-The facts about the fixed context that the wallet checks before the search, after it routes each
-payment to a value pool or to a transparent output, in order: no value pool in the first or the
-second stage of closure holds a payment, also none of the value zero
-(`SearchContext.NoClosedPoolPayment`); every value pool that holds a payment is usable
-(`SearchContext.PaymentPoolsUsable`); every value pool whose bundle the padding of the caller
-requires is usable (`SearchContext.RequiredBundlesUsable`); each transparent output that the request
-fixes is worth at least its relay dust threshold (`SearchContext.PayoutsAboveRelayDust`); coinbase
-outputs are not the only sources of a request with a transparent output among its payouts or with
-the policy `requireTransparentChange` (`SearchContext.NotOnlyCoinbase`); a request that names an
-ephemeral receiver names no other transparent receiver (`SearchContext.EphemeralAlone`); and the
-change strategy lists a change mode for some potential attempt
-(`SearchContext.HasPotentialChangeMode`).
+The facts about the fixed context that the wallet checks before the search, in order: the request
+pays something (`SearchContext.PaysSomething`); no value pool in the first or the second stage of
+closure holds a payment, also none of the value zero (`SearchContext.NoClosedPoolPayment`); every
+value pool that holds a payment is usable (`SearchContext.PaymentPoolsUsable`); every value pool
+whose bundle the padding of the caller requires is usable (`SearchContext.RequiredBundlesUsable`);
+each transparent output that the request fixes is worth at least its relay dust threshold
+(`SearchContext.PayoutsAboveRelayDust`); coinbase outputs are not the only sources of a request with
+a transparent output among its payouts or with the policy `requireTransparentChange`
+(`SearchContext.NotOnlyCoinbase`); a request that names an ephemeral receiver names no other
+transparent receiver (`SearchContext.EphemeralAlone`); and the change strategy lists a change mode
+for some potential attempt (`SearchContext.HasPotentialChangeMode`).
+
+A payment request pays nothing when it has no payout and its ZIP 233 amount is 0
+(`Payouts.paysNothing`). A payment of the value zero is a payout. The wallet makes the check that
+the request pays something before it routes each payment to a value pool or to a transparent output,
+and the other checks after the routing. An all-funds request does not have the first check.
 
 The error of the first check that fails is `SearchContext.checkError?`. The check of the required
 bundles depends on the padding of a value pool only when a builder takes a padding argument for the
-style of its bundle. The guarantees and the attempts do not imply this check, nor the three checks
-after it. The three checks do not depend on the notes or on the transparent outputs that the wallet
-holds. The last check depends on no cap of a transparent input class.
+style of its bundle. The guarantees and the attempts do not imply this check, nor the first check,
+nor the three checks after that of the required bundles. These three checks do not depend on the
+notes or on the transparent outputs that the wallet holds. The last check depends on no cap of a
+transparent input class.
 
 A request without a value pool and without a transparent source class has no potential attempt, so
 it fails the last check (`SearchContext.not_hasPotentialChangeMode_of_no_source`). For the lists of
@@ -2574,30 +2579,32 @@ a change strategy and a request without a change memo, no list is empty, so the 
 exactly when the request has a potential attempt
 (`SearchContext.hasPotentialChangeMode_withStrategy_iff`).
 
-The model has the first transaction of a ZIP 320 payment alone, and no transaction version. The
-first two checks are facts of the guarantees of the rule context of each kind of attempt. These two
-checks pass for the payments that the wallet routed: the wallet routes a payment only to a
-transparent output, or to a value pool that is usable and in neither the first nor the second stage
-of closure.
+The model has the first transaction of a ZIP 320 payment alone, and no transaction version. The two
+checks of the payments in the value pools are facts of the guarantees of the rule context of each
+kind of attempt. These two checks pass for the payments that the wallet routed: the wallet routes a
+payment only to a transparent output, or to a value pool that is usable and in neither the first nor
+the second stage of closure.
 
 The model has no routing and takes the payouts as given. The definitions of the checks apply to
-every fixed context, also to one that the routing does not produce, for which the first two checks
-can fail.
+every fixed context, also to one that the routing does not produce, for which these two checks can
+fail.
 
 ### Error of a request
 
 A failed check of a request, a failed test of the range, or a selection of an all-funds request that
 is too large (`RequestError`). The last one holds a number and the work limit of the wallet
-(`RequestError.selectionTooLarge`), and a payment never has it. Three errors hold a value pool, the
-first in the pool order that fails the check: a value pool in the first or the second stage of
+(`RequestError.selectionTooLarge`), and a payment never has it. An all-funds request never has the
+error of a request that pays nothing (`RequestError.paysNothing`). Three errors hold a value pool,
+the first in the pool order that fails the check: a value pool in the first or the second stage of
 closure that holds a payment (`RequestError.closedPoolPayment`), a value pool that holds a payment
 and is not usable (`RequestError.paymentPoolNotUsable`), and a value pool whose bundle the padding
 of the caller requires and that is not usable (`RequestError.requiredBundleNotUsable`).
 
-A payment of the value zero counts as a payment. The first two of these errors do not occur for the
-payments that the wallet routed (see "[Checks of a request](#checks-of-a-request)"). When the wallet
-cannot route a payment, the request fails with an error of the routing. An error of the routing can
-hold the position of the payment in the request.
+A payment of the value zero counts as a payment. The errors of a payment in a closed value pool and
+in a value pool that is not usable do not occur for the payments that the wallet routed (see
+"[Checks of a request](#checks-of-a-request)"). When the wallet cannot route a payment, the request
+fails with an error of the routing. An error of the routing can hold the position of the payment in
+the request.
 
 The model has no error of the routing and no position of a payment, so no error of the model holds
 such a position. The other errors of a request hold no value, among them those of the three checks
@@ -2815,9 +2822,9 @@ When storage gives no answer to the wallet, the change mode and the balance are 
 ### Free input
 
 A dust note or an uneconomic output that the wallet spends in addition to the inputs of the result,
-where the mode fee with the spend is the mode fee without it. For a payment, its value goes to the
-change, and the wallet adds no free input to a proposal without a change output. For an all-funds
-request, its value goes to the residual output, with or without a change output.
+where the mode fee with the spend is at most the mode fee without it. For a payment, its value goes
+to the change, and the wallet adds no free input to a proposal without a change output. For an
+all-funds request, its value goes to the residual output, with or without a change output.
 
 For such a request, the lock classes are all lock classes of the policy together, and there is no
 search and no attempt of a search. A free input is not an eligible note and not an eligible output.
@@ -2901,10 +2908,16 @@ inputs, in the pool order, and then the free outputs of each source class of the
 ### Number of further spends
 
 For the inputs of a step and the proposal that the wallet has kept: the greatest number, up to the
-number of the inputs, for which the mode fee with that many further spends in their input class is
-the mode fee of the unswept proposal (`SearchContext.freeCount`, `SearchContext.sameModeFee`). The
-numbers of further spends whose mode fee is the mode fee of the unswept proposal are the numbers
-from 0 to that number.
+number of the inputs, for which that many further spends in their input class pass the fee test
+(`SearchContext.freeCount`, `SearchContext.passesFeeTest`). A number passes when the fee rule
+returns a mode fee for it, and that mode fee is at most the mode fee of the unswept proposal
+(`AdmitsFee`). Of the numbers from 1 to the number of the inputs, those up to that greatest number
+pass (`SearchContext.passesFeeTest_iff_le_freeCount`). The number 0 passes when the fee rule returns
+such a mode fee without a further spend.
+
+The mode fee of the model does not fall with further spends. So the mode fee with each number that
+passes is the mode fee of the unswept proposal, and that mode fee is an amount
+(`SearchContext.passesFeeTest_iff_modeFeeUnder_eq`).
 
 ### Proposal
 

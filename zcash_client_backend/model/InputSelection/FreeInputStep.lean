@@ -9,11 +9,11 @@ import InputSelection.DownwardSearch
 
 After the search has a result, the wallet chooses the change mode of the unswept proposal. It then
 adds free inputs. A free input is a dust note or an uneconomic transparent output that the wallet
-spends in addition to the inputs of the result, where the mode fee with the spend is the mode fee
-without it. For a payment, its value goes to the change. This module defines the work of the wallet
-for the inputs of one input class (`ClassInputs`). The tests of a candidate with further inputs are
-in the module `FurtherTests`, the transparent outputs among which the wallet looks for free inputs
-are in the module `FreeOutputs`, and the procedure is in the module `FreeInputs`.
+spends in addition to the inputs of the result, where the mode fee with the spend is at most the
+mode fee without it. For a payment, its value goes to the change. This module defines the work of
+the wallet for the inputs of one input class (`ClassInputs`). The tests of a candidate with further
+inputs are in the module `FurtherTests`, the transparent outputs among which the wallet looks for
+free inputs are in the module `FreeOutputs`, and the procedure is in the module `FreeInputs`.
 
 The wallet keeps fixed, for the whole procedure, the change mode `m` of the unswept proposal, the
 mode fee `F` of `m` for the spend counts of the candidate of the result (the mode fee of the unswept
@@ -22,6 +22,8 @@ and of the step. For a payment, the wallet applies the tests of a candidate with
 the fee that the unswept proposal pays is the bound on the fee of every candidate with free inputs.
 This module defines:
 
+* the fee test (`AdmitsFee`): a mode fee with free inputs passes it when it is at most `F`;
+
 * the value pools in which the wallet looks for free inputs (`SearchContext.searchesFreeNotes`),
   their dust notes (`SearchContext.dustIn`), and the list of the free inputs of each value pool
   (`SearchContext.freeNoteLists`): its dust notes, when the wallet looks for free inputs in it, and
@@ -29,9 +31,9 @@ This module defines:
 * the inputs of the steps of the procedure, in order (`SearchContext.stepInputs`): the dust notes of
   each value pool in which the wallet looks for free inputs, and then the free outputs of each
   source class of the request, in order (`SearchContext.orderedSourceClasses`);
-* whether the mode fee with a number of further spends in an input class is the mode fee of the
-  unswept proposal (`SearchContext.sameModeFee`), and the greatest such number, up to the number of
-  the inputs of the step (`SearchContext.freeCount`);
+* whether a number of further spends in an input class passes the fee test
+  (`SearchContext.passesFeeTest`), and the greatest such number, up to the number of the inputs of
+  the step (`SearchContext.freeCount`);
 * the test of a new candidate for a payment (`SearchContext.freeInputBalance?`): the candidate
   passes the tests of a candidate with further inputs, and pays at most the fee of the unswept
   proposal (`TransactionBalance.PaysAtMost`);
@@ -49,11 +51,18 @@ The module holds these theorems:
   note of the view (`SearchContext.mem_dust_of_mem_freeNoteLists`), and eligible notes of the value
   pool followed by first free notes have distinct positions
   (`SearchContext.distinctPositions_append_take_freeNoteLists`);
-* the counts of further spends with the mode fee of the unswept proposal are the counts from 0 to
-  `SearchContext.freeCount` (`SearchContext.sameModeFee_iff_le_freeCount`). That number is at most
-  the number of the inputs (`SearchContext.freeCount_le`), and it is 0 when the mode fee with one
-  further spend is not the mode fee of the unswept proposal
-  (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`);
+* of the counts from 1 to the number of the inputs of the step, those up to
+  `SearchContext.freeCount` pass the fee test, and no other does
+  (`SearchContext.passesFeeTest_iff_le_freeCount`), because fewer further spends pass it too
+  (`SearchContext.passesFeeTest_of_le`). The count 0 passes when the checked mode fee without a
+  further spend holds an amount of at most `F`. So the wallet makes no fee test for the counts below
+  `SearchContext.freeCount`. That number is at most the number of the inputs
+  (`SearchContext.freeCount_le`), and it is 0 when one further spend does not pass the fee test
+  (`SearchContext.freeCount_eq_zero_of_passesFeeTest_one`);
+* let the mode fee of the proposal that the wallet has kept be at least `F`. In every step of the
+  procedure the two are equal. Then a count passes the fee test exactly when the mode fee with it is
+  `F`, and `F` is an amount (`SearchContext.passesFeeTest_iff_modeFeeUnder_eq`): the mode fee of the
+  model does not fall with further spends;
 * the test for a payment returns a balance exactly when the candidate passes the tests with the
   balance and the balance pays at most the fee (`SearchContext.freeInputBalance?_eq_some_iff`);
 * in the step, the wallet keeps the greatest count from 1 to `SearchContext.freeCount` for whose new
@@ -66,6 +75,20 @@ kind of transparent output.
 -/
 
 namespace InputSelection
+
+/-- The fee test for free inputs. The argument `F` is the mode fee of the unswept proposal, which
+has no free input, and `F'` is the mode fee of a new candidate with free inputs. The wallet admits a
+number of free inputs only when the proposition holds: `F' ≤ F`. -/
+def AdmitsFee (F F' : Nat) : Prop :=
+  F' ≤ F
+
+/-- `AdmitsFee` is decidable. -/
+instance (F F' : Nat) : Decidable (AdmitsFee F F') :=
+  inferInstanceAs (Decidable (F' ≤ F))
+
+/-- The mode fee without free inputs passes the fee test. -/
+theorem AdmitsFee.refl (F : Nat) : AdmitsFee F F :=
+  Nat.le_refl F
 
 /-- A test of a new candidate with free inputs. The value of a test for the notes and the
 transparent inputs of the new candidate is the balance with which the wallet keeps the candidate, or
@@ -234,124 +257,114 @@ def stepInputs (sc : SearchContext) (lists : SearchLists) (a : Attempt) (m : Cha
   ((Pool.all.filter (sc.searchesFreeNotes a m)).map fun x => .notes x (sc.dustIn lists a x)) ++
     sc.orderedSourceClasses.map fun t => .outputs t (sc.freeOutputsIn lists a t)
 
-/-! ## The number of further spends with the mode fee of the unswept proposal -/
+/-! ## The fee test and the number of further spends that pass it -/
 
-/-- Whether the mode fee with `j` further spends in an input class is the mode fee of the unswept
-proposal. The argument `sc` is the fixed context, `a` is the attempt of the result, `m` is the
-change mode of the unswept proposal, `F` is the mode fee of `m` for the spend counts of the
-candidate of the result, `counts` is the spend counts of the proposal that the wallet has kept, `k`
-is the input class, and `j` is the number of further spends. The result is `true` when the checked
-mode fee of `m` for the spend counts `counts.addMany k j` holds an amount with the value `F`. For a
-number of spends for which the fee rule returns an error, the result is `false`. The spend counts
-hold all inputs of the candidate together. So under a ZIP 317 rule the logical actions of the
-transparent inputs are the sum of the weighted bytes of all of them, rounded once. -/
-def sameModeFee (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat) (counts : SpendCounts)
-    (k : InputClass) (j : Nat) : Bool :=
-  decide ((sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m
-    (counts.addMany k j)).map Zatoshis.val = some F)
+/-- Whether the mode fee with `j` further spends in an input class passes the fee test. The argument
+`sc` is the fixed context, `a` is the attempt of the result, `m` is the change mode of the unswept
+proposal, `F` is the mode fee of `m` for the spend counts of the candidate of the result, `counts`
+is the spend counts of the proposal that the wallet has kept, `k` is the input class, and `j` is the
+number of further spends. The result is `true` when the checked mode fee of `m` for the spend counts
+`counts.addMany k j` holds an amount that passes the fee test for `F` (`AdmitsFee`). For a number of
+spends for which the fee rule returns an error, the result is `false`. The spend counts hold all
+inputs of the candidate together. So under a ZIP 317 rule the logical actions of the transparent
+inputs are the sum of the weighted bytes of all of them, rounded once. -/
+def passesFeeTest (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
+    (counts : SpendCounts) (k : InputClass) (j : Nat) : Bool :=
+  (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m (counts.addMany k j)).any
+    fun fee => decide (AdmitsFee F fee.val)
 
-/-- The mode fee with `j` further spends is the mode fee of the unswept proposal exactly when it is
-`F` and `F` is at most `MAX_MONEY`. -/
-theorem sameModeFee_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
+/-- The number `j` of further spends passes the fee test exactly when the mode fee with them
+satisfies `AdmitsFee F` and is at most `MAX_MONEY`. -/
+theorem passesFeeTest_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
     (counts : SpendCounts) (k : InputClass) (j : Nat) :
-    sc.sameModeFee a m F counts k j = true ↔
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (counts.addMany k j) = F ∧
-        F ≤ MAX_MONEY := by
-  rw [sameModeFee, decide_eq_true_iff, LayoutContext.modeFeeUnder?]
+    sc.passesFeeTest a m F counts k j = true ↔
+      AdmitsFee F
+          (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (counts.addMany k j)) ∧
+        sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (counts.addMany k j) ≤
+          MAX_MONEY := by
+  rw [passesFeeTest, LayoutContext.modeFeeUnder?]
   by_cases hle : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
       (counts.addMany k j) ≤ MAX_MONEY
-  · rw [Zatoshis.ofNat?_of_le hle, Option.map_some, Option.some.injEq]
-    constructor
-    · intro h
-      exact ⟨h, by rw [← h]; exact hle⟩
-    · intro ⟨h, _⟩
-      exact h
-  · rw [(Zatoshis.ofNat?_eq_none_iff _).mpr (Nat.lt_of_not_le hle), Option.map_none]
-    constructor
-    · intro h
-      nomatch h
-    · intro ⟨h, hF⟩
-      rw [h] at hle
-      exact absurd hF hle
+  · rw [Zatoshis.ofNat?_of_le hle, Option.any_some, decide_eq_true_iff]
+    exact (and_iff_left hle).symm
+  · rw [(Zatoshis.ofNat?_eq_none_iff _).mpr (Nat.lt_of_not_le hle), Option.any_none]
+    exact iff_of_false Bool.false_ne_true fun h => hle h.2
 
-/-- Fewer further spends. Let the mode fee with 0 further spends and with `j` further spends be the
-mode fee of the unswept proposal. Then the mode fee with every number `i ≤ j` of further spends is
-the mode fee of the unswept proposal. The proof uses that the mode fee of the model, a natural
-number, does not fall when the counts grow, and that the fee rule returns an error exactly when the
-mode fee exceeds `MAX_MONEY`; both hold for the two fee rules of the model. -/
-theorem sameModeFee_of_le {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
-    {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true) {i j : Nat} (hij : i ≤ j)
-    (hj : sc.sameModeFee a m F counts k j = true) : sc.sameModeFee a m F counts k i = true := by
-  obtain ⟨hf0, hF⟩ := (sc.sameModeFee_eq_true_iff a m F counts k 0).mp h0
-  obtain ⟨hfj, _⟩ := (sc.sameModeFee_eq_true_iff a m F counts k j).mp hj
-  have hlo := LayoutContext.modeFeeUnder_le_of_counts_le
-    (counts.addMany_le_addMany k (Nat.zero_le i)) sc.layout sc.feeRule (sc.attemptContext a) m
-  have hhi := LayoutContext.modeFeeUnder_le_of_counts_le
+/-- Fewer further spends. If `j` further spends pass the fee test, then every number `i ≤ j` of
+further spends passes it. The mode fee of the model, a natural number, does not fall when the counts
+grow (`LayoutContext.modeFeeUnder_le_of_counts_le`), also with the first input of the class. The fee
+rule returns an error exactly when the mode fee exceeds `MAX_MONEY`. Both facts hold for the two fee
+rules of the model. -/
+theorem passesFeeTest_of_le {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
+    {k : InputClass} {i j : Nat} (hij : i ≤ j) (hj : sc.passesFeeTest a m F counts k j = true) :
+    sc.passesFeeTest a m F counts k i = true := by
+  obtain ⟨hF, hmax⟩ := (sc.passesFeeTest_eq_true_iff a m F counts k j).mp hj
+  have hle := LayoutContext.modeFeeUnder_le_of_counts_le
     (counts.addMany_le_addMany k hij) sc.layout sc.feeRule (sc.attemptContext a) m
-  exact (sc.sameModeFee_eq_true_iff a m F counts k i).mpr ⟨by omega, hF⟩
+  exact (sc.passesFeeTest_eq_true_iff a m F counts k i).mpr
+    ⟨Nat.le_trans hle hF, Nat.le_trans hle hmax⟩
 
-/-- The mode fee with no further spend is the mode fee of the unswept proposal exactly when the mode
-fee of `m` for `counts` is `F` and `F` is at most `MAX_MONEY`. -/
-theorem sameModeFee_zero_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
-    (counts : SpendCounts) (k : InputClass) :
-    sc.sameModeFee a m F counts k 0 = true ↔
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m counts = F ∧ F ≤ MAX_MONEY := by
-  rw [sameModeFee_eq_true_iff, SpendCounts.addMany_zero]
+/-- A number of further spends that passes the fee test leaves the mode fee equal to `F`. Let `F` be
+at most the mode fee of `m` for `counts`. In every step of the procedure the two are equal
+(`SearchContext.KeepsModeAndFee.modeFee_eq`). Then `j` further spends pass the fee test exactly when
+the mode fee with them is `F` and `F` is at most `MAX_MONEY`: the mode fee does not fall with
+further spends, so it is at most `F` only when it is `F`. -/
+theorem passesFeeTest_iff_modeFeeUnder_eq {a : Attempt} {m : ChangeMode} {F : Nat}
+    {counts : SpendCounts}
+    (hF : F ≤ sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m counts) (k : InputClass)
+    (j : Nat) :
+    sc.passesFeeTest a m F counts k j = true ↔
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (counts.addMany k j) = F ∧
+        F ≤ MAX_MONEY := by
+  rw [passesFeeTest_eq_true_iff]
+  have hle := LayoutContext.modeFeeUnder_le_of_counts_le
+    (counts.addMany_le_addMany k (Nat.zero_le j)) sc.layout sc.feeRule (sc.attemptContext a) m
+  rw [SpendCounts.addMany_zero] at hle
+  constructor
+  · intro ⟨hadmits, hmax⟩
+    have hge := Nat.le_trans hF hle
+    exact ⟨Nat.le_antisymm hadmits hge, Nat.le_trans hge hmax⟩
+  · intro ⟨heq, hmax⟩
+    rw [heq]
+    exact ⟨AdmitsFee.refl F, hmax⟩
 
-/-- The greatest number of further spends in an input class with the mode fee of the unswept
-proposal. The argument `sc` is the fixed context, `a` is the attempt of the result, `m` is the
-change mode of the unswept proposal, `F` is the mode fee of `m` for the spend counts of the
-candidate of the result, `counts` is the spend counts of the proposal that the wallet has kept, `k`
-is the input class, and `n` is the number of the inputs of the step. The result is the greatest
-count `j` from 1 to `n` for which the mode fee with `j` further spends in `k` is the mode fee of the
-unswept proposal (`SearchContext.sameModeFee`), and 0 when no such count exists. -/
+/-- The greatest number of further spends in an input class that passes the fee test. The argument
+`sc` is the fixed context, `a` is the attempt of the result, `m` is the change mode of the unswept
+proposal, `F` is the mode fee of `m` for the spend counts of the candidate of the result, `counts`
+is the spend counts of the proposal that the wallet has kept, `k` is the input class, and `n` is the
+number of the inputs of the step. The result is the greatest count `j` from 1 to `n` for which `j`
+further spends in `k` pass the fee test (`SearchContext.passesFeeTest`), and 0 when no such count
+exists. -/
 def freeCount (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat) (counts : SpendCounts)
     (k : InputClass) (n : Nat) : Nat :=
-  DownwardSearch.greatest (sc.sameModeFee a m F counts k) n
+  DownwardSearch.greatest (sc.passesFeeTest a m F counts k) n
 
 /-- The number of further spends is at most the number `n` of the inputs of the step. -/
 theorem freeCount_le (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
     (counts : SpendCounts) (k : InputClass) (n : Nat) : sc.freeCount a m F counts k n ≤ n :=
   DownwardSearch.greatest_le _ n
 
-/-- The counts of further spends with the mode fee of the unswept proposal are the counts from 0 to
-the greatest one. Let the mode fee with 0 further spends be the mode fee of the unswept proposal.
-Then, for every count `j` up to `n`, the mode fee with `j` further spends is the mode fee of the
-unswept proposal exactly when `j` is at most `sc.freeCount a m F counts k n`. -/
-theorem sameModeFee_iff_le_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
-    {k : InputClass} {n : Nat} (h0 : sc.sameModeFee a m F counts k 0 = true) {j : Nat}
-    (hj : j ≤ n) :
-    sc.sameModeFee a m F counts k j = true ↔ j ≤ sc.freeCount a m F counts k n :=
-  DownwardSearch.eq_true_iff_le_greatest (fun _ _ hij h => sameModeFee_of_le h0 hij h)
-    (fun _ => h0) hj
+/-- The counts of further spends that pass the fee test, among the counts from 1 to `n`, are those
+up to the greatest one. For every count `j` up to `n`, `j` further spends pass the fee test exactly
+when `j` is at most `sc.freeCount a m F counts k n`. For `j = 0`, let 0 further spends pass: the
+mode fee for `counts` is at most `F`, and is an amount. -/
+theorem passesFeeTest_iff_le_freeCount {a : Attempt} {m : ChangeMode} {F : Nat}
+    {counts : SpendCounts} {k : InputClass} {n j : Nat}
+    (h0 : j = 0 → sc.passesFeeTest a m F counts k 0 = true) (hj : j ≤ n) :
+    sc.passesFeeTest a m F counts k j = true ↔ j ≤ sc.freeCount a m F counts k n :=
+  DownwardSearch.eq_true_iff_le_greatest (fun _ _ hij h => passesFeeTest_of_le hij h) h0 hj
 
-/-- With the greatest number of further spends, when it is positive, the mode fee is the mode fee of
-the unswept proposal. -/
-theorem sameModeFee_freeCount_of_pos {a : Attempt} {m : ChangeMode} {F : Nat}
-    {counts : SpendCounts} {k : InputClass} {n : Nat} (hpos : 0 < sc.freeCount a m F counts k n) :
-    sc.sameModeFee a m F counts k (sc.freeCount a m F counts k n) = true :=
-  DownwardSearch.greatest_spec_of_pos hpos
-
-/-- With the greatest number of further spends, the mode fee is the mode fee of the unswept
-proposal, when it is with 0 further spends. -/
-theorem sameModeFee_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
-    {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true) (n : Nat) :
-    sc.sameModeFee a m F counts k (sc.freeCount a m F counts k n) = true :=
-  DownwardSearch.greatest_spec h0 n
-
-/-- The number of further spends is 0 when the mode fee with one further spend is not the mode fee
-of the unswept proposal. Let the mode fee with 0 further spends in the input class `k` be the mode
-fee of the unswept proposal, and let the mode fee with one further spend not be: the mode fee rises,
-or the fee rule returns an error. Then `sc.freeCount a m F counts k n` is 0, for every `n`. -/
-theorem freeCount_eq_zero_of_sameModeFee_one {a : Attempt} {m : ChangeMode} {F : Nat}
-    {counts : SpendCounts} {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true)
-    (h1 : sc.sameModeFee a m F counts k 1 = false) (n : Nat) :
-    sc.freeCount a m F counts k n = 0 := by
+/-- The number of further spends is 0 when one further spend does not pass the fee test: the mode
+fee with it is more than `F`, or the fee rule returns an error. Then `sc.freeCount a m F counts k n`
+is 0, for every `n`. -/
+theorem freeCount_eq_zero_of_passesFeeTest_one {a : Attempt} {m : ChangeMode} {F : Nat}
+    {counts : SpendCounts} {k : InputClass} (h1 : sc.passesFeeTest a m F counts k 1 = false)
+    (n : Nat) : sc.freeCount a m F counts k n = 0 := by
   cases Nat.eq_zero_or_pos (sc.freeCount a m F counts k n) with
   | inl hz => exact hz
   | inr hpos =>
-    have hk := sameModeFee_freeCount_of_pos hpos
-    rw [sameModeFee_of_le h0 (Nat.succ_le_of_lt hpos) hk] at h1
+    rw [passesFeeTest_of_le (Nat.succ_le_of_lt hpos)
+      (DownwardSearch.greatest_spec_of_pos hpos)] at h1
     nomatch h1
 
 /-! ## The step of one input class -/

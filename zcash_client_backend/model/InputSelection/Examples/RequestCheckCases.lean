@@ -8,12 +8,12 @@ import InputSelection.Examples.Fixtures
 The check of a request that every value pool whose bundle the padding of the caller requires is
 usable (`SearchContext.RequiredBundlesUsable`), and its error
 (`RequestError.requiredBundleNotUsable`). The module also has examples of the errors of the two
-checks before it, for a payment in a closed value pool (`RequestError.closedPoolPayment`) and in a
-value pool that is not usable (`RequestError.paymentPoolNotUsable`), with the value pool that each
-error holds. The wallet routes no payment to a value pool of either kind, so the routing does not
-produce the fixed contexts of the examples of these two errors. The examples use the fixed context
-`requestSearch` of the module `Fixtures`, with other paddings, payouts, closure states and usable
-value pools:
+checks about the payments in the value pools, which come before it, for a payment in a closed value
+pool (`RequestError.closedPoolPayment`) and in a value pool that is not usable
+(`RequestError.paymentPoolNotUsable`), with the value pool that each error holds. The wallet routes
+no payment to a value pool of either kind, so the routing does not produce the fixed contexts of the
+examples of these two errors. The examples use the fixed context `requestSearch` of the module
+`Fixtures`, with other paddings, payouts, closure states and usable value pools:
 
 * two value pools fail the check, and the error holds the first in the pool order;
 * the check and the check of the change modes both fail, and the error of the check of the required
@@ -132,10 +132,11 @@ value pools open. -/
 def firstStageIn (pools : PoolSet) : PoolClosures :=
   fun x => if pools x then .firstStage else .notClosed
 
-/-- The check of the closed value pools comes first, also when its value pool comes later in the
-pool order. Sapling holds a payment, is open and is not usable. Ironwood holds a payment, is usable
-and is in the first stage of closure. The error is that of the closed value pools, with Ironwood.
-With Ironwood open, the error is that of the usable value pools, with Sapling. -/
+/-- The check of the closed value pools comes before that of the usable value pools, also when its
+value pool comes later in the pool order. Sapling holds a payment, is open and is not usable.
+Ironwood holds a payment, is usable and is in the first stage of closure. The error is that of the
+closed value pools, with Ironwood. With Ironwood open, the error is that of the usable value pools,
+with Sapling. -/
 example :
     let payments : Pool → List Nat := fun | .sapling => [1_000] | .ironwood => [40_000] | _ => []
     (paymentsIn payments (firstStageIn (.single .ironwood)) orchardAndIronwood).checkError? =
@@ -170,14 +171,17 @@ example :
 
 /-- The three checks with a value pool in their errors, in their order. The first request fails all
 three checks, and each further request is that request without the payments in the value pool of the
-error before. The padding requires the bundle of Orchard, which is not usable. Sapling is in the
-first stage of closure, and Ironwood is not usable. With payments in Sapling and Ironwood, the error
-is that of the closed value pools, with Sapling. Without the payment in Sapling, it is that of the
-usable value pools, with Ironwood. Without a payment in a value pool, it is that of the required
-bundles, with Orchard. -/
+error before. Each request has a ZIP 233 amount of 1,000, so it pays something without a payment
+too. The padding requires the bundle of Orchard, which is not usable. Sapling is in the first stage
+of closure, and Ironwood is not usable. With payments in Sapling and Ironwood, the error is that of
+the closed value pools, with Sapling. Without the payment in Sapling, it is that of the usable value
+pools, with Ironwood. Without a payment in a value pool, it is that of the required bundles, with
+Orchard. -/
 example :
     let search : (Pool → List Nat) → SearchContext := fun payments =>
       { paymentsIn payments (firstStageIn (.single .sapling)) (.single .sapling) with
+        payouts :=
+          { requestSearch.payouts with payments := payments, zip233Amount := 1_000 }
         layout := requiredLayout (.single .orchard) }
     (search fun | .orchard => [] | _ => [1_000]).checkError? =
         some (.closedPoolPayment .sapling) ∧
@@ -201,12 +205,12 @@ example (sc : SearchContext) (x : Pool) :
       (sc.checkError? = some (.requiredBundleNotUsable x) → sc.usable x = false) := by
   refine ⟨fun h => ?_, fun h => ?_, fun h => ?_⟩
   · exact ((sc.firstClosedPoolPayment?_eq_some_iff x).mp
-      ((sc.checkError?_eq_closedPoolPayment_iff x).mp h)).1
-  · obtain ⟨hclosed, hfirst⟩ := (sc.checkError?_eq_paymentPoolNotUsable_iff x).mp h
+      ((sc.checkError?_eq_closedPoolPayment_iff x).mp h).2).1
+  · obtain ⟨_, hclosed, hfirst⟩ := (sc.checkError?_eq_paymentPoolNotUsable_iff x).mp h
     have hpay := ((sc.firstPaymentNotUsable?_eq_some_iff x).mp hfirst).1
     exact ⟨hpay, fun hstage => Nat.ne_of_gt hpay.1 (hclosed x hstage)⟩
   · exact ((sc.firstRequiredNotUsable?_eq_some_iff x).mp
-      ((sc.checkError?_eq_requiredBundleNotUsable_iff x).mp h).2.2).1.2
+      ((sc.checkError?_eq_requiredBundleNotUsable_iff x).mp h).2.2.2).1.2
 
 /-! ## The error of the first check that fails -/
 
@@ -225,6 +229,8 @@ example :
 example (sc : SearchContext) (h : sc.checkError? = some .noPotentialChangeMode) :
     sc.RequiredBundlesUsable := by
   rcases (sc.checkError?_eq_some_iff _).mp h with ⟨_, h⟩ | ⟨_, h⟩
+  · nomatch h
+  rcases h with ⟨_, h⟩ | ⟨_, h⟩
   · nomatch h
   rcases h with ⟨_, h⟩ | ⟨_, h⟩
   · nomatch h
@@ -282,17 +288,17 @@ example :
   decide
 
 /-- The checks of the request pass for `orchardRequiredSearch`, by
-`SearchContext.passesChecks_of_mem_attempts`: the fixed context has the guarantees, the required
-bundle is usable, the request has no transparent output and names no transparent source, and the
-list of the attempts has the attempt `payIronwood`. They pass for every dust action too, by
-`SearchContext.passesChecks_withDustAction`, and no check has an error, by
+`SearchContext.passesChecks_of_mem_attempts`: the fixed context has the guarantees, the request pays
+something, the required bundle is usable, the request has no transparent output and names no
+transparent source, and the list of the attempts has the attempt `payIronwood`. They pass for every
+dust action too, by `SearchContext.passesChecks_withDustAction`, and no check has an error, by
 `SearchContext.checkError?_eq_none_iff`. -/
 example (action : DustAction) :
     (orchardRequiredSearch.withDustAction action).checkError? = none :=
   (SearchContext.checkError?_eq_none_iff _).mpr
     ((orchardRequiredSearch.passesChecks_withDustAction action).mpr
       (SearchContext.passesChecks_of_mem_attempts orchardRequiredSearch_guarantees (by decide)
-        (by decide) (by decide) (by decide) (lists := ironwoodLists) (a := payIronwood)
+        (by decide) (by decide) (by decide) (by decide) (lists := ironwoodLists) (a := payIronwood)
         (by decide)))
 
 /-- The view: one unlocked Ironwood note of 70,000, and no note in Sapling and Orchard. -/

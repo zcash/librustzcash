@@ -128,6 +128,7 @@ order (`PoolClosures.poolsIn`, `PoolClosures.mem_poolsIn_iff`).
   transparent outputs of the payouts (`Payouts.transparentOutputSizes`).
 - Payouts (`Payouts`) with the total value outside the payments in the value pools
   (`Payouts.outsideValuePools`).
+- Payouts that pay nothing (`Payouts.paysNothing`, `Payouts.paysNothing_eq_true_iff`).
 - Payouts that are all payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`, with
   `Payouts.InOnePool.eq` and `Payouts.onePool?_eq_some_iff`).
 - The shielded change and the change destination (`ShieldedChange`, `ChangeDestination`,
@@ -2113,11 +2114,13 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 
 ### [`InputSelection/RequestChecks.lean`](InputSelection/RequestChecks.lean)
 
-- The checks of a request, the first two through the rule context of the kind `general`
-  (`SearchContext.NoClosedPoolPayment`, `SearchContext.PaymentPoolsUsable`,
-  `SearchContext.RequiredBundlesUsable`, `SearchContext.HasPotentialChangeMode`,
-  `SearchContext.PassesChecks`, `SearchContext.passesChecks_iff`).
-- The first value pool that fails each of the first three checks
+- The checks of a request: that the request pays something (`SearchContext.PaysSomething`,
+  `SearchContext.not_paysSomething_iff`), the two checks of the payments in the value pools through
+  the rule context of the kind `general`, and the others (`SearchContext.NoClosedPoolPayment`,
+  `SearchContext.PaymentPoolsUsable`, `SearchContext.RequiredBundlesUsable`,
+  `SearchContext.HasPotentialChangeMode`, `SearchContext.PassesChecks`,
+  `SearchContext.passesChecks_iff`).
+- The first value pool that fails each of the three checks about value pools
   (`SearchContext.firstClosedPoolPayment?`, `SearchContext.firstPaymentNotUsable?` and
   `SearchContext.firstRequiredNotUsable?`, each with its conditions).
 - The checks and the guarantees (`SearchContext.noClosedPoolPayment_iff`,
@@ -2128,8 +2131,9 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 
 ### [`InputSelection/RequestCheckOrder.lean`](InputSelection/RequestCheckOrder.lean)
 
-- The errors of a request (`RequestError`), with that of a selection of an all-funds request that is
-  too large (`RequestError.selectionTooLarge`).
+- The errors of a request (`RequestError`), with that of a request that pays nothing
+  (`RequestError.paysNothing`) and that of a selection of an all-funds request that is too large
+  (`RequestError.selectionTooLarge`).
 - The error of one check (`RequestError.unless`, `RequestError.unless_eq_none_iff`,
   `RequestError.unless_eq_some_iff`).
 - The error of the first failed check in the order of the wallet (`SearchContext.checkError?`):
@@ -2137,7 +2141,8 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
     `SearchContext.checkError?_of_passesChecks`).
   - An error exactly when its check fails and the checks before it pass
     (`SearchContext.checkError?_eq_some_iff`).
-  - One theorem for the error of each check (`SearchContext.checkError?_eq_closedPoolPayment_iff`,
+  - One theorem for the error of each check (`SearchContext.checkError?_eq_paysNothing_iff`,
+    `SearchContext.checkError?_eq_closedPoolPayment_iff`,
     `SearchContext.checkError?_eq_paymentPoolNotUsable_iff`,
     `SearchContext.checkError?_eq_requiredBundleNotUsable_iff`,
     `SearchContext.checkError?_eq_payoutBelowRelayDust_iff`,
@@ -2671,15 +2676,19 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
     (`SearchContext.mem_dust_of_mem_freeNoteLists`) and have other positions than eligible notes and
     than each other (`SearchContext.distinctPositions_append_take_freeNoteLists`).
   - The inputs of the steps of the procedure, in order (`SearchContext.stepInputs`).
-  - Whether the mode fee with a number of further spends in an input class is the mode fee of the
-    unswept proposal (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`,
-    `SearchContext.sameModeFee_zero_iff`, `SearchContext.sameModeFee_of_le`), the greatest such
-    number (`SearchContext.freeCount`) with its bound and the initial segment of the counts with the
-    mode fee of the unswept proposal (`SearchContext.freeCount_le`,
-    `SearchContext.sameModeFee_iff_le_freeCount`, `SearchContext.sameModeFee_freeCount_of_pos`,
-    `SearchContext.sameModeFee_freeCount`).
-  - The number 0 when the mode fee with one further spend is not the mode fee of the unswept
-    proposal (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`).
+  - The fee test for free inputs: a mode fee at most the mode fee of the unswept proposal
+    (`AdmitsFee`, `AdmitsFee.refl`).
+  - Whether a number of further spends in an input class passes the fee test
+    (`SearchContext.passesFeeTest`, `SearchContext.passesFeeTest_eq_true_iff`,
+    `SearchContext.passesFeeTest_of_le`), the greatest such number (`SearchContext.freeCount`) with
+    its bound, and the counts that pass: of the counts from 1 to the number of the inputs, those up
+    to the greatest one, and the count 0 when the checked mode fee without a further spend passes
+    (`SearchContext.freeCount_le`, `SearchContext.passesFeeTest_iff_le_freeCount`).
+  - For a bound of at most the mode fee of the kept proposal, a number passes the fee test exactly
+    when the mode fee with it is the bound and the bound is an amount
+    (`SearchContext.passesFeeTest_iff_modeFeeUnder_eq`).
+  - The number 0 when one further spend does not pass the fee test
+    (`SearchContext.freeCount_eq_zero_of_passesFeeTest_one`).
   - A test of a new candidate (`CandidateTest`), and the test for a payment: the balance of a new
     candidate that passes the tests and pays at most the fee of the unswept proposal
     (`SearchContext.freeInputBalance?`, `SearchContext.freeInputBalance?_eq_some_iff`).
@@ -3478,9 +3487,9 @@ values for `n * d + a` and for a common factor (`ceilDiv_mul_add`, `ceilDiv_mul_
     `DownwardSearch.firstSome_eq_none_iff` and `DownwardSearch.firstSome_congr`).
   - The greatest count up to a bound that satisfies a predicate (`DownwardSearch.greatest`, with
     `Option.guard`), with its bound and its property (`DownwardSearch.greatest_le`,
-    `DownwardSearch.greatest_spec_of_pos`, `DownwardSearch.greatest_spec`,
-    `DownwardSearch.eq_false_of_greatest_lt`) and the initial segment of the counts with a predicate
-    that holds below each count at which it holds (`DownwardSearch.eq_true_iff_le_greatest`).
+    `DownwardSearch.greatest_spec_of_pos`, `DownwardSearch.eq_false_of_greatest_lt`) and the initial
+    segment of the counts with a predicate that holds below each count at which it holds
+    (`DownwardSearch.eq_true_iff_le_greatest`).
 - Both searches are compositions of the core functions `List.findSome?` and `List.find?` over the
   reversed range (`DownwardSearch.firstSome_eq_findSome?`, `DownwardSearch.greatest_eq_find?`).
 
@@ -4600,6 +4609,14 @@ sufficient count of the family by value with the outputs and without them.
 - The lists of a view, with completeness without an error and a run by `#guard` (`ironwoodView`,
   `view`, `view_agreesWith`).
 
+#### [`InputSelection/Examples/PaysNothingCases.lean`](InputSelection/Examples/PaysNothingCases.lean)
+
+- A payment request that pays nothing, with its error for all lists of the search (`paying`), also
+  when another check fails.
+- A payment of the value zero and a ZIP 233 amount alone, which pass the checks, and each part of
+  the payouts alone.
+- An all-funds request without another payout, which gets a proposal.
+
 #### [`InputSelection/Examples/TransparentCheckCases.lean`](InputSelection/Examples/TransparentCheckCases.lean)
 
 - The checks about transparent outputs and transparent sources:
@@ -4616,7 +4633,7 @@ sufficient count of the family by value with the outputs and without them.
     source.
   - A request in which given checks fail (`failing`, `errorsInOrder`), with the checks that fail
     when each error is the first (`passed`), and the error of the first check for each adjacent pair
-    of the order.
+    among the seven checks after the first.
 
 #### [`InputSelection/Examples/FeeErrorCases.lean`](InputSelection/Examples/FeeErrorCases.lean)
 
@@ -4804,7 +4821,8 @@ sufficient count of the family by value with the outputs and without them.
   `twoPoolSearch`, each with its guarantees) and written-out note lists.
 - A bundle with separate actions with one spend and one change output, with no further spend under
   two grace actions and the free input under five grace actions or a padding with the minimum three.
-- The hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`.
+- The hypothesis on 0 further spends of `SearchContext.passesFeeTest_iff_le_freeCount`, and the
+  hypothesis on the mode fee of `SearchContext.passesFeeTest_iff_modeFeeUnder_eq`.
 - One more spend in a bundle of each style, by the theorems of `BundleGrowth`, a bundle with
   separate actions with one real output and no spend, which has room for a spend, and the mode fee
   with a free input by `LayoutContext.modeFeeUnder_zip317_eq_iff`.

@@ -7,10 +7,11 @@ This module defines a transparent output with its value and its size (`Transpare
 transparent outputs that a request fixes (`Payouts.transparentOutputs`), the size of the ephemeral
 output of ZIP 320 (`Payouts.ephemeralOutputSize`), the sizes of these transparent outputs
 (`Payouts.transparentOutputSizes`), the payouts of a payment request (`Payouts`), the payouts that
-are all payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of
-a transaction (`ShieldedChange`, `ChangeDestination`), and the number and the value of the outputs
-of a transaction in one value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the
-number of shielded change outputs in one value pool (`changeCountIn`).
+are all payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`), whether the payouts
+pay nothing (`Payouts.paysNothing`), the shielded change of a transaction (`ShieldedChange`,
+`ChangeDestination`), and the number and the value of the outputs of a transaction in one value pool
+(`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the number of shielded change outputs in one
+value pool (`changeCountIn`).
 
 The module `InputSelection.PayoutsRange` holds the range lemmas.
 -/
@@ -119,6 +120,25 @@ theorem outflowExcept_of_paymentValue_eq_zero {po : Payouts} {fee : Nat} {x : Po
     (hq : po.paymentValue x = 0) : po.outflowExcept fee x = po.total + fee := by
   have h := po.outflowExcept_add_paymentValue fee x
   omega
+
+/-! ## Payouts that pay nothing -/
+
+/-- Whether a request pays nothing. The argument `po` is the payouts of the request. The result is
+`true` when the request has no payment in a value pool, no transparent payment and no ephemeral
+transparent output of ZIP 320, and its ZIP 233 amount is 0. A payment of the value zero is a payout,
+so a request with such a payment pays something. So does a request whose only content is a positive
+ZIP 233 amount. -/
+def paysNothing (po : Payouts) : Bool :=
+  decide ((∀ x, po.payments x = []) ∧ po.transparentPayments = [] ∧ po.ephemeralOutput = none ∧
+    po.zip233Amount = 0)
+
+/-- `po.paysNothing` is `true` exactly when the request has no payment in any value pool, no
+transparent payment, no ephemeral transparent output, and the ZIP 233 amount 0. -/
+theorem paysNothing_eq_true_iff (po : Payouts) :
+    po.paysNothing = true ↔
+      (∀ x, po.payments x = []) ∧ po.transparentPayments = [] ∧ po.ephemeralOutput = none ∧
+        po.zip233Amount = 0 :=
+  decide_eq_true_iff
 
 /-! ## Payouts in one value pool -/
 

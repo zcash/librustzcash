@@ -43,8 +43,8 @@ The design divides the work between three parties:
 4. A transaction has exactly the change outputs of its mode. Without a change memo, a
    transaction whose inputs are consumed by its payouts and its fee has no change output.
    A change output has the value zero only when the caller gave a change memo, which the
-   output then carries. The selector records the fee in the proposal, and the builder uses
-   the recorded fee.
+   output then carries. The selector records the fee and the form of each bundle in the
+   proposal, and the builder uses the recorded fee and the recorded forms.
 5. The rules are built so that four laws hold (section 8.3). Under those laws, a selection
    that is **sufficient** in a **lower-bound mode** stays sufficient when its notes are
    replaced by more valuable notes (sections 3.1, 6.8 and 6.9). For each choice of note
@@ -64,8 +64,12 @@ The design divides the work between three parties:
    oldest-first list holds only notes worth more than the floor. The most-valuable list
    has no such bound, so it can end in dust notes (item 12).
 8. An ordinary payment prefers a transaction that does not cross value pools. A
-   transaction that crosses draws on Sapling, then Orchard, then Ironwood, and its change
-   leaves the closed value pools (sections 8.4 and 10.1).
+   transaction that crosses draws on Sapling, then Orchard, then Ironwood. Its shielded change
+   goes to an open value pool. If the account can receive change in no open value pool, the
+   change can go to a source value pool in the first stage of closure (sections 8.4 and 10.1).
+   For a strategy that can list that change, the selector tries the notes of each such value
+   pool alone at the end of each group of lock classes, unless it has already tried them alone in
+   that group.
 9. The design has a place for two further inputs: a ZIP 233
    amount that the request carries, and note management in the manner of #3036
    (sections 6.1, 8.7 and 10.6).
@@ -74,9 +78,12 @@ The design divides the work between three parties:
     must be worth zero, or strictly less than its spends there. In the second stage, a transaction
     creates no output in the value pool, also none of the value zero. A value pool can
     also be not active: a transaction then neither spends from it nor creates an output
-    in it. The caller supplies the closure state of each value pool. The rules of this
-    document are stated for a closure state, and never for a named value pool
-    (sections 6.1 and 6.6).
+    in it. The caller supplies the closure state of each value pool. The rules for
+    payments, for change and for spends are stated for a closure state, and never for a
+    named value pool. The selector chooses the padding of a Sapling bundle and the
+    `enableOutputs` flag of an Orchard or an Ironwood bundle from the closure state of the value
+    pool alone. The padding of an Orchard or an Ironwood bundle comes from the caller. In the
+    first stage of closure every bundle keeps its default form (sections 6.1 and 6.6).
 11. The selector does not shape a payment as a ZIP 318 migration transfer. Privacy for a
     migration is the task of `zcash_pool_migration`. The selector still prefers a
     transaction that does not cross value pools, and it respects the locks of a migration
@@ -112,12 +119,13 @@ denomination" and "anchor grid" are terms of ZIP 318.
 | Term | Meaning |
 |---|---|
 | Value pool | A shielded value pool: Sapling, Orchard or Ironwood (`ShieldedPool`). This document never uses "pool" for a set of notes. |
-| Usable value pool | A value pool that a transaction can use as a source, for a payment or for change. The closure state of the value pool is not "not active", the transaction version can carry its bundle, storage can compute its anchor (section 9.2), and the wallet can build the bundle that the closure state needs (section 6.6). The closure state of the value pool can still rule out a payment or change (section 6.6). |
+| Usable value pool | A value pool that a transaction can use as a source, for a payment or for change. The closure state of the value pool is not "not active", the transaction version can carry its bundle, storage can compute its anchor (section 9.2), and the wallet can build every form of bundle that the closure state can need (section 6.6). The closure state of the value pool can still rule out a payment or change (section 6.6). |
 | Closure state | Of a value pool, at the target height: open, in the first stage of closure, in the second stage of closure, or not active. Each state is stricter than the state before it. The caller supplies the closure states, and any value pool can be closed (section 6.1). |
-| First stage of closure | A closure state. The outputs of a transaction in the value pool must be worth zero, or strictly less than the notes that the transaction spends from the value pool (section 6.6).  |
+| First stage of closure | A closure state. The outputs of a transaction in the value pool must be worth zero, or strictly less than the notes that the transaction spends from the value pool (section 6.6). |
 | Second stage of closure | A closure state. A transaction creates no real output in the value pool: no payment and no change output, also none of the value zero. A Sapling bundle of the value pool then has no output at all. An Orchard or an Ironwood bundle has its outputs disabled, and each of its actions carries a dummy output. A transaction can still spend the notes of the value pool (section 6.6). |
 | Not active | A closure state. A transaction neither spends a note of the value pool nor creates an output in it. A value pool is not active before the network upgrade that introduces it, and after the protocol has retired it, as Sprout is today (section 6.6). |
 | Closed value pool | A value pool in the first or the second stage of closure. |
+| Form | Of a shielded bundle: its padding, and, for an Orchard or an Ironwood bundle, the value of its `enableOutputs` flag. The selector chooses the padding of a Sapling bundle and the flags from the closure state of the value pool, and takes the padding of an Orchard or an Ironwood bundle from its caller (section 6.6). |
 | Open value pool | A value pool whose closure state is "open". |
 | Crossing | A transaction crosses value pools if value moves between two value pools, or between a value pool and the transparent pool. A transaction does not cross if its inputs, its payouts and its change are all in one value pool. |
 | Pool order | Sapling, Orchard, Ironwood: the order in which a transaction that crosses draws on the value pools. This is the order in which the network upgrades introduced the value pools, and a later value pool takes its place at the end. The pool order does not depend on the closure states. |
@@ -126,7 +134,7 @@ denomination" and "anchor grid" are terms of ZIP 318.
 | Fixed context | The inputs of a search that the search does not change (section 6.1). |
 | Source value pools | The set of value pools that a transaction spends from. Each contributes at least one note. For a candidate, they are the value pools with a positive spend count. With the input classes of section 15.1, they are the value pools whose notes are a source class. |
 | Permitted value pool | A value pool that the spend policy of the caller allows as a source (section 6.1). This document says "listed", not "permitted", for a change mode that a strategy returns from `change_modes`. |
-| Attempt | One try by the selector. An attempt fixes the source value pools, the lock classes (the preferred lock class alone, or both), and `Crossing` (section 8.1): whether the attempt is the attempt without a crossing of section 10.1, or one of the other attempts. Two attempts can have the same source value pools and lock classes and differ in `Crossing`; the selector makes each of them for which the strategy lists a change mode. `Crossing` names the kind of attempt. It does not say that value moves between value pools: a transaction of one of the other attempts can have its inputs, its payouts and its change in one value pool. "The attempt without a crossing" is likewise the name of a kind of attempt: its transaction does not cross when it has no change output or when its change stays in its value pool, and it crosses when section 8.4 gives it another destination of the change. An attempt does not fix the change mode. |
+| Attempt | One try by the selector. An attempt fixes the source value pools, the lock classes (the preferred lock class alone, or both), and `Crossing` (section 8.1): whether the attempt is the attempt without a crossing of section 10.1, or not. The other attempts and the further attempts of section 10.1 have the same value of `Crossing`. Two attempts can have the same source value pools and lock classes and differ in `Crossing`; the selector makes each of them for which the strategy lists a change mode. `Crossing` names the kind of attempt. It does not say that value moves between value pools: a transaction of one of the other attempts can have its inputs, its payouts and its change in one value pool. "The attempt without a crossing" is likewise the name of a kind of attempt: its transaction does not cross when it has no change output or when its change stays in its value pool, and it crosses when section 8.4 gives it another destination of the change. An attempt does not fix the change mode. |
 | Floor | The greatest amount by which one more logical action raises the fee, under the fee rule of the change strategy. The fee rule states its floor: no change strategy and no selector computes the floor from another number of the rule, and none has a default in its place. The fee here is a natural number, before any test of the range of `Zatoshis`. For a ZIP 317 rule the floor is the marginal fee of that rule at the target height. The standard rule has `zip317::marginal_fee`: 1,000 zatoshis from the fee reduction of ZIP 2009, and 5,000 zatoshis before it. A strategy with a non-standard ZIP 317 rule has the marginal fee of its own rule. No rule of this document depends on a number. For a fee rule with a fixed fee the floor is zero. The released ZIP 317 rules hold the marginal fee as `Zatoshis`, and the rule with a fixed fee holds a fixed fee, so this floor is within the range of `Zatoshis`. Section 15.1 gives a floor for each class of transparent input, which can be outside that range. |
 | Eligible note | A spendable note that has a lock class and is worth more than the floor. Section 9.2 defines "spendable". The eligible notes of a value pool and a lock class are the eligible notes in that value pool with that lock class. The eligible notes of an attempt are the eligible notes in its source value pools with its lock classes. Two notes of one value pool are the same note exactly when they have the same position in the note commitment tree. Notes of different value pools can have the same position. |
 | Oldest-first order | Of the eligible notes of an attempt, in one value pool: by position in the note commitment tree. In an attempt with both lock classes, the notes of the preferred lock class come first. |
@@ -143,6 +151,7 @@ denomination" and "anchor grid" are terms of ZIP 318.
 | All-notes candidate | Of an attempt: all its eligible notes. |
 | Payouts | The outputs that the request fixes: the payments in each value pool, the transparent payments, and the ephemeral output of ZIP 320. Each transparent payment has the serialized size of its output, which the fee rule and the relay dust threshold need (section 15.1). |
 | ZIP 233 amount | The value that a version 7 transaction removes from circulation (ZIP 233). The request states the amount. The amount is zero when the request has none. |
+| Request that pays nothing | A payment request (section 15.2) with no payout and a ZIP 233 amount of zero, also when the caller gave the zero. A payment of the value zero is a payout, so a request with one is not such a request. An all-funds request is never such a request. A request that pays nothing is an error (section 6.1). |
 | Change mode | Where the change of a transaction goes, and in how many outputs: `c` change outputs in one named value pool, for `c` at least 1. A change mode with two or more outputs also names the least value of each output. Section 15.3 adds the change modes without a shielded change output. By sections 8.4 and 15.3, a transaction that spends notes can have transparent change or no change output. |
 | Mode | The source value pools of a transaction together with its change mode. Within an attempt the source value pools are fixed, so a change mode determines a mode. Section 15.1 defines the mode of a transaction with transparent inputs. |
 | Layout | For each shielded bundle of a transaction: the number of spends, the number of real outputs, and the number of dummy outputs, together with the two numbers that the kind of bundle gives for them: the logical actions for the fee, and the number that ZIP 218 bounds (section 17.3). The three counts give the logical actions, and they do not give the number that ZIP 218 bounds without the kind of bundle. For the transparent part: the serialized size of each of its outputs, and the number of its inputs of each class with the serialized size of an input of the class (section 15.1). Section 6.3 gives the function that computes the layout. |
@@ -155,7 +164,7 @@ denomination" and "anchor grid" are terms of ZIP 318.
 | Limits | The shielded action limits and the bound on the size of a transaction. Both are configuration, and the selector uses the lesser of each configured value and the consensus value (section 6.3). Section 15.1 adds the byte budget for transparent inputs: the consensus rules have no value for it, and the selector uses the lesser of the configured value and the size bound that it applies. |
 | Cap | Of a value pool: an upper bound on the number of notes of that value pool that any transaction within the limits can spend, whatever its mode. Section 15.1 defines the cap of a transparent input class. The selector computes the cap from the limits that it applies, which are the lesser of each configured value and the consensus value (section 6.3), and passes the cap to storage as the greatest length of a list. |
 | Remainder | Of a storage query: the count and total value of the qualifying notes beyond the notes that the query returned (section 9.2). |
-| Padding | Dummy spends or dummy outputs in a shielded bundle. They give an Orchard or an Ironwood bundle at least a minimum number of actions, and a Sapling bundle at least a minimum number of outputs. In an Orchard bundle from NU6.3, the output that the builder creates for the action of a spend counts as a dummy output. |
+| Padding | Dummy spends or dummy outputs in a shielded bundle. They give an Orchard or an Ironwood bundle at least a minimum number of actions, and a Sapling bundle in the default form at least a minimum number of outputs (section 6.6). In an Orchard bundle from NU6.3, the output that the builder creates for the action of a spend counts as a dummy output. |
 | Unpadded Ironwood bundle | An Ironwood bundle with a minimum of one action, not two. A ZIP 318 migration transfer has one. The released code also builds one for a canonical crossing. The selector of this design never chooses a padding: a transaction of the selector has such a bundle only if the caller passes that padding. |
 | Canonical crossing | In the released code: a payment that the selector shapes as a ZIP 318 migration transfer. The transaction has an unpadded Ironwood bundle, and its fee equals `fees::canonical_crossing_fee`. This design has none. |
 | Shielding transaction | A transaction that spends transparent inputs and has outputs only to internal shielded addresses. |
@@ -221,8 +230,10 @@ Storage adds two more obstacles:
 
 ## 5. Principles of the new rules
 
-- **Principle 1. The proposal states the fee.** A proposal records the fee of its transaction. The
-  wallet passes the recorded fee to the builder, and the transaction pays it.
+- **Principle 1. The proposal states the fee and the form of each bundle.** A proposal records the
+  fee of its transaction and the form of each shielded bundle (section 6.6). The
+  wallet passes both to the builder. The transaction pays the recorded fee and has the recorded
+  forms.
 - **Principle 2. A mode has one fee.** The mode fee depends on the fixed context, the mode and the
   spend counts, and on nothing else.
 - **Principle 3. Constraints come before preferences.** The split policy, the preferred value pool of
@@ -246,7 +257,8 @@ The following are fixed before the search starts. The search does not change the
 - The transaction version, which is 7 (section 15.4).
 - The anchor height of the request, which the confirmations policy gives as today. If
   storage gives no target height or no anchor height, the request fails with
-  `SyncRequired`, before the routing and before every check, as today.
+  `SyncRequired`, before the routing, as today. Of the checks of a request, only the first one
+  below, for a request that pays nothing, comes before that error.
   The
   selection does not depend on which anchor the wallet uses for a value pool in the
   second stage of closure (section 6.6).
@@ -367,7 +379,22 @@ The following are fixed before the search starts. The search does not change the
   Where this document says that the spend policy permits a value pool as a source, it
   means the permitted value pools as the selector reads them.
 
-The selector checks seven preconditions before the search. A failed precondition is an
+The first check is for a payment (section 15.2). If the request pays nothing (section 3.1),
+the selector returns the error "the request pays nothing", and it makes no search. The
+selector makes this check before the routing and before every other check, and the check
+needs no answer of storage. Today `propose_transfer` reads the target height and the anchor
+height first (`wallet.rs:846-850`), so the check must come before that call. The error is a
+variant of its own. It reports that the request
+has no payout and no ZIP 233 amount above zero. It has no payment index and no value pool,
+because the request has no payment. A request with a payment of the value zero passes the
+check. So does a
+request whose only content is a ZIP 233 amount above zero. An all-funds request fixes one
+output that receives what is left. So an all-funds request is never a request that pays
+nothing. The reason for
+the error: a payment request without a payout and with a ZIP 233 amount of zero asks for nothing. Its
+transaction would only pay a fee, or move value to the account that sent it.
+
+The selector then checks seven preconditions before the search. A failed precondition is an
 error of the request. It is not one of the reasons of section 10.8. The selector
 checks the sixth precondition first, then the first, then the seventh, and then the
 others in the order of the list, and reports the first that fails. Section 15 has three
@@ -426,8 +453,8 @@ Ironwood.
   The error has the value pool that fails, the first in the pool order where several
   fail, and no payment index.
 - Every value pool whose bundle the padding of the caller requires is usable
-  (section 6.3). The test reads the padding only of a bundle for which the builder takes
-  one, so a padding for the Sapling value pool cannot fail it. A required bundle needs
+  (section 6.3). A request has a padding for the Orchard bundle and for the Ironwood bundle
+  alone, so no padding for the Sapling value pool can fail the test. A required bundle needs
   the anchor of its value pool, a transaction version that carries the bundle, and a
   builder that can build it; it needs no permission to spend, no eligible note and no
   cap. If several value pools fail, the error names the first in the pool order. Both
@@ -461,12 +488,15 @@ transaction with a change output, has a change output of value zero. The excepti
 (`fees/common.rs:590-598,864-869,878-903`; row D35 of section 11). The released code
 creates that output to hide the sum of the inputs from an observer who knows the
 payments. In this design the builder adds dummy outputs when it builds the transaction
-from the proposal (section 17.3). The layout counts the dummy outputs, and none of them
+from the proposal, in every bundle whose form has them (sections 6.6 and 17.3). The layout
+counts the dummy outputs, and none of them
 is a change output of the proposal. Whether an observer can tell that a transaction has
 no change output depends on that padding, and not on the proposal. The default padding
 fills a bundle up to two outputs or two actions. With one Ironwood spend and two
 Ironwood payments, the bundle has two actions without a change output and three with
-one, so the default padding does not hide the missing output there.
+one, so the default padding does not hide the missing output there. A Sapling bundle
+without Output descriptions, in the second stage of closure (section 6.6), shows that the
+transaction has no Sapling output.
 
 ### 6.3 Layout and limits
 
@@ -474,8 +504,36 @@ One function of `zcash_client_backend` computes the layout. Its arguments are th
 context, the mode and the spend counts. The function applies the rules by which the
 builder pads a bundle (section 17.3), with the padding of the fixed context. The caller
 passes that padding with the request, for the Orchard bundle and for the Ironwood bundle
-(`BundlePadding`). The builder has no padding argument for a
-Sapling bundle, and this design adds none.
+(`BundlePadding`). A request has no padding for the
+Sapling bundle. For that bundle the selector chooses the padding from the closure state of
+Sapling: the default padding of `sapling-crypto`, at least two outputs, while Sapling is open or
+in the first stage of closure, and a minimum of zero outputs in the second stage (section 6.6).
+
+The function also gives each bundle its form (section 6.6). The padding of a Sapling bundle and
+the `enableOutputs` flag of an Orchard or an Ironwood bundle follow from the
+closure state of the value pool, which is in the fixed context. The padding of an Orchard or an
+Ironwood bundle is that of the request. While Sapling is open or in
+the first stage of closure, a Sapling bundle has two outputs or more, whatever the other
+inputs of the transaction are. In the second stage of closure it has no output.
+
+The selector records the form of each bundle in the proposal (section 6.6). The layout of a
+step follows from the recorded inputs, the recorded outputs and the recorded forms. So the
+least fee of the step and the numbers that the limits bound follow from the proposal too, and
+nobody needs a closure state to compute them. The builder builds the recorded forms. The
+layout and the transaction then have the same counts for each
+bundle, and one fee rule gives the same mode fee for both. The fee that the transaction
+pays can be greater than the mode fee: under rule V1 the strategy can assign a surplus to
+the fee (sections 6.5
+and 15.3). The proposal records the fee that the transaction pays, and the wallet gives
+the builder that recorded fee (section 8.5).
+
+The layout function and the builder count
+the Sapling spends and outputs with the same two functions of `sapling-crypto`,
+`sapling_crypto::builder::BundleType::num_spends` and
+`BundleType::num_outputs`, for the recorded form. The bundle type of `sapling-crypto` holds the
+padding of the
+bundle. A Sapling bundle has no outputs if the minimum number of outputs of that padding is zero
+and the transaction has no real output in Sapling (sections 15.9 and 17.3).
 
 A padding holds a minimum number of actions and says whether it requires the bundle
 (`pad_to_minimum`, `bundle_required`). Let a bundle have `r` requested actions
@@ -485,21 +543,29 @@ of actions, and at least one; each is a dummy action. If `r` is 0 and the paddin
 not require the bundle, the transaction has no such bundle. A bundle that the padding
 requires therefore adds its actions to the logical actions of the fee and to the numbers
 that ZIP 218 bounds, also in a transaction that neither spends from its value pool nor
-has an output in it. The closure rules of section 6.6 are about spends and real outputs,
-and a dummy action is neither; the seventh precondition of section 6.1 excludes a
+has an output in it. Rule V2 (section 6.6) is about the notes that a transaction spends and
+about its payments and change outputs, and a dummy action has none of these. The form of a
+bundle (section 6.6) is the requirement on dummy outputs, and it applies to a required
+bundle too. The seventh precondition of section 6.1 excludes a
 required bundle in a value pool that is not usable.
 
 Three parties use the result:
 
 - the change strategy computes the mode fee from the layout;
 - the selector applies the limits to the layout;
-- the proposal records the dummy outputs of the layout, and the builder reads them, as
-  today (`Step::ironwood_bundle_padding`, `proposal.rs:1270`). The proposal also holds
-  the padding that the caller passed. Both build paths read the padding from the
-  proposal, and neither takes one from its caller. The fee and the build then use the
+- the proposal records the form of each bundle, from which the dummy outputs of the layout
+  follow. The form of an Orchard or an Ironwood bundle has the padding that the caller passed.
+  Today a proposal can record the numbers of dummy outputs. The wallet derives the
+  padding of the Ironwood bundle from them (`Step::ironwood_bundle_padding`,
+  `proposal.rs:1368-1385`) and passes that padding to the builder (`wallet.rs:2816`). A serialized
+  proposal can leave the numbers out, and the wallet then uses the default padding.
+
+  In this design both build paths read the forms from the
+  proposal, and neither takes a padding from its caller. The fee and the build then use the
   same layout (row D31 of section 11).
 
-**The selector chooses no padding.** With the default padding, every Ironwood bundle of
+**The selector does not choose the padding of an Orchard or an Ironwood bundle.** It takes
+that padding from its caller. With the default padding, every Ironwood bundle of
 the layout has at least two actions (section 17.3). The selector builds no canonical
 crossing, and it never changes the padding that the caller
 passed. The layout therefore does not depend on the ZIP 318 parameters of the
@@ -553,7 +619,8 @@ actions, and "insufficient funds" under a minimum of three. The cap is
 the lesser of two numbers:
 
 - the action limit on the bundle of the value pool. For Sapling the number is that limit
-  minus 2, because a Sapling bundle has at least two outputs. It is 0 if the limit is
+  minus 2, because a Sapling bundle has at least two outputs, while Sapling is open and in
+  the first stage of closure. It is 0 if the limit is
   less than 2. For Sapling in the second stage of closure the number is the limit
   itself, because a Sapling bundle then has no outputs (sections 6.6 and 17.3).
 - the size bound, divided by the number of bytes that the size estimate has for each
@@ -576,14 +643,16 @@ With the default limits the caps are:
 
 | Value pool | From the action limit | From the size bound | Cap |
 |---|---|---|---|
-| Sapling | 300 − 2 = 298 | 320,000 / 386 = 829 | 298 |
+| Sapling, open or in the first stage of closure | 300 − 2 = 298 | 320,000 / 386 = 829 | 298 |
+| Sapling, in the second stage of closure | 300 | 320,000 / 386 = 829 | 300 |
 | Orchard | 330 | 320,000 / 3,158 = 101 | 101 |
 | Ironwood | 330 | 320,000 / 3,158 = 101 | 101 |
 
 The table uses the sizes of version 7, which every transaction of the selector has.
-Each quotient is rounded down. The row for Sapling is for a state
-other than the second stage of closure. In the second
-stage the action limit gives 300, and the cap of Sapling is 300.
+Each quotient is rounded down. Version 7 is valid from NU8 only (section 15.4), and from
+NU8 the consensus states put Sapling in the first stage of closure (section 6.6). So the
+cap of Sapling with the default limits is 298, or 300 if the caller puts Sapling in the second
+stage.
 
 With the default limits, the cap of Orchard and the cap of Ironwood come from the size
 bound, and the cap of Sapling comes from the action limit. With a size bound of
@@ -751,7 +820,7 @@ output, the excess is the whole surplus, and at most `K` (section 15.3). Under `
 and `AllowDustChange` the transaction can pay more than `F` in one case only: it has no
 change output, and the change output of the successor would hold exactly 0 (section 15.3).
 Principle 1 covers these cases: the wallet passes the recorded fee to the
-builder. Section 8.5 gives the check on the recorded fee.
+builder. Section 8.5 has the check of the recorded fee.
 
 ### 6.6 Rule V2: closed value pools
 
@@ -773,11 +842,18 @@ state is stricter than the state before it.
 | Not active | The transaction has no spend and no output in the value pool. |
 
 In the first three states a transaction can spend the notes of the value pool. An output
-here is a payment or a change output. Dummy outputs are a matter of the layout (below).
+in this table is a payment or a change output.
+
+The table gives the rules for payments, for change outputs and for spends. Rule V2 below
+is the test of these rules, and the selector admits a candidate only if it passes that
+test. Dummy outputs are the subject of a separate requirement, on the form of each bundle
+("The form of a bundle" below). The form says what the transaction of an admitted
+candidate looks like and what it costs. Rule V2 does not depend on the form.
 
 The closure states are part of the fixed context (section 6.1). The caller supplies them,
-and any value pool can be closed. No rule of this document
-names a value pool. The protocol closes a value pool to move its value to a newer value
+and any value pool can be closed. No rule of the table names a value pool. The form of a
+bundle depends on the kind of the bundle, because only an Orchard or an Ironwood bundle
+has a flag for its outputs. The protocol closes a value pool to move its value to a newer value
 pool, and the set of closed value pools changes with the network upgrades. A caller can
 also close a value pool before the consensus rules do.
 
@@ -798,17 +874,21 @@ impl PoolClosures {
 }
 ```
 
-The type states what the consensus rules say of each state. In the first stage that is
+The meaning of each state in the type is that of the consensus rules. In the first stage that is
 the rule of ZIP 219 and of ZIP 2006: the outputs of a transaction in the value pool are
 worth at most as much as its spends there. The selector applies the stricter rule of the
 table above to a value pool in that state (below).
 
-The selector, every change strategy and the check of a proposal read `PoolClosures`. The
-builder checks the consensus states with the same function. Today three places each hold
+The closure states of the caller are an input of the selector alone. The selector and its change
+strategy read them for the routing, for the lists of change modes, for rule V2 and for the parts
+of the forms that the selector chooses. Nobody reads them after the selection. The wallet applies
+the consensus rules when it checks a proposal, and the builder applies them when it builds a
+transaction. The wallet and the builder read the
+consensus states at the target height from the same function. Today three places each hold
 a part of these rules, each with a network upgrade as a literal:
 
 - `select_change_pool` (`fees/common.rs:231-243`);
-- the check of a proposal (`proposal.rs:958-1000`);
+- the check of a proposal (`proposal.rs:1057-1096`);
 - the builder (`check_sapling_pool_deposit`,
   `zcash_primitives/src/transaction/builder.rs:1583`).
 
@@ -852,11 +932,153 @@ therefore admits a payment of the value zero in `X`, also in a transaction that 
 nothing from `X`. No request of the selector has such a payment: the sixth precondition
 of section 6.1 refuses every payment in `X`.
 
-The wallet applies this rule to Orchard today (`fees/common.rs:231-243`,
-`proposal.rs:958-1000`). For Sapling the builder applies the rule of ZIP 219, which
+The condition that matters in the first stage is that the value in the value pool goes
+down. Every transaction that has an output of positive value in `X` and satisfies the rule meets
+that condition. The rule has no condition on the other inputs of the transaction.
+
+ZIP 219 has a requirement on wallets that this design does not apply. From NU8, "Wallets
+MUST NOT create transactions that contain one or more Sapling outputs together with one or
+more inputs from outside the *Sapling pool* (transparent inputs, or spends from any other
+shielded pool)" (section "Requirements for wallets and node software"). ZIP 219 says that
+this requirement is stricter than consensus, for usability reasons. A wallet of this design
+can create a transaction that the requirement forbids: a transaction that has Sapling change
+beside an input from outside Sapling. An instance: the transaction spends a Sapling note and a
+P2PKH output, and its change goes to Sapling. The strategies of the repository list such
+change only if the account can receive change in no open value pool (section 8.4). ZIP 219
+does not say whether a dummy output is a Sapling output in the sense of the requirement. In
+this design a Sapling bundle in the first stage has dummy outputs, or real outputs, or both, also
+beside an input from outside Sapling ("The form of a bundle" below).
+
+The wallet applies the rule of the first stage to Orchard today (`fees/common.rs:231-243`,
+`proposal.rs:1057-1096`). For Sapling the
+builder applies the consensus rule of ZIP 219, which
 allows the two values to be equal (`check_sapling_pool_deposit`). The consensus rule for Orchard allows equal values too (ZIP 2006).
 The rule of the first stage is stricter than both, so a transaction that satisfies it
 satisfies them.
+
+**The form of a bundle.** The selector chooses two parts of the forms from the closure state of
+the value pool alone: the padding of a Sapling bundle, and the `enableOutputs` flag of an Orchard
+or an Ironwood bundle. The inputs of the transaction do not change them. The padding of an Orchard
+or an Ironwood bundle is that of the request, in every closure state (section 6.3). The table
+gives the parts that the selector chooses:
+
+| Closure state | Sapling bundle | Orchard or Ironwood bundle |
+|---|---|---|
+| Open | the default form | the default form |
+| First stage of closure | the default form | the default form |
+| Second stage of closure | no Output description | `enableOutputs` is 0 |
+| Not active | no bundle | no bundle |
+
+- **The default form.** A Sapling bundle that has a spend or a real output has at least two
+  Output descriptions. Dummy outputs fill the bundle up to two. This is the form with the
+  Sapling padding that the wallet uses (section 6.3). An Orchard or an Ironwood
+  bundle has the default flags of its bundle version. Each of its actions has a spend and
+  an output. The builder fills each missing side of every action with a dummy, also in the
+  further actions that the minimum of the padding requires.
+- **A Sapling bundle in the first stage.** The bundle keeps the default form, also beside a
+  transparent input or a spend of a note of another value pool. The reasons:
+  - The number of Sapling Output descriptions is public. In the default form, a bundle with no
+    real output, with one and with two has two Output descriptions. So that number alone does
+    not tell an observer which of the three the transaction has, and whether change went back to
+    Sapling. With three or more change outputs the number is greater. It then shows change,
+    because no payment goes to Sapling in the first stage (section 6.1).
+  - If the number depended on the other inputs, it would be one more public fact about them.
+    Other public data can show an input from outside Sapling. A transparent input is public. A
+    value balance that takes value out of Orchard or Ironwood shows at least one spend of a note
+    there. The actions themselves do not show which of them spends a note, because an observer
+    cannot tell a dummy spend from the spend of a note. The number of Sapling Output descriptions of
+    the default form adds no distinction between no, one and two real Sapling outputs.
+  - ZIP 219 says the same of a migration transaction in its changes to ZIP 318: the Sapling
+    bundle is "padded so that the presence or absence of a Sapling change output is not
+    observable".
+- **An Orchard or an Ironwood bundle in the first stage.** The bundle keeps the default form:
+  its `enableOutputs` flag is 1. The reasons:
+  - Every action has an output, also in a bundle with `enableOutputs` 0. The number of
+    outputs of the bundle is the same with both values of the flag.
+  - The flag is a public field of the transaction, and the released builder gives it the
+    value 1 in every transaction. A bundle with the value 0 would set the transactions of
+    this wallet apart from the transactions of other wallets that use the released builder.
+    It would also show that the bundle has no change output.
+- **The second stage.** The two forms follow from the draft ZIP below.
+
+The form changes the layout, the mode fee and the numbers that the limits bound
+(sections 6.3 and 17.3). It changes no test of rule V2.
+
+**The proposal states the form of each bundle.** The selector records each form when it makes the
+proposal. Each step of a proposal states the form of each shielded
+bundle of its transaction:
+
+- *The Sapling bundle:* its padding, as the minimum number of spends and the minimum number of
+  outputs (`sapling_crypto::builder::Padding`). The selector chooses it from the closure state of
+  Sapling. The minimum number of spends is 0. The minimum
+  number of outputs is 2 in the default form, and 0 in the second stage.
+- *The Orchard bundle and the Ironwood bundle, each:* the value of its `enableOutputs` flag, and
+  its padding. The selector chooses the flag from the closure state of the value pool. It takes the
+  padding from its caller, with the request (`BundlePadding`, section 6.3). With the padding,
+  the caller states the minimum number of actions and whether the bundle is required.
+
+No builder chooses a padding for a transaction of a proposal, for any kind of request.
+
+A Sapling padding gives minimums alone. It does not say that a bundle has no output. If a
+transaction has a spend or a real output in Sapling, the number of spends of its Sapling bundle is
+the greater of the recorded spends and the minimum number of spends. The number of Output
+descriptions is the greater of the recorded real outputs and the minimum number of outputs. The
+Sapling bundle of a transaction is optional: if the step records neither a Sapling spend nor a
+real Sapling output, the transaction has no Sapling bundle, whatever the minimums are. So every
+Sapling padding can hold every number of real outputs. A Sapling bundle without Output descriptions is a bundle with a
+minimum of zero outputs and no real output. An Orchard or an Ironwood bundle with `enableOutputs` 0
+can hold no real output.
+
+The wallet builds each transaction of a proposal with a builder that applies the consensus
+rules of the target height, and that adds no dummy spend and no dummy output beyond what the
+recorded form states. Each action of an Orchard or an Ironwood bundle has a spend and an output,
+so that builder still fills an action with a dummy spend or a dummy output where the transaction
+has no real one. The reasons:
+
+- A proposal then says exactly what the builder must build.
+- The fee code and the builder compute the counts of a bundle from one value, the recorded
+  form, with the functions of the crate that defines the bundle. Today the fee code must
+  repeat the Sapling padding that the builder uses. It also assumes a padding of the Orchard bundle
+  that the caller of a build path can replace (row D31 of section 11).
+- The padding is a choice for the privacy of the wallet, and no consensus rule. So the builder
+  need not choose it.
+
+The consensus checks of the builder stay. From NU8 the builder refuses a transaction whose Sapling
+outputs are worth more than its Sapling spends (`Error::SaplingPoolDeposit`), as the consensus
+rule of ZIP 219 has it. It also refuses a transaction of a version before 7 without an output that
+counts (section 10.8).
+
+Three facts belong to this rule:
+
+- The released constructors `Builder::new` and `DeferredPcztBuilder::new` keep their padding, for
+  a caller that states no form.
+- A builder that applies the consensus rules alone pads nothing for a caller that states no form.
+  Its transactions then differ visibly from those of the released constructors.
+- The consensus states give the second stage at no height today (zcash/zips#1582 is a draft). Until
+  they do, a proposal states the form of the second stage only because a caller put a value pool
+  there, and no consensus check tests that form.
+
+No release has this builder, and the proposal of the released code records no form
+(section 15.9). zcash/librustzcash#3912 adds the builder to `zcash_primitives`. The items are in
+the module `transaction::builder`:
+
+- `Builder::new_with_forms` and `DeferredPcztBuilder::new_with_forms` take the form of every
+  shielded bundle as one value (`BundleForms`). The form of the Sapling bundle is a
+  `sapling_crypto::builder::Padding`. The form of the Orchard bundle and of the Ironwood bundle
+  is an `ActionBundleForm`: a `BundlePadding`, and whether outputs are enabled.
+  `BundleForms::UNPADDED` is the value without a padding.
+- `BundleForms::shielded_counts` gives the counts of the bundles for given numbers of spends and
+  of outputs. The builder computes its fee from these counts, and the fee code of a wallet can
+  call the same function.
+- A builder from one of these constructors refuses a form that it cannot build: an output in a
+  bundle whose outputs are disabled, and a spend, an output or a required bundle in a value pool
+  that is not active at the target height. Before version 7 it refuses a transaction without an
+  input side or without an output side (`Error::NoInputs`, `Error::NoOutputs`).
+- From NU6.3, a builder from every constructor refuses a transaction of version 5 or 6 that adds
+  value to the Orchard pool (`Error::OrchardPoolDeposit`). A version 7 transaction has the error
+  of its own rules for that.
+
+No wallet code uses these constructors (section 15.9).
 
 **The rule of the second stage.** Let `X` be a value pool in
 the second stage of closure. A transaction creates no output in `X`: no payment and no
@@ -873,20 +1095,26 @@ zcash/zips#1582 is a draft ZIP with rules of this kind. It was read on 2026-12-2
 - For Orchard and for Ironwood, the anchor of the bundle refers to a block before the
   height at which the second stage starts.
 
-The first two rules change the layout function of section 6.3. A Sapling bundle of a
+The first two rules give the forms of the second stage in the table above. A Sapling bundle of a
 value pool in the second stage has no outputs at all: no real output, no dummy output
 and no padding. An Orchard or an Ironwood bundle of such a value pool has no real
 output, and its `enableOutputs` flag is 0. That bundle keeps the minimum of its padding,
 two actions by default, and the output of each action is a dummy note. Section 17.3 gives the counts, and
-section 6.3 the cap. The formal statement of section 19 has that layout.
+section 6.3 the cap. The layout of the formal statement of section 19 has the counts of the
+forms in the table above, for an open value pool and for both stages of closure.
 
-The builder of the released wallet cannot build these bundles (section 15.9). A caller
+The builder of the released wallet cannot build a Sapling bundle without outputs, or a
+bundle with `enableOutputs` 0 (section 15.9). A caller
 can put a value pool in the second stage before the consensus rules do. A value pool is
-usable only if the wallet can build the bundle that its closure state needs
+usable only if the wallet can build every form of bundle that its closure state can need
 (section 3.1). Until the wallet has that support, a value pool in the second stage of
 closure is therefore not usable: the selector spends no note of it, and a request that
-needs it fails. The value pool keeps its closure state, for the reports of the selector
-and for the time when the support exists. The layout rules above take effect together
+needs it fails. The first stage needs no form that the released builder cannot build: the
+consensus states put Sapling in the first stage from NU8, and its bundle keeps the default
+form. A value pool in the second stage that is not usable keeps its closure state, for
+the reports of the selector
+and for the time when the support exists. The layout rules for the second stage take effect
+together
 with that support.
 
 **The anchor of a value pool in the second stage.**
@@ -915,7 +1143,7 @@ that still grows, and has the anchor of any other value pool.
 **The rule for a value pool that is not active.** A transaction has no spend and no
 output in the value pool.
 
-**Rule V2 tests the rule of every value pool with these outputs: in the value pool of
+**Rule V2 is the rule of every value pool, applied to these outputs: in the value pool of
 the shielded change, the payments in that value pool plus the whole surplus; in every
 other value pool, the payments in it.** A mode without a shielded change output
 (section 15.3) has no value pool of the change. Rule V2 then tests the payments alone in
@@ -923,8 +1151,10 @@ every value pool, whatever the surplus is. A shielded change mode has at least o
 change output in its value pool, also when the surplus is 0. So a transaction has an output in a value
 pool exactly when the request has a payment there or the change goes there. Rule V1 never gives the change
 outputs more than the surplus, and both rules still hold when the value of an output
-falls. A dummy output has the value zero. So a transaction that passes rule V2 satisfies
-the rule of every closed value pool with the outputs that the transaction has. Rule V2
+falls. So a transaction that passes rule V2 satisfies
+the rule of every closed value pool with the payments and the change outputs that the
+transaction has. Its dummy outputs are worth zero, and the form of each bundle covers them
+(above). Rule V2
 is stated for the whole surplus so that rule V2 does not depend on the dust action.
 Under `AddDustToFee` with a change memo, the selector therefore refuses some transactions
 that would be valid (principle 6). In every other case the change outputs of a shielded
@@ -954,7 +1184,8 @@ The transaction then has no spend and no output in it.
 
 **A value pool in the first stage of closure.** Rule V2 takes one of three forms for
 `X`. Form 2 or form 3 applies when `X` is the value pool of the change. Form 1 applies
-otherwise.
+otherwise. The three forms of rule V2 are cases of one test. They are not the forms of a
+bundle.
 
 1. **The change does not go to `X`.** The outputs in `X` are the payments in `X`. Rule V2
    requires `q_X = 0`, or `t_X > q_X`. The requirement is a lower bound on the input
@@ -987,14 +1218,16 @@ less than `P + F`. The forms above keep `q_X`, as the consensus rule does.
 
 **A stricter state admits less.** Take two assignments of closure states to the value
 pools. Let the second be at least as strict as the first for every value pool. A
-transaction that satisfies the rules of this section under the second assignment
-satisfies them under the first. The reasons, from the strictest state down: a
+transaction that satisfies the rules of the table of the closure states under the second
+assignment satisfies them under the first. The reasons, from the strictest state down: a
 transaction without a spend and without an output in a value pool has no output there; a
 transaction without an output in a value pool has outputs worth zero there; outputs
 worth zero satisfy the rule of the first stage; and an open value pool has no rule.
 
 This statement is about one transaction: its payouts and the destination of its change
-are fixed. It is a statement about rule V2 alone. It does not say that the selector
+are fixed. It is a statement about rule V2 alone. The two assignments can give a bundle
+different forms, and so the transaction different fees. The statement does not say that the
+selector
 finds the same proposal, or the same change mode, under both assignments: the routing of
 the payments (section 6.1) and the change modes that a strategy lists (section 8.4) read
 the closure states.
@@ -1007,8 +1240,9 @@ consensus rule.
 ### 6.7 Rules V3 and V0, and the order of the rules
 
 **Rule V3.** The value pool of the change mode is one of the value pools that
-`change_modes` lists, for the fixed context and the source value pools of the mode
-(section 8.1). A strategy lists a value pool only if the account can receive change in
+`change_modes` lists, for the fixed context and the source facts of the mode
+(section 8.1): the source value pools, and two facts about the transparent input classes. A
+strategy lists a value pool only if the account can receive change in
 it. A strategy never lists a value pool in the second stage of closure. A strategy lists
 a value pool in the first stage of closure only if it is one of the source value pools.
 Rule V3 does not test the number of change outputs or the
@@ -1155,7 +1389,7 @@ candidate is the member.
 
 - **Soundness.** For every proposal that the selector returns, the candidate is admissible
   in the mode of the proposal and within the limits. The proposal records the fee that
-  the transaction pays.
+  the transaction pays and the form of each bundle.
 - **Completeness.** Suppose that the request passes the preconditions of section 6.1,
   that storage and the fee rule return no error during the
   search, and that the inputs of the request pass the test of the range
@@ -1250,6 +1484,16 @@ pub struct SpendCounts { /* one count for each value pool */ }
 /// The total value of the notes of a candidate in each value pool.
 pub struct InputTotals { /* one total for each value pool */ }
 
+/// What a change strategy reads about the source classes of a transaction.
+pub struct SourceFacts {
+    /// The value pools from which the transaction spends notes.
+    value_pools: BTreeSet<ShieldedPool>,
+    /// Whether the transaction spends a transparent coinbase output.
+    coinbase: bool,
+    /// Whether the transaction spends a post-quantum output.
+    post_quantum: bool,
+}
+
 pub trait FeeRule {
     // ... the existing `fee_required` ...
 
@@ -1276,12 +1520,12 @@ pub trait FeeRule {
 pub trait ChangeStrategy {
     // ... the existing associated types, `fee_rule` and `dust_output_policy` ...
 
-    /// Returns the change modes that this strategy lists for a transaction that
-    /// spends from `source_value_pools`, most preferred first.
+    /// Returns the change modes that this strategy lists for a transaction with the
+    /// source facts `sources`, most preferred first.
     fn change_modes(
         &self,
         context: &SelectionContext,
-        source_value_pools: &BTreeSet<ShieldedPool>,
+        sources: &SourceFacts,
         crossing: Crossing,
         split_plan: Option<&SplitPlan>,
     ) -> Vec<ChangeMode>;
@@ -1341,6 +1585,16 @@ floors by subtraction, because its result is an amount.
 attempt is the attempt without a crossing (section 10.1). The source value pools of a
 mode are the value pools with a positive spend count.
 
+`SourceFacts` holds the three things that a strategy reads about the source classes of a
+transaction (section 15.3): the source value pools, whether a source class holds coinbase
+outputs, and whether a source class holds post-quantum outputs.
+
+Sections 6 to 10 state their rules for a transaction whose inputs are all notes. The last
+two facts are then false, and the source value pools are the only source fact. Section
+15 has the general case. There the spend counts and the input totals have one entry for
+each input class (section 15.1). `mode_fee` and `balance_in_mode` receive the spend
+counts, and the three facts follow from them.
+
 Each variant of `ModeError` names the test that failed (section 6.7):
 
 - `ChangeModeNotPermitted`: rule V3 fails.
@@ -1394,7 +1648,7 @@ make its result depend on how the input totals divide into notes.
   that holds a fixed set of inputs. Its default implementation goes through the change
   modes in the order of preference, and returns the first balance. The paths of
   section 15 do not need it.
-- The selection of shielded notes no longer uses `ChangeError::DustInputs`. Every eligible
+- The selection of shielded notes returns no `ChangeError::DustInputs`. Every eligible
   note is worth more than the floor.
 - `select_change_pool` and the split count inside `single_pool_output_balance` go. The
   list of change modes replaces them.
@@ -1452,9 +1706,11 @@ laws. The tests of section 12 check each law against each strategy.
   at most the floor, which is less than the value of the note. The condition "already a
   source" matters: the first spend of a bundle can cost twice the floor with the default
   padding, and more with a greater minimum.
-- **S4. The listed value pools do not depend on the split plan.** Section 15.3 states
-  this law for a list that has a transparent change mode or "no change output". Every list
-  of a payment without a change memo has "no change output".
+- **S4. The listed value pools do not depend on the split plan.** The statements below
+  are for a transaction whose inputs are all notes, and for a list of shielded change
+  modes. Section 15.3 states the general law, for every set of source classes and for a
+  list that has a transparent change mode or "no change output". Every list
+  of a payment without a change memo has "no change output" (section 15.3).
   - The value pools of the change modes that `change_modes` lists, and their order, depend
     only on the fixed context, the source value pools and `crossing`. They do not depend
     on the dust action of the strategy.
@@ -1487,10 +1743,11 @@ pass the test of the range of section 10.1.
 
 The search uses the two consequences for eligible notes only, and an eligible note is
 worth more than the floor (section 3.1). The model of section 19 proves the second
-consequence also for a note worth exactly the floor, under two conditions of its own:
-the sum of the input totals of the larger candidate is within the range, and `mode_fee`
-returns a fee for the larger candidate. The test of section 10.1 and the requirement
-above give neither for such a note, because the note is not eligible.
+consequence also for a note worth exactly the floor, under one condition of its own:
+the sum of the input totals of the larger candidate is within the range. For the two fee
+rules of the model, `mode_fee` then returns a fee for the larger candidate: that candidate
+passes rule V0, so its mode fee is at most the sum of its input totals. The test of section
+10.1 does not give the condition for such a note, because the note is not eligible.
 
 **Why the rules give law S3.** One more spend adds at most one logical action to a bundle
 that is not empty (section 17.3), and changes no other bundle. The fee rule adds at most
@@ -1563,7 +1820,8 @@ strategy lists no change mode for that attempt, and the selector does not make t
 attempt. If the strategy then lists no change mode for every potential attempt, the
 request fails the fourth precondition of section 6.1. If the same request without the
 change memo passes that precondition, the error says that no change output that the
-request can have carries the change memo. That is so whenever the request has a potential attempt: without the memo, the strategy
+request can have carries the change memo. That is so whenever the request has a potential
+attempt: without the memo, the strategy
 lists "no change output" for every potential attempt (section 15.3). If the strategy
 lists a change mode for another potential attempt, the search goes on with the attempts
 that have one, and the change of a result is shielded and carries the memo.
@@ -1601,19 +1859,50 @@ Two policies give a split plan:
 
 ### 8.5 The fee of a proposal
 
-Principle 1 needs two changes outside the change strategy:
+Principle 1 needs three changes outside the change strategy:
 
 - **The builder.** The wallet passes the fee of the proposal to the builder, on both paths
   (`Builder::build` and `Builder::build_for_pczt`). Today both paths compute the fee from
   the fee rule (`zcash_client_backend/src/data_api/wallet.rs:3571,3960`;
-  `zcash_primitives/src/transaction/builder.rs:2096,2204`).
-- **The check of a proposal.** A proposal is valid only if, for each step, the recorded
-  fee is at least the fee that the fee rule gives for the layout of the step, and exceeds
-  that fee by at most `K`. The check applies to a proposal that the selector builds and
-  to a proposal that the wallet decodes. A decoded proposal does not carry the dust
-  action, so the check cannot tell whether a dust action allowed the excess. The check
-  limits the loss to `K` in each step. The check also tests every transparent output of
-  every step against its relay dust threshold (section 15.1).
+  `zcash_primitives/src/transaction/builder.rs:2096,2204`). The recorded fee is the mode fee
+  plus any surplus that the strategy assigns to the fee under rule V1 (sections 6.5 and
+  15.3). If the wallet gave the builder the mode fee alone in that case, the inputs would be
+  worth more than the outputs plus the fee, and the builder would refuse the transaction (row
+  D4 of section 11).
+- **The forms.** The wallet passes the recorded form of each bundle to the builder
+  (section 6.6). The transaction then has the layout for which the selector computed the
+  mode fee. The wallet passes no closure state and no state of the caller.
+- **The check of a proposal.** The wallet checks each proposal that the selector builds and
+  each proposal that the wallet decodes. The wallet tests what the recorded steps show. A proposal is
+  valid only if these hold for each step:
+  - *The balance.* The inputs are worth the outputs, the ZIP 233 amount and the recorded fee
+    together.
+  - *The fee.* The wallet computes the fee of the recorded layout under the fee rule, and
+    compares the recorded fee with it. The recorded fee is at least that fee, and exceeds it by
+    at most `K`. The
+    layout follows from the recorded inputs, the
+    recorded outputs and the recorded forms (section 6.3). A decoded proposal does not carry
+    the dust action, so the wallet cannot tell whether a dust action allowed the excess. In each
+    step the excess over the fee for the recorded layout is at most `K`. The comparison gives no
+    bound on the cost of a greater padding.
+  - *The relay dust threshold.* Every transparent output is worth at least its threshold
+    (section 15.1).
+  - *The consensus rules of the target height on the recorded outputs.* For a value pool that the
+    consensus states put in the first stage of closure, the outputs in the value pool are worth at
+    most as much as the spends there. Equal values pass.
+  - *The forms and the outputs.* Each recorded form can hold the recorded outputs of its value
+    pool. The one case that fails is a payment or a change output in Orchard or in Ironwood with a
+    recorded form that has `enableOutputs` 0. Every Sapling padding passes, because it gives
+    minimums alone (section 6.6). The wallet needs no state of a caller for this test.
+
+  In this check the wallet does not repeat the tests of the selection: rule V2 on the whole surplus,
+  rule V3, the routing, and every test that depends on a state or a policy of the caller. A
+  serialized
+  proposal is a message from the selector to the code that builds the transactions, for example
+  across a foreign function interface. The wallet trusts the selector for what only the selector
+  knows. So the wallet does not test a stricter state of a caller, and it does not test the strict
+  rule of the first stage (section 6.6). A proposal that no selector of this design returns can
+  pass the check.
 
 ### 8.6 The policy for change is a preference
 
@@ -1627,7 +1916,8 @@ The selector chooses the notes first, and the change mode second.
   to one output, which has no least value from the plan.
 - **The value pool of the change.** The selector takes the first change mode, in the
   order of the strategy, for which the same two tests pass. With shielded change modes
-  only, that is the first value pool. A change mode of section 15.3 names no value pool.
+  only, that is the first value pool of the list that has a change mode for which they pass. A
+  change mode of section 15.3 names no value pool.
 - **Fewer notes before a preferred change mode.** The selector does not spend one more
   note to reach a more preferred change mode.
 
@@ -1659,10 +1949,11 @@ sections 10.3 and 10.4.
 **The managed value pool and closure.** #3036 takes the most recent value pool as the
 managed value pool. That value pool can be closed. A
 value pool in the second stage of closure can receive no change, so a policy has no
-split plan for it. Proposed: the policy takes the managed value pool from the closure states,
+split plan for it. The proposed rule: the policy takes the managed value pool from the
+closure states,
 as the most recent open value pool in which the account can receive change.
 
-This document does not decide whether the policy is a part of the change strategy, or a
+Section 14.1 has the question whether the policy is a part of the change strategy, or a
 value beside the change strategy as in #3036.
 
 ## 9. Storage
@@ -2011,13 +2302,64 @@ with several source value pools, the transaction draws on the earlier value pool
 much as the limits allow, and on the last value pool as little as the payouts need
 (section 10.4).
 
+**The further attempts.** The attempt without a crossing and the other attempts above are the
+**ordinary attempts** of their lock classes. After all the ordinary attempts for the same lock
+classes, with every set of transparent inputs for which the selector reaches step 2 of
+section 15.4, the selector makes one **further attempt** for each
+value pool `X`, in the pool order, for which all of these hold:
+
+1. `X` is in the first stage of closure.
+2. `X` is one of the value pools of the source sets above: it is usable and permitted, it has an
+   eligible note in those lock classes, and its cap is at least 1.
+3. For the notes of `X` as the only source class, the strategy lists a shielded change mode in `X`.
+   By sections 8.4 and 15.3 that is so exactly if the account can receive change in `X` and in no
+   open value pool, and the policy of the strategy is not `RequireTransparentChange`.
+4. No ordinary attempt for the same lock classes has the notes of `X` as its only source class.
+
+The notes of `X` are the only source class of the further attempt: it has no note of another value
+pool and no transparent input. Its `Crossing` is that of the other attempts. It cannot be the
+attempt without a crossing, whose value pool holds the payments and is open. Its candidates are
+those of section 10.3, with the lock classes of the group. The steps of section 10.6 after a result
+are those of every attempt.
+
+A request that passes its checks has no payment in `X` (the sixth precondition of section 6.1), so the
+attempt without a crossing has another source value pool. For such a request, condition 4 fails only
+if `X` is the first of the value pools in the source sets and the selector
+makes an attempt with that value pool without a transparent input. If conditions 1 to 3 hold, the
+further attempt therefore exists in two cases, which can hold together. In the first case,
+an earlier value pool of the pool order is in every source set that
+has `X`. In the second case, the last legacy set of section 15.4 is not empty, and every ordinary
+attempt with notes has all inputs of that legacy set.
+
+The reason for the attempt: in a call with change in `X`, rule V2 has form 3 at `X` beside another
+source class (section 6.6). The value of the other inputs can then raise the change above what rule V2 admits,
+and without change in `X` the surplus can be without a destination. The notes of `X` alone can
+still pay. In the call with change in `X`, rule V2 then has form 2 at `X`, which puts no bound on the
+input total. In a call without a change output, rule V2 has form 1 at `X`.
+
+The further attempts come last among the attempts for their lock classes. So they change no result
+of the attempts before them. Each of the two groups below can have further attempts. Those of the
+first group come before every attempt of the second group. So a
+proposal of a further attempt of the first group takes the place of a proposal that the second group
+would give. The proposal of the first group spends notes of the preferred lock class alone.
+An error of the fee rule in a
+further attempt ends the search, as in every attempt, also where the second group would give a
+proposal. The further attempts need no query of their own, and the test of the range covers their
+notes. A group has at most one further attempt for each value pool in the first stage of closure,
+with the consensus states from NU8 at most two. Each of them has one source value pool. So each adds
+at most twice the cap of `X` to the candidates of the group, and no binary search.
+
+This rule is for a payment. An all-funds request names its input classes and has no attempts
+(section 15.5), so it has no further attempt.
+
 **Lock classes.** The attempts form two groups. The first group has the attempts above
 for the preferred lock class alone. The second group has the attempts above for both
 lock classes. The two groups can have different source sets: a value pool whose
 eligible notes all have the other lock class is a source in the second group only. The
 selector goes through the first group and then through the second. In each group the
-attempt without a crossing comes first, if the group has one. So each of the other
-attempts of the first group comes before the attempt without a crossing of the second
+attempt without a crossing comes first, if the group has one, and the further attempts come
+last. So each of the other attempts and each further
+attempt of the first group comes before the attempt without a crossing of the second
 group.
 
 The preference for a lock class is this order of the groups: the attempts with the
@@ -2308,7 +2650,7 @@ and at most one under `PreferFewest`.
 
 ### 10.5 Evaluation of a candidate
 
-The selector asks the strategy for its change modes for the source value pools and the
+The selector asks the strategy for its change modes for the source facts (section 8.1) and the
 `Crossing` of the attempt, without a split plan. By law S4, no listed change mode is a split
 (section 15.3).
 
@@ -2435,18 +2777,20 @@ The unswept proposal has the change mode and the balance of the result, and in s
 the selector asks the strategy for its change modes without a split plan, for every
 further candidate. Every proposal that step 3 can return is then sound, as it is for a
 request whose policy has no split plan. The selector does not return an error: it has a
-sound proposal. The rule answers one failure, that of the choice for the candidate of
-the result. It does not detect every breach of law S4, and it does not repair a strategy
-whose list without a split plan is wrong.
+sound proposal. The selector answers one failure in this way, that of the choice for the candidate
+of the result. The selector does not detect every breach of law S4, and it does not repair a
+strategy whose list without a split plan is wrong.
 
 The change mode of the unswept proposal is the change mode of the result, or a change
 mode with more outputs that comes before it in the list. Such a change mode can be in
 another value pool than the change of the result. This can happen when the change mode
-with one output of that value pool failed rule V2 in the search and a higher fee of the
-split makes rule V2 pass (form 3 of section 6.6, for the two fee rules of the
-repository). The proposal is still sound.
-The selector does not keep the change
-in the value pool of the result. A change mode with more outputs can also break a limit that the
+with one output of that value pool failed rule V2 in the search (form 3 of section 6.6), and
+the mode fee of the split is greater by enough for rule V2 to hold. Under a fixed fee the two
+mode fees are the same. Under a ZIP 317 rule the padding and the grace actions can also keep
+them the same. The proposal is sound in every case. The selector takes the first split that
+passes, also in another value pool than the change of the result. If no split before the
+change mode of the result passes, the unswept proposal keeps the change mode of the result. A change
+mode with more outputs can also break a limit that the
 change mode with one output respects; the limit test of step 2 covers that.
 
 **3. The selector adds notes beyond the result.** The selector sweeps if the policy has a
@@ -2457,7 +2801,7 @@ of every transaction is transparent, and a sweep could move value of the notes t
 sweeps out of the managed value pool into the transparent change output: the change
 grows by the value of the swept notes less any rise of the fee. In an instance with a fixed fee, the change would grow by the 300 of a swept note. The
 selector therefore asks for no sweep plan under that policy. A sweep plan that admits no note is still a
-sweep plan: the policy has decided, the proposal is the unswept proposal, and the
+sweep plan: the proposal is then the unswept proposal, and the
 selector adds no free inputs. The managed value pool need not be the value pool of the
 change of the unswept proposal.
 
@@ -2503,13 +2847,15 @@ For such a value pool `p`:
   cap. A dust note that is only in the remainder of the list is not a free input: the
   selector makes no further query.
 - `k` is the greatest number of further spends in `p` for which the mode fee in `m` is
-  still `F`, for the candidate that the selector has kept up to this value pool. `k` is
+  at most `F`, for the candidate that the selector has kept up to this value pool. `k` is
   at most the number of those dust notes, and can be 0. A number of spends for which the
   fee rule returns an error is not among them. By law S1 the mode fee does not fall when
   a spend count grows, so among the numbers for which the fee rule returns a fee, those
-  that keep `F` come first. For the two fee rules of the repository a fee is available
-  for every smaller number when it is available for a greater one, and the numbers that
-  keep `F` are then `0, …, k`. Law S1 alone does not give that: another fee rule could
+  with a mode fee of at most `F` come first. For the two fee rules of the repository a fee
+  is available
+  for every smaller number when it is available for a greater one, and the numbers with a
+  mode fee of at most `F` are then `0, …, k`. Law S1 alone does not give that: another fee
+  rule could
   return an error for a smaller number and `F` for a greater one. The selector therefore
   tests each `j` that it goes through. An error of the fee rule for a new candidate is
   local to that candidate: the selector does not keep it, and the error ends nothing.
@@ -2532,16 +2878,44 @@ order is part of the rule. The grace actions are shared between the bundles, so 
 inputs of one value pool can leave no room in the next, and another order can give
 another total.
 
-A free input changes neither the change mode nor the mode fee, and its value goes to the
-change. The fee that the transaction pays does not rise, and it falls only in the case
-that the paragraph on `AddDustToFee` below describes. The number of actions can grow. Let `A` be the number of actions of the bundle
+A free input does not change the change mode. By law S1 the mode fee of a transaction with
+free inputs is at least `F`, because the transaction has every input of the unswept
+proposal. The test admits a mode fee of at most `F`. So a transaction with free inputs has
+the mode fee `F`, and the value of the free inputs goes to the change. The fee that the
+transaction pays does not rise, and it falls only in the case that the paragraph on
+`AddDustToFee` below describes.
+
+With the layout of section 6.3, law S1 holds also for the first input of a value pool that is
+not a source. The form of each bundle does not depend on the inputs of the transaction,
+so one more input takes no output from a bundle. An instance: Sapling is in the first stage
+of closure, the marginal fee is 1,000, and there are two grace actions. The unswept proposal
+spends a Sapling note of 30,000 for an Ironwood payment of 20,000 with Ironwood change. The
+account has three Ironwood dust notes of 500. The table gives the logical actions of each
+bundle and of the transaction, and the mode fee:
+
+| Dust notes | Sapling bundle | Ironwood bundle | Transaction | Mode fee |
+|---|---|---|---|---|
+| 0 | 2: one spend, two dummy outputs | 2 | 4 | 4,000 |
+| 1 | 2: one spend, two dummy outputs | 2 | 4 | 4,000 |
+| 2 | 2: one spend, two dummy outputs | 2 | 4 | 4,000 |
+| 3 | 2: one spend, two dummy outputs | 3 | 5 | 5,000 |
+
+The first two dust notes take the places of the dummy spends of the two Ironwood actions. The
+third dust note needs a third Ironwood action. So `k` is 2. If the list of storage holds the
+dust notes, the new candidate with two of them is within the limits and the policy dust
+threshold is at most 6,000, then the selector adds two dust notes. The change is 7,000 in the
+place of 6,000, and the fee stays 4,000.
+
+The number of actions of a bundle can grow. Let `A` be the number of actions of the bundle
 with its padding, `s` its spends and `o` its real outputs. In a bundle whose spends and
 outputs share actions (Ironwood, and Orchard before NU6.3), a free input adds one action
 exactly when `s` equals `A`. In a bundle with separate actions (Orchard from NU6.3), it
 adds one exactly when `s + o` equals `A`: with one spend, one change output and the
 default padding, a free input makes three actions of two. Otherwise the spend takes the
 place of a dummy spend. In a Sapling bundle, each free input adds one spend, which
-raises the number that ZIP 218 bounds and need not raise the logical actions. Where the
+raises the number that ZIP 218 bounds. It need not raise the logical actions of a bundle
+in the default form, and it raises those of a bundle without outputs (the second stage of
+closure) by one. Where the
 logical actions of the transaction grow, the fee of a ZIP 317 rule with a positive
 marginal fee stays the same exactly when the new total is within the grace actions; a
 fixed fee does not depend on the number. The limit test of the new candidate covers the
@@ -2593,7 +2967,9 @@ to the fee.
 Under `AddDustToFee` with a change memo, an unswept proposal with a shielded change output
 can pay more than its mode fee `F`. With a surplus `r` above 0 and below the policy dust
 threshold `T`, and at most the cap `K` of section 6.5, the transaction pays `F + r`, and
-its change output has the value 0. This paragraph is about that case. An unswept proposal
+its change output has the value 0. The proposal records the fee `F + r`, and the wallet
+gives the builder that fee and not `F` (section 8.5). This paragraph is about that case. An
+unswept proposal
 with "no change output" can pay more than `F` too, and a payment with that change mode gets
 no free input (below). Free
 inputs worth `D` in all make the surplus `r + D`. If `r + D` is still below `T` and at
@@ -2933,6 +3309,29 @@ checks on it (`check_transaction_size`, `check_shielded_action_limits`). A failu
 these checks means that the selector and the checks disagree, which is a defect. The
 selector returns the error of the check.
 
+**A transaction without an output.** The consensus rules have a condition on the outputs of a
+transaction, and the condition depends on the version:
+
+- *Version 5.* The transaction has a transparent output, a Sapling Output description, or an
+  Orchard action of a bundle with `enableOutputs` 1 (protocol specification, section
+  "Transaction Consensus Rules").
+- *Version 6.* The same, or an Ironwood action of a bundle with `enableOutputs` 1.
+- *Version 7.* The same as for version 6, or a ZIP 233 amount above zero (ZIP 248). The code is
+  `TransactionData::check_v7_consensus_rules` in `zcash_primitives`.
+
+So a transaction of version 7 can have no output at all: a transparent input can pay exactly a
+ZIP 233 amount above zero and the fee. The released builder refuses a transaction of version 7
+that does not meet the condition, with `Error::V7Consensus`. The builder of this design also
+refuses a transaction of version 5 or 6 that does not meet it (section 6.6).
+
+Every transaction of the selector has version 7, and it meets the condition of that version. A
+payment request that passes its checks has a payout or a ZIP 233 amount above zero (section
+6.1). A payout is an output in an open value pool or a transparent output, and the ephemeral
+output of ZIP 320 is transparent. The residual output of an all-funds request is in an open value
+pool or is transparent (section 15.5). A payment request that passes its checks and has no payout
+has a ZIP 233 amount above zero, and that amount meets the condition also in the change mode "no
+change output".
+
 An error of storage or of the strategy ends the search. The selector returns that error.
 This holds for every call of `balance_in_mode` of the search: an evaluation, a step of a
 binary search and an all-notes call. The one exception is the call of `mode_fee` for
@@ -2981,9 +3380,10 @@ makes no all-notes call. Otherwise it
 makes the all-notes calls in order, one for every pair of an attempt and a listed change
 mode with one output, before it chooses a reason. There can be no such pair: the
 selector then makes no call, and reason 4 applies. By law S4 no listed change mode
-is a split, so there is no pair exactly when there is no attempt of the report: for a
-request with transparent sources, an attempt with the last set of a group
-(section 15.4).
+is a split, so there is no pair exactly when there is no attempt of the report. For a
+request with transparent sources, the pairs are the calls of section 15.4: for each group, the
+calls for its last set alone, for the ordinary attempts with that set, and for its further
+attempts. There is then no pair exactly when that list of calls is empty.
 
 A call that returns an error that ends a search (section 10.5) ends the reporting. The
 selector returns that error, makes no later call, and reports no reason. After the test
@@ -3062,15 +3462,21 @@ limit refuses sets no second record.
    same request under another policy, which can have other sources and
    another report. The fact is about the transaction of that candidate, and not about
    the request or the account. Another attempt of the same request can have a list
-   with a change output: with `ShieldChange`, a change receiver in Orchard alone,
-   Orchard in the first stage of closure, an Ironwood note of 30,000, an Orchard note
-   of 5,000, a payment of 20,000 in Ironwood and a fee of 1,000, the record is from
-   the attempt with the Ironwood note alone, whose list has no change output, and the
-   two attempts with the Orchard note list Orchard change. The Orchard note alone is
-   worth less than the payment and the fee, and fails rule V0; the two notes together
-   would return 14,000 to Orchard from a spend of 5,000 there, which rule V2 refuses. If the list has a change output, the candidate failed the balance test in
-   every change mode with one: the inputs do not pay for the output, or rule V2 refuses
-   the change in its value pool. That holds because the strategies of the repository
+   with a change output. An instance: `PreferUnlocked`, `ShieldChange`, a shielded change
+   receiver in Sapling alone, Sapling in the first stage of closure, an admitted-locked
+   P2PKH output of 30,000, an unlocked Sapling note of 5,000, a payment of 20,000 to an
+   Ironwood recipient outside the account, a fixed fee of 1,000, no change memo and no
+   other spendable input. The record is from the evaluation of the P2PKH output alone, whose
+   list has no
+   change output, and the attempt with the Sapling note alone lists Sapling change. The
+   Sapling note alone is
+   worth less than the payment and the fee, and fails rule V0. The two inputs together
+   would return 14,000 to Sapling from a spend of 5,000 there, which the selector refuses under
+   rule V2. The further attempt of the second group has the Sapling note alone again, and fails
+   rule V0.
+   If the list has a change output, the candidate failed the balance test in
+   every change mode with one: the inputs do not pay for the output, or the change breaks
+   rule V2 in its value pool. That holds because the strategies of the repository
    list "no change output" first (section 15.3), so every change mode with a change
    output comes after it. The attempt of the record need not be the first attempt of
    the request, and an earlier attempt can have another list. Instance: `PreferUnlocked`,
@@ -3129,20 +3535,22 @@ limit refuses sets no second record.
    reports the value pool of the first such call: the first value pool, in the pool
    order, at which the rule fails. The error holds that value pool (section 8.1). The eligible notes of that attempt
    are worth at least `P` plus the mode fee of the all-notes candidate in that mode, and
-   rule V2 refuses them together at the reported value pool. That value pool is in the
+   they fail rule V2 together at the reported value pool. That value pool is in the
    first stage of closure: rule V2 fails at no other value pool for a listed change mode
    and a request that passes the preconditions. Such a request has no payment in that
    value pool (the sixth precondition of section 6.1), so the change goes to it, and
    rule V2 has form 2 or form 3 there. In form 2, `P` plus the mode fee is 0, where
-   `P` has the ZIP 233 amount, and rule V2 refuses there every candidate of the attempt
-   that passes rule V0 in that mode. The first such call is never a call of the attempt
+   `P` has the ZIP 233 amount, and every candidate of the attempt that passes rule V0 in that
+   mode fails rule V2 there. The first such call is never a call of the attempt
    without a crossing, whose value pool is open (section 10.1). In form 3, with another
    source value pool, a candidate with fewer notes can pass rule V2; no candidate that
    the selector evaluated passed. A fixed set of transparent inputs alone does not give
    that: with the value pool of the change as the only source value pool beside the
-   set, rule V2 refuses every selection of notes that passes rule V0 when it refuses
-   all of them, because the value of the set is constant and the mode fee does not
-   rise with fewer notes (section 15.4).
+   set, every selection of notes that passes rule V0 fails rule V2 when all the notes together fail
+   rule V2, because the value of the set is constant and the mode fee does not
+   rise with fewer notes (section 15.4). The group of the call also has an attempt with the notes of
+   the reported value pool alone and without a transparent input, an ordinary attempt or a further
+   attempt (section 10.1). That attempt gave no result either.
 - **Reason 4: insufficient funds.** Every all-notes call fails with `ValueTooLow`, or
    the selector has neither record and there is no pair of an attempt and a listed change mode
    with one output. The selector reports two values of one all-notes call: the sum of the
@@ -3161,6 +3569,47 @@ limit refuses sets no second record.
    not give a value within the range. A change
    mode for which `mode_fee` returns an error has no such value. `required` is absent in
    the report if no change mode has a value within the range of `Zatoshis`.
+
+**What a further attempt adds to the reports.** The selector evaluates the candidates of a further
+attempt (section 10.1) as those of every attempt, and it can keep one of them as the first record or
+as the second record. Without a change memo the list of a further attempt has "no change output" and
+then change in its value pool. With a change memo the list has that change alone, and only the first
+record is possible. For each record the selector keeps the first candidate of the whole search that
+qualifies. The search goes on after a record: the attempts of the second group come after the further
+attempts of the first group. For a request without a proposal, a further attempt can change the
+report in these ways:
+
+- *Another reason from a record.* If no other candidate of the search qualifies for the first record,
+  and a candidate of a further attempt does, the report is reason 1, also where an earlier candidate
+  is the second record. An instance: `Exclude`, so that the search has one group; `ShieldChange`;
+  `Reject` with a policy dust threshold of 1,000; no change memo and no ZIP 233 amount; a shielded
+  change receiver in Sapling alone; Sapling in the first stage of closure; a transparent payment of
+  20,000; and a fixed fee of 1,000. The wallet has a P2PKH output of 30,000 and a Sapling note of
+  21,500, both unlocked and eligible, and no other spendable input. The spend policy permits both, the
+  cap of Sapling is at least 1, the byte budget has room for the P2PKH input, and no layout of the
+  instance breaks a limit. The P2PKH output alone is the second record, with the surplus 9,000. Sapling
+  change of 30,500 for the two inputs fails rule V2. The Sapling note alone leaves 500, and Sapling
+  change of 500 is below the threshold, so the note alone is the first record. The report is "change
+  would be dust", with the surplus 500. The same request with `AllowDustChange` has a proposal with
+  Sapling change of 500.
+- *Another candidate for the same reason.* A candidate of a further attempt of the first group comes
+  before every candidate of the second group. If it is the first that qualifies for a record, and a
+  candidate of the second group qualifies too, the record has the candidate and the surplus of the
+  further attempt.
+- *A record and no all-notes call.* If no other candidate of the search qualifies for either record,
+  and a candidate of a further attempt does, the report is reason 1 or reason 5, and the selector
+  makes no all-notes call.
+- *The all-notes calls.* If no candidate of the search qualifies for a record, the selector makes the
+  calls of the further attempts too, at the end of the calls of each group. Such a call can be the
+  first that gives reason 2 or the second form of reason 5. It can also be the call with the least
+  missing amount for reason 4: the first note of another value pool can cost more than the note is
+  worth (section 8.3).
+
+The fixed set of transparent inputs of a call of a further attempt is empty (section 15.4). So, in the
+call with change in the value pool of the attempt, rule V2 has form 2 at that value pool. That call
+gives reason 3 only if `P` plus the mode fee is 0. In a call without a change output, rule V2 has
+form 1 at that value pool. Form 1 holds, because the request has no payment in that value pool, so
+that call does not give reason 3.
 
 **Why reason 2 is true.** If some source value pool of the attempt has more eligible notes
 than its cap, the all-notes candidate breaks a limit, by the argument for the cap
@@ -3224,6 +3673,12 @@ reason 2, and law S4 for the step about `ChangeModeNotPermitted`.
 - Storage is a capability that the caller passes in. The selector calls storage once for
   the note lists, or once more if it starts again (section 9.2), and after the search
   for what section 10.6 needs.
+- The layout function (section 6.3) and the builder must give each bundle the same counts.
+  Both take the form of the bundle as an argument. The selector puts the form together from
+  `PoolClosures` and from the padding of the request, and the builder gets the form from the
+  proposal. Both count the Sapling spends
+  and outputs with `sapling_crypto::builder::BundleType::num_spends` and
+  `BundleType::num_outputs` (sections 6.6 and 8.5).
 
 ## 11. Differences from the current behaviour
 
@@ -3242,11 +3697,11 @@ rows D9, D10, D12 and D15 ask.
 | D2 | `select_change_pool` chooses one value pool for the change. It takes the first value pool in which the account can receive change, from this order: the value pools with a spend or an output of positive value, as Orchard, Ironwood, Sapling; then the fallback value pool; then Orchard; then Sapling. If the account can receive change in none, it takes the first value pool with such a flow, or the fallback value pool. It moves Orchard change to Ironwood after a test against an estimate of the change, made with the fee of a transaction without change (`fees/common.rs:188-243,617-628`). | The shielded change of the attempt without a crossing stays in its value pool, if the account can receive change there (section 8.4). The shielded change of every other transaction that spends a note goes to an open value pool in which the account can receive change, which from NU8 is Ironwood. If the account can receive change in no open value pool, the shielded change goes to a source value pool in the first stage of closure in which the account can receive change. Without one, the change goes to a transparent change output, where sections 8.4 and 15.3 list one. Under `RequireTransparentChange` the strategy lists no shielded change mode, and the change is transparent. |
 | D3 | For a shielded spend, the strategy prices a transaction without change to test for insufficient funds, and prices it again with change (`fees/common.rs:603-753`). | A mode has one fee (principle 2, section 6.4). |
 | D4 | Under `AddDustToFee`, for a surplus below the policy dust threshold and at most `K`: without a change memo the transaction has no change output, and with one it has a change output of value zero. The proposal records the fee with change plus the surplus (`fees/common.rs:878-903`). The builder computes the fee from the fee rule, and returns `ChangeRequired` for a positive difference (`builder.rs:2096,2203-2204`). A test at commit `f50034b452` confirms this, for Sapling and for Orchard notes, with a change memo and without one: the build fails with `ChangeRequired` and the surplus as its value. The build fails in the same way when the change is exactly zero and the strategy drops a change output that would have added a logical action: the recorded fee includes that action. #3422 reports both. | Without a change memo, the transaction has no change output when the change output of the successor would hold less than its dust cutoff and the surplus `r` is at most `K` (section 15.3). It has none under every dust action when that change output would hold exactly 0 and `r` is at most `K`. With a change memo, the transaction has a change output of value zero when `r` is below the policy dust threshold and at most `K` (section 6.5). In both cases the proposal records `F + r`, where `F` is the mode fee of the change mode of the transaction, and the builder uses the recorded fee (section 8.5). For the same notes, a transaction for which both this design and the released strategy turn the leftover into fee pays the same total as today. Two differences concern a request without a change memo. The bound `K` is on the surplus without a change output, and not on the value that the change output would hold. A candidate that cannot pay for the change output can pass, where the released strategy returns `InsufficientFunds`. |
-| D5 | At NU8 a proposal can make a net deposit into Sapling. The builder rejects the transaction (`builder.rs:1583-1602`). A test at commit `f50034b452` confirms this: with Sapling notes worth 99,000 zatoshis and Ironwood notes worth 21,000, the selector proposes a payment of 100,000 to a Sapling address, and the build fails with `SaplingPoolDeposit`. #3788 reports the case of a wallet with Ironwood notes alone. | No payment goes to Sapling: a payment to an address without an eligible receiver is an error of the routing, before the search (section 6.1). Rule V2 rejects a candidate whose change would make the net deposit, during selection. |
+| D5 | At NU8 a proposal can make a net deposit into Sapling. The builder rejects the transaction (`builder.rs:1583-1602`). A test at commit `f50034b452` confirms this: with Sapling notes worth 99,000 zatoshis and Ironwood notes worth 21,000, the selector proposes a payment of 100,000 to a Sapling address, and the build fails with `SaplingPoolDeposit`. #3788 reports the case of a wallet with Ironwood notes alone. | No payment goes to Sapling: a payment to an address without an eligible receiver is an error of the routing, before the search (section 6.1). During selection, a candidate whose change would make the net deposit fails rule V2. |
 | D6 | From NU6.3 the change goes to Orchard only if the transaction spends Orchard notes and the estimated change is less than their value. At NU8 the change goes to Sapling wherever `select_change_pool` puts it. | The change goes to a closed value pool in one case only: the account can receive change in no open value pool, and the closed value pool is a source in the first stage of closure (section 8.4). The attempt without a crossing has its payments in an open value pool, so any shielded change of that attempt goes to an open value pool. Rule V2 is stated for the whole surplus (section 6.6). That differs from a test of the actual outputs only under `AddDustToFee` with a change memo, for a positive surplus that the strategy adds to the fee. |
 | D7 | SQLite removes notes worth no more than the standard marginal fee. `compute_balance` accepts some such notes and reports others as `DustInputs`. | The search selects no note worth at most the floor of the caller's fee rule. After the search, the selector adds such notes as free inputs, where their spends do not raise the fee and an output of the transaction takes their value (section 10.6). `DustInputs` is not used for shielded notes. |
 | D8 | Outside the limited selection, with several value pools, the selector removes whole value pools that it does not need, and spends every selected note of the others (`input_selection.rs:1421-1468`). In the limited selection it spends every note that it selected in the current scope. | A transaction that crosses draws on the value pools in the pool order. It spends the notes of the earlier value pools, as many as the limits allow, and as few notes of the last value pool as the payouts need (section 10.4). |
-| D9 | Outside the limited selection, the selector tests whether one value pool covers the running requirement, and otherwise takes value pools in the preference order until they cover it (`input_selection.rs:1443-1460`). In the limited selection it tries scopes in the order of section 10.1, each on its own (`input_selection.rs:2248-2278`). | Within each group of lock classes (row D12), the selector first makes the attempt without a crossing. The other attempts have the first one, two or three value pools of the pool order as their sources (section 10.1). |
+| D9 | Outside the limited selection, the selector tests whether one value pool covers the running requirement, and otherwise takes value pools in the preference order until they cover it (`input_selection.rs:1443-1460`). In the limited selection it tries scopes in the order of section 10.1, each on its own (`input_selection.rs:2248-2278`). | Within each group of lock classes (row D12), the selector makes the attempt without a crossing, when the request has one, first among the ordinary attempts with an empty set of transparent inputs. The other attempts have the first one, two or three value pools of the pool order as their sources. At the end of the group, a further attempt has the notes of one value pool in the first stage of closure alone. The selector makes it if the strategy lists shielded change in that value pool for those notes, and if no earlier attempt of the group had those notes as its only source (section 10.1). |
 | D10 | The selector makes the limited selection only after a limit is broken. In each scope it adds notes, most valuable first, while the transaction stays within the limits, until they cover the requirement, and takes the first selection that does (`input_selection.rs:1741-1779,2405-2646`). | In each attempt, after the oldest-first candidates, the selector goes through the most-valuable candidates. Among those it takes the one with the fewest notes (sections 10.3 and 10.4). |
 | D11 | The single-note query returns the oldest note worth at least the required amount, by value pool, then lock class, then age. If no note covers the amount, the selector accumulates notes. | The selector has no search for a single note, and `NoteSelection::PreferSingle` is removed (section 10.2). `InputSource::select_single_spendable_note` goes. A caller that wants few notes uses `NoteSelection::PreferFewest` of #3036. |
 | D12 | For a single note, the value pool ranks before the lock class. | The selector has no search for a single note (D11). For attempts, the lock class ranks before the value pool (section 10.1). |
@@ -3259,21 +3714,22 @@ rows D9, D10, D12 and D15 ask.
 | D19 | The selector reads the wallet metadata in each pass of its loop, before the balance calls of that pass. | The selector reads what the policy for change needs once, after the search (section 10.6). |
 | D20 | The first try for a canonical crossing prefers one note and then accumulates notes (`wallet.rs:987-1004`). `propose_transfer` discards a proposal that is not canonical. It makes the ordinary search after that, after a skipped first try, and after `InsufficientFunds`. For any other error of the first try, among them the error of a limit, it returns the error without the ordinary search (`wallet.rs:1014-1049`). | `propose_transfer` makes no first try. It makes one search, at one anchor (section 10.7). Privacy for a migration is the task of `zcash_pool_migration`. The selector respects the locks of a migration through the `LockedInputPolicy`. |
 | D21 | Storage returns no notes of a value pool whose note commitment tree has no checkpoint at the anchor height, for a selection that leaves out the notes that the wallet cannot spend (`zcash_client_sqlite/src/wallet/common.rs:452-455`, `:493-502`, `:783`; a query for `MaxSpendMode::Everything` returns the error `IneligibleNotes` for such a note that it reads, `:780-782`). The selector does not test this for the value pools of payments and change. The wallet fails with `AnchorNotFound` when it builds a step that uses such a value pool (`wallet.rs:2724-2731`). This was read in the code and has not been run. | Storage reports the value pools without an anchor. Such a value pool is not usable: it is not a source, holds no payment and receives no change (sections 6.1 and 9.2). A send-max with `Everything` fails with the first reason of section 15.5 when the spend policy permits such a value pool and one of its notes is worth more than the floor of its class. |
-| D22 | `Step::from_parts` checks the balance of the values, the Orchard rule and the presence of an anchor height (`proposal.rs:1057-1125`). A proposal is checked against the size bound, and against the ZIP 218 limits where NU7 is active, after selection and again when the wallet builds it (`wallet.rs:1056-1057,2164-2165`). No check compares the fee of a step with its fee rule. | A proposal is also checked for its fee, in each step: at least the fee of the fee rule, and at most `K` more (section 8.5). |
+| D22 | `Step::from_parts` checks the balance of the values, the Orchard rule and the presence of an anchor height (`proposal.rs:1057-1125`). A proposal is checked against the size bound, and against the ZIP 218 limits where NU7 is active, after selection and again when the wallet builds it (`wallet.rs:1056-1057,2164-2165`). No check compares the fee of a step with its fee rule. | A proposal is also checked for its fee, in each step: at least the fee of the fee rule for the layout of the recorded inputs, outputs and forms, and at most `K` more. For a value pool in the first stage of closure the check applies the consensus rule, for Orchard too: equal values pass. The strict rule is a test of the selection alone (section 8.5). |
 | D23 | After each balanced selection, the selector checks the limits for both transactions of a ZIP 320 payment (`input_selection.rs:1741-1746`). If the second transaction breaks a limit, the selector starts the limited selection, which chooses notes for the first transaction only. | The selector checks the limits of the second transaction before the search (section 6.1). |
 | D24 | In a selection from several value pools, an exact total can result from the accumulation. In the limited selection the selector also swaps notes to lower the total toward the requirement, for at most 8 rounds (`input_selection.rs:2363,2485-2577`). | In an attempt with several source value pools, the selector finds an exact total only among the candidates that it generates. Without a change memo, these include the member of a family whose surplus is 0 in "no change output" (section 10.4, principle 6). |
 | D25 | Outside the limited selection, the selector reads notes from storage for a target value, and reads again as the required value grows (`input_selection.rs:2006-2036`). The limited selection reads every spendable note of the permitted value pools once, and selects in memory (`input_selection.rs:1347-1386`). | The selector reads bounded lists and their remainders once, from one view of the wallet (section 9). |
 | D26 | The size bound is a `MaxTransactionSize` argument of the proposal functions, with a default of 320,000 bytes (`wallet.rs:892`, `proposal.rs:54-89`). The action limits are constants in `zcash_protocol::zip218`, and apply where NU7 is active. | The limits are configuration, with the defaults of section 6.3. The selector computes the cap from them. `TransactionLimits` holds the `MaxTransactionSize` of the release together with the other limits. |
 | D27 | `zcash_client_backend` has no support for a ZIP 233 amount (#3755). | The request carries a ZIP 233 amount. The amount is part of `P`, and adds no output and no logical action (sections 6.1 and 6.4). A ZIP 233 amount needs transaction version 7, which every transaction of the selector has (row D34). |
 | D28 | A `SplitPolicy` asks for equal change outputs, from the wallet metadata. The selector adds no note beyond the notes that fund the payouts. | A change mode with several outputs names a least value for each output, so a split plan can have unequal values. After the search, the selector can add the notes of a sweep (sections 8.7 and 10.6). #3036 supplies the policy. |
-| D29 | Three places each hold a part of the rules for closed value pools, each with a network upgrade as a literal: `select_change_pool` (`fees/common.rs:231-243`), the check of a proposal (`proposal.rs:958-1000`) and the builder (`builder.rs:1583-1602`). The rule for Orchard is strict. The rule for Sapling allows equal values. No code has a rule for the second stage of closure. | The caller supplies a closure state for each value pool: open, first stage, second stage or not active. The selector uses the stricter of that state and the consensus state. In the first stage the outputs in the value pool must be worth zero, or strictly less than the spends there, for every value pool. In the second stage a transaction has no output in the value pool (sections 6.1 and 6.6). |
+| D29 | Three places each hold a part of the rules for closed value pools, each with a network upgrade as a literal: `select_change_pool` (`fees/common.rs:231-243`), the check of a proposal (`proposal.rs:1057-1096`) and the builder (`builder.rs:1583-1602`). The rule for Orchard is strict. The rule for Sapling allows equal values. No code has a rule for the second stage of closure. | The caller supplies a closure state for each value pool: open, first stage, second stage or not active. The selector uses the stricter of that state and the consensus state. In the first stage the outputs in the value pool must be worth zero, or strictly less than the spends there, for every value pool. In the second stage a transaction has no output in the value pool (sections 6.1 and 6.6). The check of a proposal and the builder read no state of the caller. They apply the consensus rules (section 8.5). |
 | D30 | SQLite removes notes worth no more than the standard marginal fee from every list of notes for a payment (`value > zip317::marginal_fee`). | The selector states the bound in each query. An oldest-first list holds notes worth more than the floor. A most-valuable list has the bound 0, so it can end in dust notes (section 9.2). |
-| D31 | `create_pczt_from_proposal` takes the padding of the Orchard bundle from its caller (`wallet.rs:2828,3913`). Every change strategy computes the fee with the default padding (`fees/zip317.rs:216,377`, `fees/fixed.rs:154`). A caller that passes another padding can change the layout of the transaction. `Builder::build_for_pczt` computes the fee again and tests the balance (`builder.rs:2621-2647`), so the build fails with `InsufficientFunds` or `ChangeRequired` when the fee of the new layout differs from the fee of the proposal. This was read in the code and has not been run. | The caller passes the padding of the Orchard bundle and of the Ironwood bundle with the request. The layout function of section 6.3 uses that padding for the fee and the limits, and the proposal holds it. Both build paths take the padding from the proposal, and take none from their caller. |
+| D31 | `create_pczt_from_proposal` takes the padding of the Orchard bundle from its caller (`wallet.rs:2828,3913`). Every change strategy computes the fee with the default padding (`fees/zip317.rs:216,377`, `fees/fixed.rs:154`). A caller that passes another padding can change the layout of the transaction. `Builder::build_for_pczt` computes the fee again and tests the balance (`builder.rs:2621-2647`), so the build fails with `InsufficientFunds` or `ChangeRequired` when the fee of the new layout differs from the fee of the proposal. This was read in the code and has not been run. | The caller passes the padding of the Orchard bundle and of the Ironwood bundle with the request. The layout function of section 6.3 uses that padding for the fee and the limits, and the proposal holds it as a part of the form of each bundle (section 6.6). Both build paths take the form from the proposal, and take none from their caller. |
 | D32 | The released code treats a bundle that the padding requires, in a value pool that the transaction does not otherwise use, in four ways. Every change strategy computes the fee with the default padding of the Orchard bundle, which requires no bundle (`fees/zip317.rs:216,377`, `fees/fixed.rs:154`). The count for the ZIP 218 limits leaves out an Orchard bundle of a step that does not use Orchard, and counts a required Ironwood bundle where the transaction version has one (`proposal.rs:1556-1589`). The wallet creates the builder of a value pool only when the step uses that value pool (`proposal.rs:1171-1175`, `wallet.rs:2705-2707,2757-2759`). `DeferredPcztBuilder` computes the fee with both builders and then emits a bundle only for requested spends, outputs or change (`builder.rs:898-914,931-935,963-980`), so the fee can count actions of a bundle that the transaction does not have. This was read in the code and has not been run. | One layout function gives the bundle for the fee, for the limits, for the size estimate and for every build path (section 6.3). A required bundle that the transaction does not otherwise use has the minimum of its padding, and at least one action, in all of them. |
 | D33 | The released selector routes a payment to a Sapling address to Sapling. It routes a payment to a unified address to Sapling when the address has a supported Sapling receiver and no supported Orchard receiver. Neither path reads a closure state (`input_selection.rs:1173-1212`). | No payment goes to a value pool in the first or the second stage of closure. A receiver is eligible if its value pool is usable and open, or if the receiver is transparent. A payment to an address that has receivers which the wallet supports, of which none is eligible, is an error of the routing, "no usable receiver", which has the payment index and, for each such receiver, the value pool and the reason. Among the eligible receivers the routing takes a shielded receiver before the transparent one. A transparent receiver is eligible also when a shielded receiver of the address is in an open value pool that is not usable (section 6.1). |
 | D34 | The caller can name a transaction version, which must be valid at the target height (`input_selection.rs:1091-1103`). Where the caller names none, the selector for a payment takes version 7 if a payment goes to a post-quantum receiver or a selected input is post-quantum, and the suggested version otherwise (`input_selection.rs:1245-1249,1397-1406,1734-1737`). The suggested version at NU8 is 6 (`zcash_primitives/src/transaction/mod.rs:282-301`). Shielding takes version 7 if it selects a post-quantum output (`input_selection.rs:3844-3875`). | Every step of a proposal has version 7, also both transactions of a ZIP 320 payment. A request names no version. A request for a target height at which version 7 is not valid is an error (sections 6.1 and 15.4). |
 | D35 | Take an exact payment whose inputs are worth the payments plus the fee without a change output, with a shielded flow, and whose change would be shielded. If the fee with a change output is greater, the strategy returns `InsufficientFunds` (`fees/common.rs:803-807`). If the two fees are the same, the transaction has a change output of value zero. The one exception is `AddDustToFee` without a change memo and with a positive policy dust threshold, under which the transaction has no change output (`fees/common.rs:590-598,856-905`). | Without a change memo, the transaction has no change output, under every dust action (sections 6.2 and 15.3). With a change memo, it has a change output of value zero if its inputs pay the fee with that output. |
 | D36 | No fee rule states a floor. Each released strategy has a default of its own for the policy dust threshold: the ZIP 317 strategies have the marginal fee of their rule, whatever the change output is (`fees/zip317.rs:185-196,346-357`), and the strategy with a fixed fee has the fixed fee (`fees/fixed.rs:124-136`). | The fee rule states its floor. The default of the policy dust threshold is the floor of the input class of an input that spends the change output, under every fee rule: zero under a fixed fee (sections 3.1, 6.5 and 8.1). |
+| D37 | The strategies and the count for the ZIP 218 limits take the number of Sapling outputs from the default bundle type of `sapling-crypto`. That number is at least two for every bundle with a spend or an output. Neither place reads a closure state for it (`fees/common.rs:464-472`, `proposal.rs:1542-1551`). | The proposal states the minimum number of Sapling outputs, which the selector chooses from the closure state of Sapling: 0 in the second stage, and 2 in every other state. The mode fee, the limits and the built transaction use the number of outputs that follows from it (sections 6.3, 6.6 and 17.3). |
 
 ## 12. Laws and tests
 
@@ -3282,7 +3738,11 @@ rows D9, D10, D12 and D15 ask.
 - Property B2 of section 6.3, for every mode and every bundle version.
 - The layout function gives the bundles that the builder builds: for random modes and
   spend counts, the builder accepts the transaction, and its bundles have the numbers of
-  the layout.
+  the layout. The modes include a Sapling note beside each kind of other input, and the
+  closure states include each state of each value pool. The builder gets the recorded forms and no
+  closure state.
+- A proposal has the same forms, the same layout and the same least fee after the wallet
+  serializes and decodes it.
 
 **Tests of each change strategy**
 
@@ -3329,8 +3789,13 @@ rows D9, D10, D12 and D15 ask.
   inputs still pass the test of the range. Then the selector still returns a proposal.
   A note in another value pool can change the attempts (section 10.1), and this test
   does not cover that case.
-- **Limits before preferences.** Example: a split policy wants two change outputs. Two
-  change outputs break the Sapling limit, and one does not. The proposal has one.
+- **Limits before preferences.** Example, with the default limits: Sapling is in the first
+  stage of closure, the account can receive change in Sapling alone, and a split policy
+  wants three change outputs. The result of the search spends 298 Sapling notes and no other
+  input for a transparent payment, and its surplus covers the least values of three outputs
+  at the mode fee with three. With three change outputs the number that ZIP 218 bounds for
+  the Sapling bundle is 301, above the limit of 300. With two change outputs it is 300. The
+  proposal has two change outputs.
 - **Reasons.** For each reason of section 10.8, a wallet for which the selector reports
   it, and a check of what the reason claims. For "change would be dust" with a shielded
   change mode with one output and a positive surplus: the recorded candidate is admissible
@@ -3347,8 +3812,9 @@ rows D9, D10, D12 and D15 ask.
   part meets the conditions, the longest such part. If no part of any list meets them,
   the proposal is the unswept proposal.
 - **Free inputs.** A proposal with free inputs passes the same checks as the proposal
-  without them. The two proposals have the same change mode and the same mode fee. The
-  fee that the first pays is never higher, and with any free input it is the mode fee.
+  without them. The two proposals have the same change mode, and the mode fee of the first
+  is at most that of the second. The
+  fee that the first pays is never higher, and with any free input it is its mode fee.
   The change of the first is worth more by the value of the free inputs and the fee
   saved. A free input can be
   in a value pool from which the proposal without free inputs spends no note.
@@ -3372,6 +3838,15 @@ rows D9, D10, D12 and D15 ask.
   test compares those lists. The order of two outputs of equal value can decide the
   proposal, because the selector applies the rule of the address to the list that
   storage returns (section 15.7).
+- **The further attempts.** Take a request for which the conditions of section 10.1 hold for a value
+  pool `X`. If some set of eligible notes of `X` alone, for the preferred lock class alone, is
+  sufficient with change in `X` and within the limits, and no error ends the search, the selector
+  returns a proposal without an input of the other lock class. If an attempt before the
+  further attempt has a result, the proposal is the
+  one of that attempt. The statement on the other lock class rests on three facts. The attempt of the
+  result has the preferred lock class alone. The selector takes the free inputs from lists with the
+  lock classes of that attempt alone. And the sweep plan is valid: every note of its lists has
+  a lock class of that attempt (section 10.6).
 - **The locks of a migration.** Under `Exclude`, no proposal spends a locked note. Under
   `PreferUnlocked`, a proposal spends an admitted locked note only if no attempt with the
   unlocked notes alone has a result (section 10.7).
@@ -3422,31 +3897,21 @@ with it.
 
 ## 14. Open questions
 
-This section lists what is not settled in this document: the questions without a rule
-(section 14.1), and the rules that this document proposes and that no maintainer has
-confirmed (section 14.2). It also lists consequences of the rules that a reader should
+What is not settled in this document is in two lists: the questions without a rule
+(section 14.1), and the proposed rules (section 14.2). Two more lists follow: the
+consequences of the rules that a reader should
 know (section 14.3), and the points where the Lean model differs from this document
-(section 14.4). The lists hold the points that are known, and they can be incomplete.
-Section 15.9 lists the parts that have no design, and section 17.1 gives the status of the
-claims.
+(section 14.4). Only known points are in the lists, and the lists can be incomplete.
+The parts that have no design are in section 15.9, and the status of the claims is in
+section 17.1.
 
 ### 14.1 Questions without a settled rule
 
-- **The wallet rule of ZIP 219 for a Sapling output** (sections 6.6 and 8.4). From NU8,
-  ZIP 219 requires that a wallet creates no transaction that has a Sapling output
-  together with an input from outside Sapling: a transparent input, or a note of
-  another value pool. This rule is stricter than the consensus rule, and this document
-  does not have it. The rules of section 8.4 give Sapling change in one case: the
-  account can receive change in no open value pool, and the transaction spends Sapling
-  notes. Such a transaction can also have transparent inputs, and the proposal then
-  breaks the rule of ZIP 219. The open question is the form of the rule here: a rule for
-  Sapling alone, or a rule for every value pool in the first stage of closure, by which
-  a transaction with an output in the value pool has no input from outside it.
-- **The note-management policy and the change strategy** (section 8.7). This document does
-  not say whether the policy is a part of the change strategy or a value beside it, as in
+- **The note-management policy and the change strategy** (section 8.7). The open question is
+  whether the policy is a part of the change strategy or a value beside it, as in
   #3036.
 - **The managed value pool** (section 8.7). #3036 takes the most recent value pool as the
-  managed value pool, and that value pool can be closed. This document only proposes a
+  managed value pool, and that value pool can be closed. Section 8.7 has a proposed
   rule: the most recent open value pool in which the account can receive change.
 - **"Change would be dust" with the surplus 0** (section 10.8, reason 1). Without a change
   memo, a shielded change mode with one output refuses the surplus 0 under every dust
@@ -3466,7 +3931,7 @@ claims.
   2,728,879.
 - **The released function for the post-quantum transfer** (section 15.6).
   `propose_move_to_pq_receiver` can stay, as a function that forms a send-max or a
-  payment, or it can go. This document leaves the choice to the implementation.
+  payment, or it can go. The implementer chooses.
 - **A report for a missing change destination** (sections 10.8 and 15.4). The report "the
   surplus has no destination" says whether the list of the reported candidate has a change
   mode with a change output. Where the list has none, the report names no receiver that
@@ -3475,11 +3940,11 @@ claims.
   does not tell the case from a shortfall. The open question is whether to add these two
   diagnostics.
 
-### 14.2 Proposed rules that no maintainer has confirmed
+### 14.2 Proposed rules
 
-This document proposes each rule below. Where an entry says that a part of a rule is
-settled, the proposal is the other part. The entry names the alternative, or what the rule
-costs.
+Each entry below is a proposed rule. Where an entry has a fixed part, the fixed part is a
+requirement of this design, and the proposed part is the rest. An entry names the alternative,
+or what the rule costs.
 
 **Section 6**
 
@@ -3595,8 +4060,8 @@ costs.
   the fee, in the limits, in the size estimate and in every build path. The transaction
   pays for these actions.
 - **No request names a transaction version** (row D34 of section 11; section 15.4). That
-  every transaction has version 7 is settled. Two points are not confirmed: a request can
-  name no version, and a request for a target height at which version 7 is not valid is an
+  every transaction has version 7 is the fixed part. The proposed part has two points: a request
+  can name no version, and a request for a target height at which version 7 is not valid is an
   error.
 
 **Section 15.1**
@@ -3610,8 +4075,8 @@ costs.
   `Everything` that names all receivers of the account fails with the first reason of
   section 15.5 if storage reports an output at an ephemeral receiver that is worth more
   than the floor of its class, in a class that the spend policy permits. Section 15.1 says
-  which outputs storage reports. For a send-max the rule is settled. The proposal is that
-  the rule holds for the other requests too.
+  which outputs storage reports. The rule for a send-max is the fixed part. The proposed part is
+  the same rule for the other requests.
 - **The value of the byte budget** (section 15.1). The selector uses the lesser of the
   configured byte budget and the size bound that it applies. A greater configured budget
   has no effect, and the selector does not report that.
@@ -3665,7 +4130,7 @@ costs.
   keeps an outcome of a sweep only if the transparent part of its layout is that of the
   unswept proposal. A sweep can therefore not add a transparent change output.
 - **Free inputs under `RequireTransparentChange`** (section 15.3). That a request under
-  this policy has no sweep is settled. The proposal is that such a request gets free
+  this policy has no sweep is the fixed part. The proposed part is that such a request gets free
   inputs. The value of a free dust note then goes into the transparent change output,
   where it is public.
 - **The name `TransparentChangeAllowed`** (section 15.3). The released name stays, and its
@@ -3700,7 +4165,7 @@ costs.
 
 - **The change of a shielding in a closed value pool** (section 15.5). A request whose
   residual output is in a value pool in the first or the second stage of closure is an
-  error. For a send-max the rule is settled. What is not confirmed is that the rule also
+  error. The rule for a send-max is the fixed part. The proposed part is that the rule also
   covers the change of a shielding, also in a value pool that the caller names.
 - **The reasons of a failed request with `MaxSpendable`** (section 15.5). The entry is
   about a request that passes its checks and the test of the range, and that neither the
@@ -3712,13 +4177,13 @@ costs.
 - **Which inputs count for `Everything`** (section 15.5). The reports of inputs that do
   not qualify count unconfirmed inputs, immature coinbase outputs and inputs that another
   owner has locked. One reported input that does not qualify, and that is worth more than
-  the floor of its class, makes the request fail. The proposal is that an input counts
-  whatever its confirmations, its maturity and its lock. For the report of the outputs at
-  ephemeral receivers, the confirmations and the maturity are settled: an output of that
-  report counts whatever they are.
+  the floor of its class, makes the request fail. The proposed part is that an input counts
+  whatever its confirmations, its maturity and its lock. The fixed part is about the report of
+  the outputs at ephemeral receivers: an output of that report counts whatever its
+  confirmations and its maturity are.
 - **Free inputs of an all-funds request** (section 15.5). That the selector adds free
   inputs to the proposal of an all-funds request, and that their value goes to the
-  residual output, is settled. The proposal is that the selector takes free inputs only
+  residual output, is the fixed part. The proposed part is that the selector takes free inputs only
   from the classes that the request names. The rule for `Everything` compares each input
   with the floor of its class, so an uneconomic input that the selector does not add does
   not make the request fail. A proposal with `Everything` can therefore leave uneconomic
@@ -3766,8 +4231,36 @@ costs.
   `InsufficientFunds`.
 - **Legacy outputs are spent although notes alone would pay** (section 15.4). If no set of
   legacy outputs of a group pays alone, every later candidate of the group spends the
-  whole last legacy set. That is so also when the notes alone would pay. The transaction
-  then shows the values and the addresses of those outputs.
+  whole last legacy set, apart from those of a further attempt, which comes last (section
+  10.1). That is so also when the notes alone would pay. A transaction that
+  spends the last legacy set shows the values and the addresses of the legacy outputs that it
+  spends.
+- **A second source class can rule out the shielded change** (sections 6.6, 8.4, 10.1 and
+  15.4). Take an account that can receive change in no open value pool, and a transaction whose
+  change goes to a source value pool `X` in the first stage of closure. Beside another source
+  class, rule V2 has form 3 at `X`: the input totals of the other classes must sum to less
+  than `E_X`. A greater input of another class can break that condition. In each group of lock
+  classes for which the first three conditions of section 10.1 hold for `X`, the selector also makes
+  an attempt with the notes of `X` alone, an ordinary attempt or a further attempt. That
+  attempt helps only if the notes of `X` alone pay, within the limits.
+  Otherwise the request can fail although the inputs together are worth more than the payouts and
+  the fee. An instance: `ShieldChange`,
+  no change memo, no ZIP 233 amount, a shielded change receiver in Sapling alone, Sapling in the
+  first stage of closure, a fixed fee of 1,000 and a transparent payment of 20,000. The
+  wallet has a Sapling note of 5,000 and a P2PKH output of 30,000, both unlocked, and no
+  other spendable input. The spend policy permits both. The cap of Sapling is at least 1,
+  the byte budget has room for the P2PKH input, no layout of the instance breaks a limit,
+  and the policy dust threshold is at most 9,000. The P2PKH output alone leaves 9,000, and its
+  list has no change output. The note and the P2PKH output together leave 14,000. Change of
+  14,000 in Sapling is worth more than the Sapling note, and the candidate fails rule V2. The
+  Sapling note alone is 16,000 short. The report is "the surplus has no
+  destination", with the surplus 9,000. Under
+  `TransparentChangeAllowed` and with a P2PKH change receiver, the request has a proposal
+  with P2PKH change of 9,000.
+
+  With a Sapling note of 50,000 in the place of the note of 5,000, the request under `ShieldChange`
+  has a proposal. The two inputs together leave 59,000, which fails rule V2 as Sapling change. The
+  further attempt spends the note alone, with Sapling change of 29,000.
 - **"Insufficient funds" with the sum 0 for a wallet that has funds** (section 15.4). With
   a change memo, the strategy can list no change mode for the last set of transparent
   inputs and its attempts, although it lists one for another potential source set. If the
@@ -3784,6 +4277,37 @@ costs.
 
 ### 14.4 Where the Lean model differs from this document
 
+- **The value pools of the change for an attempt without a crossing** (section 8.4). The
+  first rule of section 8.4 is for an open value pool, because the value pool of the payments
+  is open. The model defines the value pools of the shielded change for this kind of attempt
+  (`paymentPool`) for a closed value pool too (`ChangeStrategy.changePools`). If a request
+  passes its checks, the source value pool of this attempt is open, and the strategy of the
+  model (`ChangeStrategy`) gives the value pools of section 8.4. The theorems about a fixed
+  context are also about lists that no such strategy gives.
+- **The further attempts** (sections 10.1 and 15.4). For each group of lock classes and each set of
+  transparent inputs, the model has up to three kinds of attempts
+  (`SearchContext.roundAttempts`): the
+  set alone (`Round.outputsAttempt?`), the attempt without a crossing
+  (`Attempt.paymentPool?`), and the
+  attempts whose sources are the first value pools of the pool order (`Attempt.generalAttempts`). It
+  has no further attempt (`SearchContext.attempts`). So the model can return no proposal, or a
+  proposal of the second group, where the selector of this document returns the proposal of a further
+  attempt. The report of a request without a proposal can differ too (section 10.8). The
+  statements of
+  sections 17.1 and 19 on the search and on the reasons are about the attempts of the model.
+- **The forms in a proposal** (sections 6.6 and 8.5). A proposal of the model (`Proposal`) has an
+  attempt, the notes, a change mode and a balance. It states no form of a bundle. The layout
+  function of the model takes the closure states and the paddings of the fixed context
+  (`BundleLayout.ofCounts`), from which the selector of this document puts the forms together. The
+  model has no check of a decoded proposal.
+- **A Sapling bundle of a value pool that is not active** (sections 6.3 and 6.6). The layout
+  function of the model is defined for a transaction with Sapling spends or real Sapling outputs
+  while Sapling is not active. It pads the outputs of such a bundle to two
+  (`BundleStyle.padsOutputs`), and the cap of the model from the action limit is then that limit
+  minus 2 (`Limits.bundleCap`). In this document the transaction has no such bundle. No candidate
+  for which rule V2 holds has a spend or a real output in a value pool that is not active, in the
+  model and in this document (`Closure.Rule`). So the difference changes no candidate that the
+  rules admit.
 - **Two input sizes for each kind of transparent output** (section 15.1). The model has at
   most two input sizes for legacy outputs and two for post-quantum outputs. The class of a
   transparent change output takes one of the two, also when the wallet has no output of
@@ -4286,7 +4810,10 @@ in `zcash_primitives`, beside `PQ_OUTPUT_DUST_THRESHOLD`: its result is an amoun
 A transfer to the post-quantum receiver of the account is a send-max or a payment to
 that receiver (section 15.6).
 
-Only a payment comes from a ZIP 321 request. So only a payment has a ZIP 233 amount today.
+Only a payment comes from a ZIP 321 request. The released API has no ZIP 233 amount for either
+kind of request (row D27 of section 11). In the API of this design a payment request carries the
+amount (section 6.1). Section 15.5 subtracts the amount of an all-funds request too, and the
+amount is zero for a request that carries none.
 
 ### 15.3 Change modes without a shielded change output
 
@@ -4454,7 +4981,8 @@ successor, so `c` is at most `r`.
 stated for value pools. For a list that can have the change modes of this section, the
 law is:
 
-- The base list depends only on the fixed context, the sources and `crossing`: its
+- The base list depends only on the fixed context, the source facts (section 8.1) and
+  `crossing`: its
   change modes, with what each holds, and their order. It does not depend on the dust
   action of the strategy, or on the value of an input.
 - The base list has no split. It has each value pool at most once, at most one
@@ -4560,8 +5088,14 @@ give a candidate that passes a change output.
 the source classes the strategy reads three things: which value pools are sources,
 whether a source class holds coinbase outputs, and whether a source class holds
 post-quantum outputs. The first gives the shielded change modes of section 8.4, and
-the last the kind of a transparent change output ("What a change mode holds"). None of
-these depends on the value of an input or of a payout, so law S4 holds. The policy has
+the last the kind of a transparent change output ("What a change mode holds"). These three
+things are the source facts of section 8.1. None of
+these depends on the value of an input or of a payout. That gives one part of law S4: the
+base list does not depend on a value. The other parts follow from how the strategy forms
+its lists. The strategy does not read its dust action for the base list. With a split plan
+it puts each split directly before the change mode with one output in the same value pool,
+in decreasing number of outputs, and it changes neither the order of the base list nor the
+successor of "no change output" (section 8.4 and the law above). The policy has
 three values: with `ShieldChange` the change is shielded,
 or the transaction has no change output; with `TransparentChangeAllowed` the change
 is shielded when the transaction has a shielded change mode, and transparent
@@ -4590,9 +5124,8 @@ output" alone, which admits an exact payment only: row 4 without a transparent c
 output that the strategy can list; row 2 under `RequireTransparentChange`; rows 2 and
 5 where section 8.4 gives no shielded change mode; and row 3 where both are missing.
 With a change memo, each of the rows 2 to 5 can give an empty list, and row 4 always
-does: a transparent change output cannot carry a memo. Row 2 under
-`RequireTransparentChange` gives "no change output" alone without a change memo, and
-the empty list with one. The formal statement of section 19 has the list of each row.
+does: a transparent change output cannot carry a memo. The formal statement of section 19
+has the rows of the table. It takes a list with splits as given (section 19).
 
 The three policies are ordered: never transparent, transparent only when no shielded
 change mode exists, always transparent. Each says where the change goes if the
@@ -4602,15 +5135,25 @@ each value must give a usable answer for an account with
 shielded keys, for an account without them, such as a ZIP 48 multisig account, and
 for an account whose value pools have closed. Row 3 does: the change of a transaction is shielded if section 8.4 lists a shielded
 change mode for that transaction, and transparent if it lists none. The test is of one
-transaction, and not of the account or of the request. Instance: an account whose only shielded change receiver is in Orchard and which
-has a P2PKH change receiver, Orchard in the first stage of closure, an Orchard note of
-50,000, a P2PKH output of 50,000, a transparent payment of 20,000 and a fee of 1,000. The selector takes the P2PKH output first. A
-transaction that spends no Orchard note has no shielded change mode, so the proposal
-has P2PKH change of 29,000, although the note alone could pay with Orchard change.
-Under `ShieldChange` the same request has no proposal: the report is a surplus of
-29,000 without a destination, which is a failure and no error of the request. The proposal names the value pool of each change output, so an
+transaction, and not of the account or of the request. Instance: an account whose only shielded change receiver is in Sapling and which
+has a P2PKH change receiver, Sapling in the first stage of closure, a Sapling note of
+50,000, a P2PKH output of 50,000, a transparent payment of 20,000 and a fixed fee of 1,000. There
+is no change memo and no other spendable input. The note and the output are both unlocked,
+and the spend policy permits both. Sapling is usable and has a cap of at least 1, the byte
+budget has room for the P2PKH input, no layout of the instance breaks a limit, and the
+policy dust threshold is at most 29,000. The selector takes the P2PKH output first. A
+transaction that spends no Sapling note has no shielded change mode, so the proposal
+has P2PKH change of 29,000, although the note alone could pay with Sapling change.
+Under `ShieldChange` the P2PKH output alone leaves a surplus of 29,000 without a destination, and
+the two inputs together leave 79,000, which fails rule V2 as Sapling change. The further attempt of
+section 10.1 then spends the note alone, and the proposal has Sapling change of 29,000. The group of
+lock classes matters under `TransparentChangeAllowed`: with `PreferUnlocked` and the P2PKH
+output admitted-locked, the first
+group has the Sapling note alone, and the proposal has Sapling change of 29,000 under both
+policies. The proposal names the value pool of each change output, so an
 application can show that the change of a transaction is transparent. Row 5 is for a
-caller who wants an error in that case, and row 4 for a caller who holds transparent
+caller who wants no transparent change, also if the request then fails, and row 4 for a
+caller who holds transparent
 funds only, such as an exchange. Under row 4 the change of a transaction that spends
 notes is transparent too. A request under that policy has no sweep (section 10.6), and gets free inputs as a request without a sweep plan
 does. The value of a free dust note then goes into the transparent change output,
@@ -4770,8 +5313,11 @@ transparent inputs, in the order below. For each set `X` it does two things:
 
 1. It evaluates `X` alone, as a candidate without notes (section 10.5), unless `X` is
    empty.
-2. It makes the search of section 10 for the notes, with `X` fixed. The value of `X`
-   counts toward the input totals, and its inputs are part of every layout.
+2. It makes the ordinary attempts of section 10.1 for the lock classes of the current group, with
+   `X` fixed. The value of `X`
+   counts toward the input totals, and its inputs are part of every layout. Step 2 has no further
+   attempt of section 10.1, also for an empty `X`. The selector makes the further attempts in a
+   step of their own, once, at the end of the group ("The order of the sets" below).
 
 Every output of a set `X` is of a source class of the request: the selector asks
 storage for the outputs of the source classes only. Storage cannot know which classes a
@@ -4812,25 +5358,28 @@ set alone has no source value pool,
 so it has no sweep (section 10.6), and it can get free inputs. A sweep of a result
 with a fixed set leaves the inputs of the set as they are.
 
-With a non-empty `X`, the search of step 2 has no attempt without a crossing
+With a non-empty `X`, step 2 has no attempt without a crossing
 (section 10.1): a transaction that spends a transparent output and pays into a value
 pool crosses. The attempts are the other attempts of section 10.1, and a candidate of
 an attempt holds a note of each source value pool of the attempt, and `X`. With an
-empty `X`, step 2 is the search of section 10 as it stands.
+empty `X`, step 2 has the attempt without a crossing too, if section 10.1 gives one.
 
 **Lock classes.** The attempts of section 10.1 form two groups: the attempts for the
 preferred lock class alone, and the attempts for both lock classes. The selector forms
 the sets of transparent inputs for each group, from the lists of storage for the lock
 classes of that group (section 15.7). It goes through all sets of the first group, with
-the attempts of the first group in step 2, and then through all sets of the second
-group, with the attempts of the second group. So an input of the other lock class,
+the ordinary attempts of the first group in step 2, and then makes the further attempts of
+the first group
+(section 10.1). After that it goes through the second group in the same way. So an input of
+the other lock class,
 transparent or shielded, is used only after every set and every attempt of the
 preferred lock class alone has failed. Under `Exclude` there is one group. The groups come before the sets. This is the reading of "only as
 needed" in the documentation of `LockedInputPolicy` that keeps the order of section 10.1
 for a request without transparent sources. A request that permits no transparent source has
 the empty set alone in each group, and its search is that of section 10.
 
-The order of the sources is: legacy outputs, notes, post-quantum outputs. With the groups first, that order holds within a group. Under
+The order of the sources is: legacy outputs, notes, post-quantum outputs, and then the notes of one
+value pool alone in a further attempt. With the groups first, that order holds within a group. Under
 `PreferUnlocked`, an unlocked note is then spent before a locked legacy output, and an
 unlocked post-quantum output before a locked legacy output or a locked note; under
 `PreferLocked` the same with the two lock classes exchanged. The released code keeps
@@ -4880,6 +5429,9 @@ notes, then post-quantum outputs, as the released code does.
   `k`, the selector makes steps 1 and 2. The first `k` with a result ends the search.
   "As few post-quantum outputs as give a result" means the first such
   prefix of that order, within the group. The selector does not compare other subsets.
+- **The further attempts.** If the search has no result so far, the selector makes the further
+  attempts of the group (section 10.1). Each of them has no transparent input, whatever the sets of
+  the group are.
 
 **Sizes.** If all eligible legacy outputs are in one input class, each set of the first
 part is a most-valuable candidate, and the lemma of section 6.9 applies: the selector
@@ -4896,7 +5448,9 @@ KNAPSACK, which is NP-hard. The selector does not solve it.
 
 **What the contract of section 7 covers.** Soundness holds for every proposal, because the
 selector evaluates each candidate. Completeness holds for the notes, for each group and
-each set for which the selector makes step 2, in the attempts of that group, under the
+each set for which the selector makes step 2, in the ordinary attempts of that group, and
+for each further
+attempt of the group, under the
 conditions of section 7. For a set of the first part the selector makes step 1 only: it
 evaluates that set alone, and searches no notes beside it. The last set of the first
 part is also the set of the second part, and has both steps. The selector makes no
@@ -4914,12 +5468,15 @@ evaluation of a set alone ends the search, as it does in every evaluation (secti
 unavailable is no such error: rule V1 then refuses the surplus (section 15.3).
 
 **The records.** The two records of section 10.5 are
-records of the whole search. The evaluation of a set `X` alone can set them, and so can
-an attempt of step 2 with any set of any group. The selector discards no record when it
+records of the whole search. The selector can keep as a record the candidate of a set `X` alone, a
+candidate of an attempt of step 2 with any set of any group, and a candidate of a further attempt of
+any group. The
+selector discards no record when it
 goes on to another set or to the next group: the first record is the first candidate, in
-the order of the search over all sets and all groups, that sets it, and the same holds
+the order of the search over all sets and all groups, that qualifies for it, and the same holds
 for the second record. A record holds its candidate with the set of transparent inputs
-of that candidate, which need not be the last set of its group. For a request without
+of that candidate, which need not be the last set of its group, and which is empty for a further
+attempt. For a request without
 transparent sources the records are those of section 10.5. The selector keeps the records of a set when
 it goes on to another set of the same group. A report about the last set of each group
 alone would give "limit exceeded" for the last set where an earlier set would pay with
@@ -4952,18 +5509,29 @@ A report from a record takes the place of what the last set would have reported:
 limit, its surplus, or an error of the fee rule of an all-notes call, which the
 selector then does not make. No error of the search itself is lost.
 
-If the selector has neither record, it makes the
-all-notes calls for each group in order, with the last set `X` of that group: first for
-`X` alone, if `X` is not empty, with one call for each change mode that the strategy
-lists for `X` alone; then for the attempts of the group in their order, where the
-all-notes candidate of an attempt holds all eligible notes of its source value pools,
-and `X`. Where section 10.8 speaks of the eligible notes of an attempt, it means those
-notes together with `X`. The selector makes no call for an empty `X` alone.
+If the selector has neither record, it makes the all-notes calls for each group in order. Each call
+has a fixed set of transparent inputs. Let `X` be the last set of the group. The calls of a group
+are, in this order:
+
+- for `X` alone, if `X` is not empty, one call for each change mode that the strategy lists for `X`
+  alone;
+- for the ordinary attempts of the group with notes beside the set `X`, in their order. The fixed set
+  of these calls is `X`;
+- for the further attempts of the group, in their order. The fixed set of these calls is empty,
+  whatever `X` is.
+
+The all-notes candidate of a call holds all eligible notes of the source value pools of its attempt,
+and the fixed set of the call. Where section 10.8 speaks of the eligible notes of an attempt, it means
+those notes together with the fixed set of the call. The sum of the input totals that the selector
+reports for reason 4 includes the value of the fixed set of its call, beside the totals of the
+notes. The selector makes no call for an empty set alone.
 
 The arguments of section 10.8 hold with these calls, for a search that ends without a
 result and without an error that ends it. Such a search has gone through the last set
 of each group: it evaluated that set alone, if the set is not empty and the strategy
-lists a change mode for it alone, and it made the attempts of the group with that set. So the selector evaluated the candidate of every
+lists a change mode for it alone, it made the ordinary attempts of the group with that set, and it
+made the further attempts of the group with no transparent input. So the selector evaluated
+the candidate of every
 all-notes call that is within the limits. If such a call covers the payouts, that
 evaluation passed or left a record, or the call is for "no change output" and a later
 change mode of the list breaks a limit for the candidate (section 10.5). The order of
@@ -4976,15 +5544,17 @@ Otherwise every call fails with `ValueTooLow`, or there is no call, and reason 4
 applies. An instance: the calls for the set alone fail
 with `ValueTooLow`, and the call for the set with a note covers the payouts and breaks
 the size bound; the report is reason 2. "Why reason 4 is
-exact" holds with `X` fixed: it adds the remaining eligible notes of the attempt and
-keeps `X`; for `X` alone there is nothing to add. It says nothing about a set that the
+exact" holds with the fixed set of the call: add the remaining eligible notes of the attempt, while
+the fixed set of the call stays unchanged. The fixed set is empty for a further attempt. For `X`
+alone there is nothing to add. It says nothing about a set that the
 selector tried earlier, nor about other sets of transparent inputs.
 
 "No pair" is about a search without a record: a record gives its reason and the
 selector makes no call, whatever pairs there are. Without a record, "no pair" means
 that the selector makes no call: for each group, the last set is empty
-or the strategy lists no change mode for it alone, and the group has no attempt with
-that set. An attempt with an earlier set does not count, and an empty set alone has no
+or the strategy lists no change mode for it alone, and the group has no ordinary attempt with
+that set and no further attempt. An ordinary attempt with an earlier set does not count, and an empty
+set alone has no
 call, also when the strategy would list a change mode for a candidate without an
 input. Reason 4 then reports zero as the sum. Zero stands for "no candidate to report",
 as in section 10.8. It is not the value that the wallet holds: the last set can be
@@ -5019,8 +5589,9 @@ has it only when no legacy output is in the set and the search reaches the third
 with a post-quantum output that fits. A request that permits no value pool can pass the
 precondition, with a set of transparent classes alone.
 
-**Cost.** Each `k` of the third part repeats the search of section 10. The byte budget
-bounds `k`.
+**Cost.** Each `k` of the third part evaluates its set alone and, where step 2 follows, repeats the
+other attempts of the group (section 10.1). Its set is not empty, so it has no attempt without a
+crossing. The byte budget bounds `k`. The further attempts come once in each group (section 10.1), and not once for each set.
 
 ### 15.5 All-funds requests
 
@@ -5029,8 +5600,8 @@ residual output receives the input totals, minus the other payouts, minus the ZI
 amount of the request, minus the mode fee.
 
 No path of the table below has another payout. The transaction of a send-max has one
-output, the payment to the recipient, and no change output;
-padding is the builder's. A send-max takes its recipient as
+output, the payment to the recipient, and no change output. The proposal states the form of each
+bundle, as for a payment (section 6.6). A send-max takes its recipient as
 an argument, and no payment request. The recipient is an address, and the routing of
 section 6.1 chooses its receiver as for a payment. The definition above keeps the other payouts as
 a term, and the statements of this section hold for all of them. An instance of this
@@ -5045,8 +5616,8 @@ error for the recipient, without a payment index. A
 send-max to a Sapling address while Sapling is closing gets the error "no usable
 receiver", also when the request names the notes of that value pool only. The
 two shielding paths spend transparent outputs only, so no candidate of such a request
-passed the rules: rule V2 refuses a payment of positive value in such a value pool
-that no input comes from, and by rule V3 no strategy lists change there
+passed the rules: under rule V2 the selector refuses a payment of positive value in such a value
+pool that no input comes from, and by rule V3 no strategy lists change there
 (section 6.7). The precondition gives the error before the selection, for a residual
 output of every value.
 The
@@ -5114,7 +5685,8 @@ request with `Everything`, such a value pool that the spend policy permits is a 
 of the first reason below when one of its unspent notes is worth more than the floor
 of its class.
 
-The preconditions of section 6.1 apply to an all-funds request as follows; the order
+The first check of section 6.1, for a request that pays nothing, is for a payment alone. The
+preconditions of section 6.1 apply to an all-funds request as follows; the order
 is that of section 6.1, and all of them come before the range test.
 
 - The sixth precondition tests the value pool of the residual output, also when the
@@ -5436,10 +6008,14 @@ and before the three reasons of a request whose selector takes no choice (above)
 The work, for a send-max to an Ironwood recipient with the default limits of section
 6.3 (at most 300 for the Sapling spends plus outputs, 330 Orchard actions, 330
 Ironwood actions, 330 for their sum, a size bound of 320,000 bytes, a byte budget of
-200,000 bytes, the default padding), and with lists as long as their caps: 298, 101
+200,000 bytes, the default padding), with Sapling and Orchard in the first stage of
+closure, and with lists as long as their caps: 298, 101
 and 101 notes, and 1,324, 1,117 and 25 transparent inputs of 151, 179 and 7,903
 bytes. A list of the selection is never longer than its cap (section 15.1), so the
-first test of a set of one transparent class passes. The numbers below were computed with the model of section 19:
+first test of a set of one transparent class passes. The first test of the set of Sapling
+alone passes too: 298 Sapling notes have a bundle with two dummy outputs, and the number is
+300. The numbers below were computed from the layout of section
+6.3, with the partial size estimate of the example fixtures of the model of section 19:
 
 | Set of sources | Useful lengths | Work of the set |
 |---|---|---|
@@ -5477,7 +6053,8 @@ the three value pools, 22,244 can pass. The selector does not count those alone:
 find them it would go through the choices, which the limit is there to prevent. The
 work of a request for notes alone is at most 31,011 with these limits: the bound
 31,004 of the paragraph on the cost, which is one plus 301 plus 301 times 102, a
-product of list lengths with the caps 300 and 101, and the 7 sets. So a `W` of 31,011
+product of list lengths with the caps 300 and 101, and the 7 sets. The cap 300 is that of
+Sapling in the second stage of closure (section 6.3). So a `W` of 31,011
 refuses no request for notes alone with the default limits. The implementation sets
 the default from measurements on the slowest devices that it supports, of the time
 and of the memory, with the search for the useful lengths measured apart: with `n`
@@ -5636,9 +6213,10 @@ eligibility, of the value and of the limits apply to that request. The second is
 about one transaction: the caller needs several, or, when only the bound of the path
 is broken, a greater bound. Several transactions help only when each input fits in a
 transaction by itself: a bound that admits no input, or one input whose bytes exceed
-the byte budget, is no matter of several transactions. When both hold, the caller learns of
-the second after the first no longer holds. The inputs that do not qualify now can add
-to the layout later, so the first reason gives no promise about the second.
+the byte budget, is no matter of several transactions. When both reasons hold, the caller learns
+of the broken limit or bound only after every input qualifies. The inputs that do not qualify
+now can add to the layout later, so a report "inputs do not qualify" is no promise that one
+transaction can hold all the inputs.
 
 **After the selection.** The selection, with `MaxSpendable` or with `Everything`, gives
 a candidate and the change mode of the request without a split. Call its proposal the
@@ -5686,8 +6264,9 @@ is taken. If the selector takes no
 such change mode, the proposal of the selection stays as it is. The selector does not
 try a split again after the free inputs: a split that misses the least value of the
 request by less than the value of the free inputs is not taken. Call the outcome the
-**unswept proposal**, as for a payment. Its change mode `m` and its mode fee `F` are
-those that the free inputs keep, with the same split plan: the selector does not ask
+**unswept proposal**, as for a payment. The free inputs keep its change mode `m`, and its
+mode fee `F` is the greatest mode fee that they may give. The split plan stays the same:
+the selector does not ask
 for a plan again when free inputs raise the residual. A split never raises the
 residual, and lowers it by the increase of the mode fee, which can be 0: by law S1 a
 change mode with more outputs has a mode fee that is at least as high. The selector
@@ -5744,14 +6323,14 @@ left out, also with `Everything`. These points differ from a payment.
   transaction stays as the request has it, and the recipient receives the rest.
 - *The tests of a new candidate.* The input totals with the free inputs, and their
   sum, are in the range of `Zatoshis` (the range test of the request covers the
-  eligible inputs alone); the mode fee in `m` is `F`; the layout is within the
+  eligible inputs alone); the mode fee in `m` is at most `F`; the layout is within the
   limits and the bound of the path, with the free inputs counted (the number of
   coinbase outputs of a coinbase shielding holds for all inputs together); and the
   candidate is admissible in `m` with the new residual. For a split, the strategy
   divides the whole new residual again among the change outputs, so the value of one
   output need not grow. A new candidate that fails a test is not kept, and the
   proposal stays as it was; no error ends the request. For a new candidate whose
-  mode fee is available and equal to `F`, the test of the value cannot fail: the
+  mode fee is available and at most `F`, the test of the value cannot fail: the
   unswept proposal is admissible and a free input is worth more than 0, so the new
   residual is above the least residual under every dust action. Such a candidate
   fails by the range, by a limit or by the bound of the path. With a fee rule that
@@ -5761,7 +6340,7 @@ left out, also with `Everything`. These points differ from a payment.
   fails by its value where a longer part passes, and on the fee under `AddDustToFee`,
   are about a payment. An
   all-funds proposal pays exactly its mode fee, so the bound "at most the fee that
-  the unswept transaction pays" of section 10.6 holds, with equality, for every
+  the unswept transaction pays" of section 10.6 holds for every
   candidate that passes the test of the mode fee and is admissible. The selector reads the list of
   change modes once, for the candidate of the selection, and keeps it for the free
   inputs: it does not ask the strategy again when a free input changes the sources,
@@ -6067,14 +6646,36 @@ receives a fee rule (`data_api.rs:2380,2424`), against principle 5.
   under a fixed fee. The wallet must also have an anchor height at all, or both
   modes fail before the query (in the tree of this branch:
   `zcash_client_sqlite/src/wallet/common.rs:690`, `:697`, `:731`, `:779-786`).
-- **Bundles without outputs.** The second stage of closure needs three things that no
-  code has today (section 17.3). `sapling-crypto` needs a kind of bundle with spends and
-  no outputs: version 0.10.0 pads the outputs of every bundle that has a spend to two.
-  The builder of `zcash_primitives` needs a way to set the `enableOutputs` flag of an
-  Orchard or an Ironwood bundle to 0: `orchard` 0.17.0 can build such a bundle, and the
-  builder always uses the default flags. The fee code needs to read the flags of the
-  bundle: it assumes the default flags (`fees/orchard.rs:22`). zcash/zips#1582 is a
-  draft, so none of this is needed before a value pool reaches the second stage.
+- **The forms of the bundles in a proposal** (sections 6.6 and 8.5). The design needs three
+  things that no release has:
+  - *The forms in the proposal and in its serialized format.* Today a proposal can record the
+    number of dummy outputs of each shielded bundle (`DummyOutputs` in `proposal.proto`). It
+    records no minimum of a padding and no `enableOutputs` flag.
+  - *The builder.* The design needs a builder of `zcash_primitives` that applies the consensus
+    rules alone and builds the forms that its caller states, among them a Sapling bundle
+    without outputs and an Orchard or an Ironwood bundle with `enableOutputs` 0. The released
+    builder takes the padding of the Orchard bundle and of the Ironwood bundle from its caller
+    (`BuildConfig::Standard`). `Builder` uses the default padding of `sapling-crypto` for the Sapling
+    bundle, and the released builder always uses the default flags. `orchard` 0.17.0 can build a
+    bundle with `enableOutputs` 0. zcash/librustzcash#3912 has this builder (section 6.6).
+  - *The counts of the forms in the fee code of the wallet.* The fee code counts at least two
+    Sapling
+    outputs for every bundle with a spend (row D37 of section 11), and it assumes the
+    default flags (`fees/orchard.rs:22`). No pull request has this part.
+
+  The wallet must move to all three in one change: as long as the builder
+  computes the fee from the fee rule (section 8.5), it refuses a transaction whose fee
+  differs from the fee of the layout that it builds.
+
+  The form of the second stage needs one thing more. `sapling-crypto` 0.10.1 pads the
+  outputs of every bundle that has a spend to two. zcash/sapling-crypto#261 makes the
+  padding a field of `sapling_crypto::builder::BundleType::Transactional`. A padding
+  whose minimum number of outputs is zero then gives a bundle without outputs for a transaction
+  with at least one requested spend and no requested real output, and
+  `BundleType::num_spends` and `BundleType::num_outputs` return the counts of the bundle
+  that a builder builds. The wallet needs that form when a value pool reaches the second stage, or
+  when a caller puts a value pool there. zcash/zips#1582 is a draft, and the consensus states of
+  today put no value pool in the second stage.
 
 ## 16. Rationale
 
@@ -6193,8 +6794,8 @@ have. A rule of the selector beyond the two consensus rules would refuse transac
 that the network accepts, for no gain.
 
 **Why no law is about fewer change outputs.** A law that a candidate
-that is admissible with `c` change outputs is admissible with `c - 1` would be false
-when rule V2 has form 3: fewer change outputs mean a lower mode fee and more change,
+that is admissible with `c` change outputs is admissible with `c - 1` can be false
+when rule V2 has form 3: fewer change outputs can mean a lower mode fee and more change,
 which can exceed the bound. The completeness argument does not need the law, because the
 search itself uses the change modes of the base list (section 15.3), which has no split.
 
@@ -6219,18 +6820,24 @@ ZIP 218 bounds.
 | The four decisions of `compute_balance` (section 4) | Read in the code |
 | The builder computes the fee from the fee rule and rejects a surplus (D4) | Run on 2026-12-30 at commit `f50034b452`: the build fails with `ChangeRequired`. #3422 reports the defect. |
 | The builder rejects a net Sapling deposit at NU8 (D5) | Run on 2026-12-30 at commit `f50034b452`: the selector returns the proposal, and the build fails with `SaplingPoolDeposit`. |
-| The strict rule for every value pool in the first stage of closure (section 6.6) | A rule of this design. The wallet applies it to Orchard today. For Sapling the builder applies ZIP 219, which allows equal values. |
-| The rule of the second stage of closure (section 6.6) | A rule of this design. No consensus rule and no code implements it. zcash/zips#1582 is a draft; its description and its consensus rules were read on 2026-12-21. |
+| The strict rule for the value of the outputs in every value pool in the first stage of closure (section 6.6) | A rule of this design. The wallet applies it to Orchard today. For Sapling the builder applies ZIP 219, which allows equal values. |
+| The requirement of ZIP 219 on a wallet transaction with Sapling outputs and an input from outside Sapling (section 6.6) | Read on 2026-12-31 in ZIP 219 (section "Requirements for wallets and node software"). This design does not apply it. None of the three places of row D29 implements it (read in the code on 2026-12-30). |
+| The default form of every bundle in the first stage of closure (section 6.6) | A rule of this design. The released builder gives each bundle this form (sections 15.9 and 17.3). |
+| The proposal states the form of each bundle, and a builder that applies the consensus rules alone builds it (sections 6.6 and 8.5) | A rule of this design. No release implements it. zcash/librustzcash#3912 has the builder: its code and its description were read on 2027-01-01, and its builder tests were run on that day (`cargo test -p zcash_primitives --all-features -- transaction::builder`, 155 passed). No pull request has the forms in a proposal. The serialized format of a proposal was read in `proposal.proto` on 2026-12-31, in the tree of this branch: it has the numbers of dummy outputs and no form. |
+| The rule of the second stage of closure (section 6.6) | A rule of this design. No consensus rule has it, and no release implements it. zcash/zips#1582 is a draft; its description and its consensus rules were read on 2026-12-21. zcash/librustzcash#3912, as published on 2026-12-31, builds the bundles of this stage from the closure states of its caller. |
+| A transaction without an output (section 10.8) | The rules for version 5 and from version 6 were read in the source of the protocol specification (section "Transaction Consensus Rules"), on 2026-12-31. That a positive ZIP 233 amount is enough in version 7 was read on the same day in the code of `TransactionData::check_v7_consensus_rules` and in ZIP 248, which lists it. That every transaction of a proposal meets the condition of version 7 is argued in section 10.8. |
 | The strategy counts the ephemeral output as change when it records the padding (D17) | Read in the code (`fees/common.rs:513-532,912-959`). Not run. |
 | The current condition for an unpadded Ironwood bundle, and `Step::is_canonical_crossing` | Read in the code |
+| The number of Sapling outputs that the released strategies and the count for the ZIP 218 limits use (D37) | Read in the code of the published version 0.26.0 of `zcash_client_backend`. Not run. |
 | The builder needs the anchor of every value pool that the transaction uses (D21) | Not verified. |
 | The consensus rule for Orchard allows equality (section 6.6) | Read on 2026-12-30 in the source of the protocol specification (section "Transaction Consensus Rules": from NU6.3 the Orchard value balance must be nonnegative) and in ZIP 2006. |
-| The rules of section 17.3, on which the cap of section 6.3 relies | Read on 2026-12-21 in `orchard` 0.17.0, `sapling-crypto` 0.10.0 and this repository at commit `efa723621b`. The four rows of the table are confirmed. Nothing was run. |
+| The rules of section 17.3, on which the cap of section 6.3 relies | Read on 2026-12-21 in `orchard` 0.17.0, `sapling-crypto` 0.10.0 and this repository at commit `efa723621b`. The four rows for the default forms are confirmed. The row for a Sapling bundle with the minimums 0 and 0 was read on 2026-12-31 in zcash/sapling-crypto#261 (`BundleType::num_spends`, `BundleType::num_outputs`). Nothing was run. |
 | Property B2 (section 6.3) | It follows from the rules of section 17.3, for the size estimate. The Lean model proves it for the numbers of actions of its layout function, and assumes it for the size estimate (section 19). To be tested against the builder (section 12). |
-| The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for the rules, for input totals that are equal in the transparent classes, and laws S1 and S3 for the ZIP 317 rule and for the fixed rule (section 19). To be tested (section 12). |
+| The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for these rules, for input totals that are equal in the transparent classes. It proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule (section 19). To be tested (section 12). |
 | Law S4 | To be tested (section 12). |
-| The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. |
-| The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values (section 19). |
+| The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. That definition has no further attempt (section 14.4). For a further attempt the argument is that of an attempt with one source value pool (section 7). |
+| The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, under the hypotheses that section 19 names, for a search without the further attempts (section 14.4). |
+| Among the numbers of free inputs of a class for which the fee rule returns a fee, those with a mode fee of at most `F` come first. For the two fee rules of the repository they are all the numbers from 0 to a greatest number (section 10.6) | Argued in section 10.6, from law S1. The Lean model proves the second statement for its two fee rules: every number below a number that passes the test passes it too (section 19). |
 | The storage contract can be implemented in SQLite | Assessed, not shown. The method of section 9.1 is new, and section 15.9 lists the queries that have no design. |
 | The cost bounds of section 10.4 | Computed. Not measured. |
 | The statements of section 15 about the released code | Read in the code at commit `d43baaf3fb`. Not run. |
@@ -6271,8 +6878,8 @@ For a non-empty bundle with `s` spends and `o` real outputs (payments and change
 
 | Bundle | Logical actions for the fee | Number that ZIP 218 bounds |
 |---|---|---|
-| Sapling | `max(s, o, 2)` | `s + max(o, 2)` |
-| Sapling, in the second stage of closure | `s` | `s` |
+| Sapling, in the default form (the minimums are 0 spends and 2 outputs) | `max(s, o, 2)` | `s + max(o, 2)` |
+| Sapling, with the minimums 0 spends and 0 outputs | `max(s, o)` | `s + o` |
 | Orchard, before NU6.3 | `max(s, o, 2)` | the same as for the fee |
 | Orchard, from NU6.3 | `max(s + o, 2)` | the same as for the fee |
 | Ironwood | `max(s, o, 2)` | the same as for the fee |
@@ -6283,14 +6890,36 @@ the logical actions of the transaction. A padding with a minimum below two can l
 transaction with fewer logical actions than the grace actions; the fee is then the fee
 for the grace actions.
 
-A bundle of a value pool in the second stage of closure has `o = 0` (section 6.6). The
-Sapling bundle then has no outputs at all, which the second row states. The rows for
+The counts follow from the recorded spends, the recorded real outputs and the recorded form. For a
+Sapling padding with the minimums `m_s` and `m_o`, a non-empty bundle has `max(s, m_s)` spends and
+`max(o, m_o)` Output descriptions. Its logical actions are the greater of the two numbers, and
+their sum is the number that ZIP 218 bounds. ZIP 317 counts the greater of the Sapling spends and
+the Sapling outputs. With the minimums 0 and 0:
+
+- one spend and one real output give one Output description, one logical action and the ZIP 218
+  number 2;
+- `s` spends and no real output give no Output description, `s` logical actions and the ZIP 218
+  number `s`.
+
+In a step that a selector of this design made, the minimum of zero outputs shows that Sapling is in
+the second stage of closure, by a state of the caller or by the consensus states, and the bundle has
+no real output. The draft zcash/zips#1582 has no Output description in that stage. In every other
+step of such a selector the Sapling bundle has the default form. The form of another step shows no
+closure state.
+
+A bundle of a value pool in the second stage of closure has `o = 0`. The rows for
 Orchard and for Ironwood apply with `o = 0`: the bundle keeps the minimum of its
-padding, its `enableOutputs` flag is 0, and the output of each action is a dummy note.
-The second row follows from the draft zcash/zips#1582 and from ZIP 317. No code builds
-such a Sapling bundle today: `sapling-crypto` 0.10.0 pads the outputs of every bundle
-that has a spend to two. Section 15.9 lists what the second stage needs from the
-builders.
+padding, its `enableOutputs` flag is 0, and the output of each action is a dummy note. The
+counts do not depend on the flag.
+
+The fee code and the builder of this design compute these counts from the recorded form of the
+bundle (section 6.6). For a Sapling bundle they use
+`sapling_crypto::builder::BundleType::num_spends` and `BundleType::num_outputs`, with the
+padding of the form. No
+release builds a Sapling bundle with a spend and no Output description: `sapling-crypto`
+0.10.1 pads the outputs of every bundle
+that has a spend to two. Section 15.9 lists what the forms need from the proposal, from the
+builder and from the fee code.
 
 Four facts belong with the table:
 
@@ -6305,8 +6934,8 @@ Four facts belong with the table:
 - The transparent part adds one more number to the logical actions: the larger of its
   input actions and its output actions (section 15.1).
 - The size estimate of section 6.3 does not use these counts. It is an upper bound. For
-  a bundle that only the padding requires, the estimate is an upper bound only if the
-  proposal records every dummy action of that bundle.
+  a bundle that only the padding requires, the estimate is an upper bound only if it
+  counts every dummy action that the recorded form gives that bundle.
 
 The builder can also build an Ironwood bundle with a minimum of one action, which a
 ZIP 318 migration transfer needs. The selector chooses no such bundle.
@@ -6330,11 +6959,19 @@ rows for Orchard and for Ironwood; a minimum of 0 counts as 1.
 - #3422: a proposal under `AddDustToFee` whose recorded fee the builder refuses (row D4
   of section 11).
 - #3788, #3789: a Sapling output that notes of another value pool fund from NU8 (row D5).
+- #3911, #3912: the form of each shielded bundle in the transaction builder, by the closure
+  state of its value pool. This design needs a builder that gets the forms from its caller
+  (section 6.6).
+- zcash/sapling-crypto#260, zcash/sapling-crypto#261: a Sapling bundle with spends and no
+  outputs, and the public function for its counts.
+- zcash/sapling-crypto#262, zcash/sapling-crypto#263: the value balance of the Sapling
+  bundle builder. #3912 depends on them.
 - zcash/zips#1582: a draft ZIP that closes Sapling and Orchard to the creation of notes.
 
 ## 19. A formal statement in Lean
 
-The rules and the search core of this document are stated formally in Lean. The Lean files
+The rules and the search core of this document are stated formally in Lean, with the
+differences that section 14.4 lists. The Lean files
 are in the directory of this document. Their `README.md` describes the model and says
 how to navigate it, `modules.md` describes each Lean file, and `glossary.md` defines the
 terms. This section says what the formal statement contains.
@@ -6365,7 +7002,8 @@ pool that is already a source. Along that chain "sufficient" is monotone (the se
 consequence of section 8.3), so a binary search finds the first sufficient candidate.
 Along the same chain "within the limits" is monotone in the other direction (property
 B2). Both conditions on the chain are needed: in a mode that is not a lower-bound mode,
-one more note in another source value pool can break form 3 of rule V2.
+one more note in another source value pool can break form 3 of rule V2. The model defines a
+lower-bound mode as section 6.8 does (`LowerBoundMode`).
 
 **Definitions.**
 
@@ -6374,42 +7012,124 @@ one more note in another source value pool can break form 3 of rule V2.
   Within one value pool and one view of the wallet, the position determines the note.
 - Spend counts and input totals, as functions on the input classes (section 15.1).
 - A change mode and a mode.
-- The layout function of section 6.3, with a size estimate that is an argument. Its
-  values have the order that the limits use.
+- The layout function of section 6.3, with a size estimate that is an argument. It has the
+  counts of section 17.3, with the closure state of each value pool as an argument
+  (`BundleLayout.ofCounts`). The values of the layout function have the order that
+  the limits use.
 - The mode fee, as a function of the mode and the spend counts. The marginal fee and the
   number of grace actions are parameters of the ZIP 317 fee rule, because the marginal
   fee depends on the height.
-- The closure state of each value pool, as a part of the fixed context. The assignment
-  of closure states is a parameter of each theorem.
+- The closure state of each value pool, as a part of the fixed context. Each theorem that
+  needs closure states has the assignment of them as a parameter.
 - Rules V0 to V3 as predicates, and "admissible" and "sufficient" from them.
 - For the search: input classes, eligible inputs, attempts, lock classes, caps, and the
   lists of section 9.2 with their remainders.
 - The change modes without a shielded change output of section 15.3.
 
 **What the model proves, and what it assumes.** The model constructs the layout function,
-and proves property B2 for the numbers of actions of that function. The size estimate is
+and proves property B2 for the numbers of actions of that function. Two theorems compare two
+spend counts, of which the second is at least the first in every entry. One is for a fixed
+change mode of any kind (`LayoutContext.layout_numbersLe_of_counts_le`). The other is for
+shielded change in one
+value pool, where the second layout can also have more change outputs
+(`LayoutContext.layout_numbersLe`). Both cover the first input of a class too. The size
+estimate is
 an argument: where a statement needs the bytes of property B2, the statement has the
-hypothesis that the estimate is monotone in the numbers of the layout: the estimate does
+hypothesis that the estimate is monotone in the numbers of the layout. For any two layouts,
+if no number of the first is above that of the second, in each bundle and in the transparent
+part, then the estimate of the first is at most that of the second
+(`LayoutContext.EstimateMonotone`). For example, the estimate does
 not fall when a bundle gains a spend or a real output. The model
-proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule. In the place of law
+proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule. Law S1 for the spend
+counts has no condition on the source classes
+(`LayoutContext.modeFeeUnder_le_of_counts_le`). Law S1 for the number of change outputs is
+for shielded change in one value pool and fixed spend counts
+(`LayoutContext.modeFeeUnder_le_of_count_le`). Law S3 is for one more note of a value pool
+that is already a source, and for one more input of any transparent class
+(`LayoutContext.modeFeeUnder_addOne_le_classFloor`). In the place of law
 S4 and of the guarantees of section 8.4, the model has conditions on the list of change
-modes of a strategy and on the context. The list of a strategy with a split plan is an
+modes of a strategy and on the context. The condition of the model for a value pool in the
+first stage of closure is that of rule V3: a strategy lists the value pool only if it is a
+source value pool (`RuleContext.ListedFirstStageSource`). The list of a
+strategy with a split plan is an
 input: the model does not prove that an implementation of a policy produces a correct
-list. Law S2 is not a hypothesis, because theorem 1 proves it. The requirement of purity
+list. What the model proves about free inputs is for its two fee rules. A number of further
+inputs of a class passes the test of section 10.6 if the fee rule returns a mode fee for that number
+and the fee is at most `F` (`SearchContext.passesFeeTest`, `AdmitsFee`). The model finds the
+greatest number that passes, up to the number of inputs that the wallet can add in the step
+(`SearchContext.freeCount`), and goes down from it to 1 (`SearchContext.keptSearch`). It makes
+the test only to find the greatest number, because every smaller number passes too
+(`SearchContext.passesFeeTest_of_le`). Three more theorems are these:
+
+- Let `n` be the number of inputs of a class that the wallet can add in one step. Then, for a
+  number `j` from 1 to `n`, `j` further inputs pass the test exactly when `j` is at most the
+  greatest number up to `n` that passes. The same holds for `j = 0` if 0 further inputs pass
+  (`SearchContext.passesFeeTest_iff_le_freeCount`).
+- Let `F` be at most the mode fee for the spend counts of the proposal that the wallet has kept.
+  Then a number of further inputs passes the test exactly when the mode fee with them is equal to
+  `F` and `F` is at most `MAX_MONEY` (`SearchContext.passesFeeTest_iff_modeFeeUnder_eq`). In every
+  step of the model the kept proposal has the mode fee `F`
+  (`SearchContext.KeepsModeAndFee.modeFee_eq`), so the hypothesis holds there. The theorem is about
+  one number in one step. The model has no theorem that compares the result of the whole search
+  with the result of a search that tests for equality.
+- Let the unswept proposal be sound (`SearchContext.ProposalSound`), with the mode fee `F`.
+  Let the notes of a second proposal in each value pool be the notes of the unswept proposal
+  there, in the same order, followed by the first notes of a given list, possibly none. Let
+  the transparent inputs of the second proposal start with those of the unswept proposal, in
+  the same order. The further inputs are the inputs after those of the unswept proposal. Let
+  the mode fee for the spend counts of the second proposal, in the change mode of the
+  unswept proposal, be `F` too. Then the surplus of the second proposal in
+  that change mode is the surplus of the unswept proposal, plus the value of the further
+  inputs (`SearchContext.surplus_of_furtherInputs`).
+
+The model has eight checks of a payment request (`SearchContext.PassesChecks`). Its function for
+a request returns the error of the first check that fails, before the test of the range and the
+search (`SearchContext.checkError?`, `SearchContext.runRequest`). The first check is that of
+a request that
+pays nothing. The seven others are, in this order: the sixth, the first and the seventh precondition
+of section 6.1, the three checks of section 15 that section 6.1 names, and the fourth precondition.
+The model has no check for the second, the third and the fifth precondition.
+The model proves that the function of the checks returns the error `RequestError.paysNothing` exactly
+when the request has no payment in a value pool, no transparent payment and no ephemeral output, and
+its ZIP 233 amount is 0 (`SearchContext.checkError?_eq_paysNothing_iff`,
+`Payouts.paysNothing_eq_true_iff`). The theorem has no hypothesis on the rest of the fixed context.
+The model has no routing and no storage. So it does not state that the wallet makes this check
+before the routing and before it reads the heights (section 6.1).
+
+Law S2 is not a hypothesis, because theorem 1 proves it. The requirement of purity
 needs no statement, because a Lean function is pure.
 
-**Theorems.**
+**Theorems.** The theorems are about the rules as the model has them, with the differences
+that section 14.4 lists. "Rule V2" and "lower-bound mode" have the meaning of sections 6.6
+and 6.8.
 
-1. The rules of section 6 satisfy law S2. This is the argument of section 6.8.
-2. The dominance lemma of section 6.9, for candidates that consist of eligible notes
-   of an attempt, when the inputs of the request pass the test of the range
-   (section 10.1).
+1. The rules of section 6 satisfy law S2 (`sufficient_of_totals_le`), for input totals that
+   are equal in the transparent classes. Let two candidates have the same spend counts. Let
+   each input total of the notes of a value pool be at least as great for the second as for the
+   first, and let the input totals of the transparent classes be equal. Let the spend
+   counts and the input totals of each candidate agree, and let the input totals of the second
+   sum within the range. Let the mode be a lower-bound mode for the first candidate. If the
+   first candidate is sufficient in the mode, then the second is sufficient in it. The theorem
+   has no hypothesis on the list of change modes beyond rule V3, which is a part of
+   "sufficient". The proof follows section 6.8.
+2. The dominance lemma of section 6.9 (`MostValuableArrangement.dominance`), for candidates
+   that consist of eligible notes of an attempt beside the fixed transparent inputs, in a
+   lower-bound mode. The
+   hypothesis on the range is that all these notes and the fixed transparent inputs together
+   are worth at most `MAX_MONEY`. The test of the range gives that (section 10.1). The
+   conclusion has both parts of the lemma: the most-valuable candidate is sufficient, and the
+   two candidates are within the limits together.
 3. The least count of section 10.4, for the most-valuable candidates of a listed
    lower-bound mode with one change output, under the same condition on the range. The
    search can also find that no count is sufficient. For a count that it returns: the binary search returns the least sufficient
    count, and that count is within the limits whenever a sufficient candidate of the
    same attempt, within the limits in the same mode, has the same earlier counts and a
-   count of the last value pool in the range of the search. The theorem is about the
+   count of the last value pool from 1 to the greatest count of the search. This statement on
+   the limits (`MostValuableArrangement.leastCount_family`) has three more hypotheses: the
+   size estimate does not fall when the numbers of the layout grow, the mode fees are those
+   of the fee rule, and the notes are eligible for the floor of that fee rule. For the range
+   of the wallet, which ends at the cap, the size estimate must be valid in the sense of
+   theorem 4 (`MostValuableArrangement.leastCount_family_cap`). The theorem is about the
    search without an error of the fee rule. Theorem 4 treats the search that ends with
    such an error. The least count that covers the payouts in "no change output" (section
    10.4) is a second definition, with statements of its own.
@@ -6417,7 +7137,8 @@ needs no statement, because a Lean function is pure.
    of section 10. Both need that the lists agree with one view of the wallet. Soundness:
    every result is within the limits and admissible. Completeness has further hypotheses.
    The context has the guarantees that the model requires of it
-   (`SearchContext.Guarantees`). The size estimate is valid: it is monotone in the numbers
+   (`SearchContext.Guarantees`). The size estimate is valid: it is
+   monotone in the numbers
    of the layout, it covers the spends of each value pool, and it counts a positive number
    of bytes for each spend. The request passes its checks and the test of the range. Some
    selection of notes of an attempt, with a note of each source value pool of the attempt,
@@ -6426,10 +7147,19 @@ needs no statement, because a Lean function is pure.
    without a result and without an error. If no call of the fee rule in the searched
    attempts returns an error, the search has a result. The theorem is about the notes
    beside each set of transparent inputs that the selector searches. It does not say
-   that the search over the sets of transparent outputs is complete (section 15.4).
-5. The claims of section 10.8 about the reasons. For a request that reports a reason,
+   that the search over the sets of transparent outputs is complete (section 15.4). The search of
+   the model has no further attempt, so both parts of the theorem are about the search without them
+   (section 14.4).
+5. The claims of section 10.8 about the reasons, for a search without the further attempts
+   (section 14.4). For a request that reports a reason,
    the model proves what section 10.8 says of the reported candidate and of the reported
-   values. These proofs need that the lists agree with one view of the wallet. They use
+   values. For reason 3 and a context with the guarantees (`SearchContext.Guarantees`), the
+   model proves these facts about the reported call (`SearchContext.ClosedEntryFacts`). `P`
+   plus the mode fee is at most the sum of the input totals of the input classes other than the
+   notes of the reported value pool. If that value pool is the only source value pool of the
+   attempt, rule V2 fails at it for every selection of notes of the attempt that has a note and
+   passes rule V0.
+   The proofs for all reasons need that the lists agree with one view of the wallet. They use
    the guarantees of the context and a valid size estimate where a claim requires them.
    They do not need a selection that is sufficient. The model also proves the promise
    of reason 1 under the conditions of section 10.8. It promises no retry without those
@@ -6446,7 +7176,8 @@ needs no statement, because a Lean function is pure.
 **The approach.** The Lean development is the specification
 of the search core: the rules of section 6, the layout function, and the search of
 section 10 as an executable definition. The Rust code is written after the specification
-and must agree with it.
+and must agree with it, except where section 14.4 lists a difference. There the Rust code
+follows this document.
 
 **What the specification covers.** The search core is a pure function (section 10.9). Its
 inputs are the fixed context, the lists of notes of section 9.2, the lists of
@@ -6492,7 +7223,24 @@ code to the specification, and they can be combined:
 
 - **Translation by a person, with differential tests.** A person writes the Rust code
   from the Lean definitions. The compiled Lean search and the Rust search get the same
-  random wallets, and must return the same result. Such tests give evidence, not a
+  random wallets, and must return the same result, except for requests that a difference
+  of section 14.4 affects. The exception covers the whole search of a request: a
+  difference can change the outcome of an earlier attempt, also when both programs would
+  give the final candidate the same change mode and the same fee. The layout is no such
+  difference. The Rust layout function takes the form of a bundle from sections 6.6 and
+  17.3, with the counts of `sapling_crypto::builder::BundleType::num_spends` and
+  `BundleType::num_outputs`. The selector records the forms in the proposal, and the builder
+  builds them. The layout function of the model has the same
+  counts for every candidate that the rules admit, so a test can compare the counts of each bundle
+  in the two layouts. For the free inputs, the person writes the test of section 10.6, a mode fee of
+  at most `F`, which the model has too. The search of the model does not repeat the test for a number
+  below the greatest one. The Rust code repeats it, because it can have a fee rule that returns an
+  error for a smaller number (section 10.6). Under the two fee rules of the model the two searches
+  try the same numbers. For the checks of a request, a test can compare the first error of the two
+  programs for the eight checks of the model, with payments that the routing has placed and a request
+  that meets the second, the third and the fifth precondition. The Rust
+  tests alone cover the place of the first check before the routing. Such tests give
+  evidence, not a
   proof. This design assumes this route. The definitions of the model compile to a
   native program without a change (Lean 4.35.0). A program beside the model reads
   cases in JSON, and writes the result of a Lean definition for each case. The Rust
