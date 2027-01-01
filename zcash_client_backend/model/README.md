@@ -8,7 +8,8 @@ statement of a declaration in a Lean file, the statement of the declaration is r
 
 ## Contents
 
-- [Build](#build): the command that builds the model and checks its proofs and examples.
+- [Build](#build): the command that builds the model and checks its proofs and examples, and the
+  program that answers cases in JSON.
 - [How to navigate the model](#how-to-navigate-the-model): the layout of the directory, the
   conventions of the Lean files, a short route from a running example, a reading order, the main
   results, and how to find a declaration.
@@ -37,17 +38,45 @@ statement of a declaration in a Lean file, the statement of the declaration is r
   and the byte budget of the model compare with those of the released crates.
 - [Examples](#examples): the example modules.
 
-Two other documents belong to this README:
+Three other documents belong to this README:
 
 - [`modules.md`](modules.md): the description of each Lean file, grouped by the same parts.
 - [`glossary.md`](glossary.md): the definition of each term, grouped by the same parts, with an
   alphabetical index.
+- [`cases-format.md`](cases-format.md): the commands of the program `selection-cases`, and the JSON
+  form of its cases and results.
 
 ## Build
 
 Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see `lean-toolchain`) and
 has no dependencies. `lakefile.toml` sets `autoImplicit` and `relaxedAutoImplicit` to `false` and
 `linter.missingDocs` to `true`.
+
+The program `selection-cases` calls the function `balanceInMode` of the model on cases in JSON. With
+the program, a person can compare the results of another implementation with the results of the
+model. `lake build --wfail` does not build the program. Run `lake build selection-cases` to build
+it. The link step uses a C compiler. When the link step fails with the default compiler, set the
+environment variable `LEAN_CC` to the path of another C compiler, for example the one with which the
+installed Lean was built.
+
+The file of the program is `.lake/build/bin/selection-cases`. The program has two commands:
+
+- `selection-cases run` reads a document with cases from the standard input, and writes a document
+  with their results to the standard output.
+- `selection-cases check <file>` compares the results of the cases in a file with the expected
+  results in the file, and exits with the status 1 when a result differs.
+
+The files in `cases/` have the cases from the examples of `balanceInMode`. These commands check the
+cases:
+
+```sh
+.lake/build/bin/selection-cases check cases/balance.json
+.lake/build/bin/selection-cases check cases/transparent-change.json
+.lake/build/bin/selection-cases check cases/change-mode-balance.json
+```
+
+[`cases-format.md`](cases-format.md) describes the commands and the JSON form of a case and of a
+result.
 
 ## How to navigate the model
 
@@ -64,6 +93,9 @@ has no dependencies. `lakefile.toml` sets `autoImplicit` and `relaxedAutoImplici
     holds examples for definitions and theorems of the model. Its imports and its header comment
     name the model modules or the subject that the examples are about. `RuleV2Cases.lean`, for
     example, is about rule V2 in `RuleV2.lean`.
+- `SelectionCases/` holds the modules of the program `selection-cases`. These modules import modules
+  of the model. No model module and no example module imports a module of the program.
+- `cases/` holds cases with expected results for the program.
 - `lakefile.toml` is the configuration of the build, and `lean-toolchain` names the version of Lean.
 
 ### Conventions of the Lean files

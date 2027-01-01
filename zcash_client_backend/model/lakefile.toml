@@ -9,3 +9,11 @@ linter.missingDocs = true
 [[lean_lib]]
 name = "InputSelection"
 globs = ["InputSelection.*"]
+
+[[lean_lib]]
+name = "SelectionCases"
+globs = ["SelectionCases.+"]
+
+[[lean_exe]]
+name = "selection-cases"
+root = "SelectionCases.Main"

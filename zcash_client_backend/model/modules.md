@@ -1,17 +1,19 @@
 # Modules of the Lean model
 
 This document describes each Lean file of the model: the root module, the model modules in
-`InputSelection/` and the example modules in `InputSelection/Examples/`. The description of a file
-names the declarations of the file, and says what each is about. The Lean file has the full
-statement of each theorem, with every hypothesis. A description can leave out the hypotheses that
+`InputSelection/` and the example modules in `InputSelection/Examples/`. It also describes the
+modules of the program `selection-cases` in `SelectionCases/`. The description of a file names the
+declarations of the file, and says what each is about. The Lean file has the full statement of each
+theorem, with every hypothesis. A description can leave out the hypotheses that
 many theorems have. The [README](README.md#hypotheses-that-many-theorems-share) lists these standing
 hypotheses.
 
 The sections are the parts of the model, with the same names as in the README and in [the
 glossary](glossary.md). Within a part, a file comes in most cases after the files that it builds on.
-The imports at the head of a Lean file name those files. The section [Examples](#examples) comes
-last. The section lists the fixture modules first, and then the other example modules by the part
-that they give examples for.
+The imports at the head of a Lean file name those files. The section
+[The program `selection-cases`](#the-program-selection-cases) is about the program, which is not a
+part of the model. The section [Examples](#examples) comes last. The section lists the fixture
+modules first, and then the other example modules by the part that they give examples for.
 
 Contents:
 
@@ -27,6 +29,7 @@ Contents:
 - [The proposal](#the-proposal)
 - [All-funds requests](#all-funds-requests)
 - [Amounts and general lemmas](#amounts-and-general-lemmas)
+- [The program `selection-cases`](#the-program-selection-cases)
 - [Examples](#examples)
   - [Examples: Fixture modules](#examples-fixture-modules)
   - [Examples: Rules of a transaction](#examples-rules-of-a-transaction)
@@ -3481,6 +3484,82 @@ values for `n * d + a` and for a common factor (`ceilDiv_mul_add`, `ceilDiv_mul_
 - Both searches are compositions of the core functions `List.findSome?` and `List.find?` over the
   reversed range (`DownwardSearch.firstSome_eq_findSome?`, `DownwardSearch.greatest_eq_find?`).
 
+## The program `selection-cases`
+
+[`cases-format.md`](cases-format.md) describes the commands of the program and the JSON form that
+these modules implement. Every declaration of these modules but `main` is in the namespace
+`SelectionCases`, and this part leaves that prefix out.
+
+### [`SelectionCases/Json.lean`](SelectionCases/Json.lean)
+
+- The generic parts of the decoders, without the model:
+  - A place in a document (`Step`, `Place`, `Place.text`), and an error of a decoder (`Problem`,
+    `DecodeError`, `DecodeError.text`).
+  - The parser of a document (`parseDocument`). Before it calls the JSON parser of Lean for the
+    whole document, it refuses a number that does not consist of digits alone, an unpaired surrogate
+    escape (`unpairedSurrogate?`), and a key that an object has twice (`checkLiterals`, with the
+    tokens of a document, `tokens`).
+  - The decoders of simple values (`Decoder`, `nat`, `bool`, `string`, `option`, `list`, `choice`)
+    and of a value with a condition (`checked`).
+  - The decoders of an object (`Fields`, `field`, `optionalField`, `object`) and of an inductive
+    type (`variant`). An object with a key that its decoder does not read is an error.
+  - The decoder of a function on a finite domain (`Domain`, `function`, `collectBool`,
+    `collectFin`).
+
+### [`SelectionCases/EntryPoint.lean`](SelectionCases/EntryPoint.lean)
+
+An entry point: a function of the model that the program can call for a case (`EntryPoint`, with
+`EntryPoint.ofFunction`), and a result that differs from the expected one (`Mismatch`).
+
+### [`SelectionCases/Pools.lean`](SelectionCases/Pools.lean)
+
+- The JSON form of a value pool (`poolName`, `encodePool`, `pool`) and of a set of value pools
+  (`poolSet`).
+- The value pools as the domain of a function (`poolDomain`).
+- No other module of the program names a particular value pool.
+
+### [`SelectionCases/Classes.lean`](SelectionCases/Classes.lean)
+
+- The decoders of a kind of transparent output (`transparentKind`) and of a size slot (`sizeSlot`).
+- The transparent input classes and the input classes as domains of functions
+  (`transparentClassDomain`, `inputClassDomain`, with the keys `transparentClassKey` and
+  `inputClassKey`).
+
+### [`SelectionCases/Modes.lean`](SelectionCases/Modes.lean)
+
+The decoders of a change mode (`changeMode`) and of its parts (`split`, `changeOutputs`,
+`transparentChange`, `successor`).
+
+### [`SelectionCases/Context.lean`](SelectionCases/Context.lean)
+
+- The decoder of the context of the rules (`ruleContext`), with the mode fee and the function that
+  gives the listed change modes as its arguments.
+- The decoders of the parts of the context (`closure`, `transparentOutput`, `payouts`, `dustAction`,
+  `dustOutputPolicy`, `splitDivision`, `changeSettings`).
+
+### [`SelectionCases/Balance.lean`](SelectionCases/Balance.lean)
+
+- The theorem that the result of `balanceInMode` does not depend on the mode fee of the context
+  (`balanceInMode_eq_of_modeFee`).
+- The theorem that the result of `balanceInMode` depends on the listed change modes of the context
+  only through those for the source summary of the candidate (`balanceInMode_eq_of_changeModes`).
+- The arguments of `balanceInMode` with their decoder (`BalanceCall`, `balanceCall`), and the
+  decoders `zatoshis` and `balanceInputs`.
+- The encoder and the decoder of a result (`encodeBalanceResult`, `balanceResult`) and of its parts.
+- The entry point `balanceInMode` (`balanceEntryPoint`).
+
+### [`SelectionCases/Cases.lean`](SelectionCases/Cases.lean)
+
+- The list of the entry points (`entryPoints`).
+- The results of the cases of a document (`runCases`).
+- The comparison of the results with the expected results (`checkCases`, `CheckedCase`,
+  `mismatchLines`).
+
+### [`SelectionCases/Main.lean`](SelectionCases/Main.lean)
+
+The program (`main`), its two commands (`runCommand`, `checkCommand`), and the exit statuses for a
+mismatch (`mismatchStatus`) and for an error (`errorStatus`).
+
 ## Examples
 
 ### Examples: Fixture modules
@@ -3756,6 +3835,22 @@ Calls of `balanceInMode` that return each error, calls in which two tests fail, 
 errors carry at the boundary of the range, the value pool of the error `closedPoolDeposit`, also
 with a greater input total of that value pool, and results for one change output under each dust
 action, two of them with a change memo, for a split and with a ZIP 233 amount.
+
+#### [`InputSelection/Examples/ChangeModeBalanceCases.lean`](InputSelection/Examples/ChangeModeBalanceCases.lean)
+
+- Calls of `balanceInMode` for a change mode without a change output, with a shielded, a P2PKH and a
+  post-quantum successor and without a successor (`contextWith`, `noChangeThenPostQuantum`):
+  - A candidate that pays exactly.
+  - Surpluses that the wallet adds to the fee, and surpluses that it does not admit: where the fee
+    plus the surplus equals the auxiliary fee, also with the dust cutoff 0, where it is one zatoshi
+    less, at the dust cutoff of the successor (`standard`, `classThreshold`), and where the surplus
+    equals the cap.
+  - The fee argument (`fee`), and an auxiliary fee that is present (`aux`) or absent.
+  - Each error, and rule V2 for a payment in a closed value pool and for a spend in a value pool
+    that is not active.
+- Calls of `balanceInMode` for a split in Orchard, for a split in Sapling with the whole amount
+  beyond the least values in the first change output, for a P2SH change output and for a
+  post-quantum change output.
 
 #### [`InputSelection/Examples/ClosedPoolCases.lean`](InputSelection/Examples/ClosedPoolCases.lean)
 

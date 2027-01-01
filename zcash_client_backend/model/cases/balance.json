@@ -1,0 +1,2621 @@
+{
+  "cases": [
+    {
+      "name": "Each error: rule V3 fails",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "orchard", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "changeModeNotPermitted"}}
+    },
+    {
+      "name": "Each error: the fee rule returned an error",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": null,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "feeUnavailable"}}
+    },
+    {
+      "name": "Each error: the sum of the input totals exceeds MAX_MONEY",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 2100000000000000,
+            "notes.orchard": 0,
+            "notes.ironwood": 2100000000000000,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "inputTotalOutOfRange"}}
+    },
+    {
+      "name": "Each error: rule V0 fails",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 50,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "valueTooLow", "required": 70}}
+    },
+    {
+      "name": "Each error: rule V2 fails in Sapling",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 20,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
+    },
+    {
+      "name": "Each error: rule V1 fails",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 72,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "changeBelowThreshold", "surplus": 2}}
+    },
+    {
+      "name": "Two tests fail: rule V3 and the fee",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": null,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "changeModeNotPermitted"}}
+    },
+    {
+      "name": "Two tests fail: rule V3 and the range of the sum of the input totals",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 2100000000000000,
+            "notes.orchard": 0,
+            "notes.ironwood": 2100000000000000,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "changeModeNotPermitted"}}
+    },
+    {
+      "name": "Two tests fail: rules V3 and V0",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 50,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "changeModeNotPermitted"}}
+    },
+    {
+      "name": "Two tests fail: rules V3 and V2",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 20,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "changeModeNotPermitted"}}
+    },
+    {
+      "name": "Two tests fail: rules V3 and V1",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 72,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "changeModeNotPermitted"}}
+    },
+    {
+      "name": "Two tests fail: the fee and the range of the sum of the input totals",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 2100000000000000,
+            "notes.orchard": 0,
+            "notes.ironwood": 2100000000000000,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": null,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "feeUnavailable"}}
+    },
+    {
+      "name": "Two tests fail: the range of the sum of the input totals and rule V0",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 5000000000000000
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 2100000000000000,
+            "notes.orchard": 0,
+            "notes.ironwood": 2100000000000000,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "inputTotalOutOfRange"}}
+    },
+    {
+      "name": "Two tests fail: rules V0 and V2",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 20,
+            "notes.orchard": 0,
+            "notes.ironwood": 30,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "valueTooLow", "required": 90}}
+    },
+    {
+      "name": "Two tests fail: rules V2 and V1",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 20,
+            "notes.orchard": 0,
+            "notes.ironwood": 72,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
+    },
+    {
+      "name": "Two tests fail: the range of the sum of the input totals and rule V2",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 1,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 10,
+            "notes.orchard": 2100000000000000,
+            "notes.ironwood": 2100000000000000,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "inputTotalOutOfRange"}}
+    },
+    {
+      "name": "Two tests fail: the range of the sum of the input totals and rule V1",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5000000000000000,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5000000000000000,
+                "legacy.0.true": 5000000000000000,
+                "legacy.1.false": 5000000000000000,
+                "legacy.1.true": 5000000000000000,
+                "postQuantum.0.false": 5000000000000000,
+                "postQuantum.0.true": 5000000000000000,
+                "postQuantum.1.false": 5000000000000000,
+                "postQuantum.1.true": 5000000000000000
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 2100000000000000,
+            "notes.orchard": 0,
+            "notes.ironwood": 2100000000000000,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "inputTotalOutOfRange"}}
+    },
+    {
+      "name": "Two tests fail: rules V0 and V1",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {
+          "type": "shielded",
+          "pool": "ironwood",
+          "outputs": {"type": "split", "s": [10, 5]}
+        },
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 50,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "valueTooLow", "required": 70}}
+    },
+    {
+      "name": "The amount required at the boundary: the payouts plus the fee are MAX_MONEY",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [2100000000000000]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 0,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "valueTooLow", "required": 2100000000000000}}
+    },
+    {
+      "name": "The amount required at the boundary: the payouts plus the fee exceed MAX_MONEY",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [2100000000000000]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 1,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "valueTooLow", "required": null}}
+    },
+    {
+      "name": "The value pool of closedPoolDeposit: Sapling in the second stage of closure",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "secondStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [0], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
+    },
+    {
+      "name": "The value pool of closedPoolDeposit: Ironwood, which is not active",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "notClosed", "orchard": "notClosed", "ironwood": "notActive"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [{"type": "shielded", "pool": "sapling", "outputs": {"type": "one"}}],
+        "changeMode": {"type": "shielded", "pool": "sapling", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 100,
+            "notes.orchard": 0,
+            "notes.ironwood": 5,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "ironwood"}}
+    },
+    {
+      "name": "The value pool of closedPoolDeposit: Orchard, to which the change goes",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [{"type": "shielded", "pool": "orchard", "outputs": {"type": "one"}}],
+        "changeMode": {"type": "shielded", "pool": "orchard", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 1,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 50,
+            "notes.ironwood": 80,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "orchard"}}
+    },
+    {
+      "name": "The value pool of closedPoolDeposit: rule V2 fails in Sapling and in Orchard",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [30], "ironwood": []},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
+    },
+    {
+      "name": "The value pool of closedPoolDeposit: rule V2 fails first in Sapling, note of 10 in Sapling",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": []},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [{"type": "shielded", "pool": "orchard", "outputs": {"type": "one"}}],
+        "changeMode": {"type": "shielded", "pool": "orchard", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 1,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 10,
+            "notes.orchard": 100,
+            "notes.ironwood": 9,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
+    },
+    {
+      "name": "The value pool of closedPoolDeposit: rule V2 fails in Orchard, note of 21 in Sapling",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": []},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [{"type": "shielded", "pool": "orchard", "outputs": {"type": "one"}}],
+        "changeMode": {"type": "shielded", "pool": "orchard", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 1,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 21,
+            "notes.orchard": 100,
+            "notes.ironwood": 9,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "orchard"}}
+    },
+    {
+      "name": "The value pool of closedPoolDeposit: rule V2 fails in Sapling, note of 20 in Sapling",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 20,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "closedPoolDeposit", "valuePool": "sapling"}}
+    },
+    {
+      "name": "The value pool of closedPoolDeposit: no failure of rule V2, note of 21 in Sapling",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [20], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 1,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 21,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [31], "feePaid": 10}}
+    },
+    {
+      "name": "Results: one change output under reject",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [30], "feePaid": 10}}
+    },
+    {
+      "name": "Results: one change output under allowDustChange",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "allowDustChange",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 72,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [2], "feePaid": 10}}
+    },
+    {
+      "name": "Results: one change output under addDustToFee, with a change memo",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "addDustToFee",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": true
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 72,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [0], "feePaid": 12}}
+    },
+    {
+      "name": "Results: a split with the least values 10 and 5",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {
+          "type": "shielded",
+          "pool": "ironwood",
+          "outputs": {"type": "split", "s": [10, 5]}
+        },
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [18, 12], "feePaid": 10}}
+    },
+    {
+      "name": "Results: the sum of the input totals is MAX_MONEY",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 2100000000000000,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [2099999999999930], "feePaid": 10}}
+    },
+    {
+      "name": "Results: the surplus at the policy dust threshold",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 75,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [5], "feePaid": 10}}
+    },
+    {
+      "name": "Results: the surplus one below the policy dust threshold",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 74,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"error": {"type": "changeBelowThreshold", "surplus": 4}}
+    },
+    {
+      "name": "Results: the sum of the input totals equals the payouts plus the fee, with a change memo",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 0
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": true
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 70,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [0], "feePaid": 10}}
+    },
+    {
+      "name": "Results: conservation with a ZIP 233 amount",
+      "entry": "balanceInMode",
+      "input": {
+        "context": {
+          "closures": {"sapling": "firstStage", "orchard": "firstStage", "ironwood": "notClosed"},
+          "payouts": {
+            "payments": {"sapling": [], "orchard": [], "ironwood": [60]},
+            "transparentPayments": [],
+            "ephemeralOutput": null,
+            "zip233Amount": 7
+          },
+          "settings": {
+            "dustPolicy": {
+              "action": "reject",
+              "dustThreshold": 5,
+              "transparentDustThreshold": {
+                "legacy.0.false": 5,
+                "legacy.0.true": 5,
+                "legacy.1.false": 5,
+                "legacy.1.true": 5,
+                "postQuantum.0.false": 5,
+                "postQuantum.0.true": 5,
+                "postQuantum.1.false": 5,
+                "postQuantum.1.true": 5
+              }
+            },
+            "maxSurplusToFee": 100,
+            "splitDivision": "equalParts",
+            "hasMemo": false
+          },
+          "usable": {"sapling": true, "orchard": true, "ironwood": true},
+          "canReceiveChange": {"sapling": true, "orchard": true, "ironwood": true}
+        },
+        "listedChangeModes": [
+          {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}}
+        ],
+        "changeMode": {"type": "shielded", "pool": "ironwood", "outputs": {"type": "one"}},
+        "inputs": {
+          "counts": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 1,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          },
+          "totals": {
+            "notes.sapling": 0,
+            "notes.orchard": 0,
+            "notes.ironwood": 100,
+            "transparent.legacy.0.false": 0,
+            "transparent.legacy.0.true": 0,
+            "transparent.legacy.1.false": 0,
+            "transparent.legacy.1.true": 0,
+            "transparent.postQuantum.0.false": 0,
+            "transparent.postQuantum.0.true": 0,
+            "transparent.postQuantum.1.false": 0,
+            "transparent.postQuantum.1.true": 0
+          }
+        },
+        "fee": 10,
+        "auxiliaryFee": null
+      },
+      "expected": {"ok": {"changeValues": [23], "feePaid": 10}}
+    }
+  ]
+}
