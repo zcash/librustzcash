@@ -28,7 +28,7 @@ use zcash_protocol::{
 use zcash_script::{op, opcode::PushValue, script};
 
 use crate::transaction::{
-    EffectsOnly, Transaction, TransactionData, TxVersion, coinbase,
+    EffectsOnly, Transaction, TransactionData, TxVersion, check_v7_orchard_pool_balance, coinbase,
     components::orchard::bundle_version_for_branch,
     fees::{
         FeeRule,
@@ -208,6 +208,14 @@ pub enum Error<FE, SE = Infallible> {
         /// The Sapling value balance (spends minus outputs), which is negative.
         value_balance: ZatBalance,
     },
+    /// The Orchard change outputs are worth more than the Orchard spends, which would add value to
+    /// the Orchard pool in a transaction of a version before V7. The consensus rules forbid this from
+    /// NU6.3 activation onward. A builder returns [`Error::V7Consensus`] for a V7 transaction that
+    /// breaks the rule.
+    OrchardPoolDeposit {
+        /// The Orchard value balance (spends minus outputs), which is negative.
+        value_balance: ZatBalance,
+    },
     /// The builder has no support for the Orchard pool, but an Orchard spend or output was added,
     /// or the form that the caller stated for the Orchard bundle requires the bundle. This is so
     /// for a target height before NU5 activation, without an Orchard anchor, for a
@@ -356,6 +364,11 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
             Error::SaplingPoolDeposit { value_balance } => write!(
                 f,
                 "Sapling value balance {} would add value to the Sapling pool, which is forbidden from NU8 activation",
+                i64::from(*value_balance)
+            ),
+            Error::OrchardPoolDeposit { value_balance } => write!(
+                f,
+                "Orchard value balance {} would add value to the Orchard pool, which is forbidden from NU6.3 activation",
                 i64::from(*value_balance)
             ),
             Error::OrchardBuilderNotAvailable => write!(
@@ -935,18 +948,73 @@ fn check_sapling_pool_deposit<P: consensus::Parameters, FE, SE>(
     target_height: BlockHeight,
     value_balance: ZatBalance,
 ) -> Result<(), Error<FE, SE>> {
-    let closures = PoolClosures::at_height(params, target_height);
-    match closures.closure(ShieldedPool::Sapling) {
-        PoolClosure::FirstStage | PoolClosure::SecondStage
-            if value_balance < ZatBalance::zero() =>
-        {
-            Err(Error::SaplingPoolDeposit { value_balance })
-        }
-        PoolClosure::Open
-        | PoolClosure::FirstStage
-        | PoolClosure::SecondStage
-        | PoolClosure::NotActive => Ok(()),
+    if is_forbidden_deposit(params, target_height, ShieldedPool::Sapling, value_balance) {
+        Err(Error::SaplingPoolDeposit { value_balance })
+    } else {
+        Ok(())
     }
+}
+
+/// Refuses an Orchard value balance, the Orchard spends minus outputs, that adds value to the
+/// Orchard pool where the consensus rules forbid this.
+///
+/// Preconditions: A transaction of the version `version` is valid at `target_height`.
+///
+/// Inputs:
+/// - `params`: the consensus parameters of the network.
+/// - `target_height`: the height of the block that the transaction targets.
+/// - `version`: the version of the transaction.
+/// - `value_balance`: the Orchard spends minus outputs of the transaction.
+///
+/// Outputs: nothing, or an error if `value_balance` is negative:
+/// - for a V7 transaction, [`Error::V7Consensus`] with
+///   [`V7ConsensusError::OrchardPoolBalanceNegative`];
+/// - for a transaction of an earlier version, [`Error::OrchardPoolDeposit`], if Orchard is in the
+///   state [`PoolClosure::FirstStage`] or [`PoolClosure::SecondStage`] at `target_height`.
+///
+/// Side effects: None.
+///
+/// [`V7ConsensusError::OrchardPoolBalanceNegative`]: super::V7ConsensusError::OrchardPoolBalanceNegative
+fn check_orchard_pool_deposit<P: consensus::Parameters, FE, SE>(
+    params: &P,
+    target_height: BlockHeight,
+    version: TxVersion,
+    value_balance: ZatBalance,
+) -> Result<(), Error<FE, SE>> {
+    if version == TxVersion::V7 {
+        check_v7_orchard_pool_balance(value_balance).map_err(Error::V7Consensus)
+    } else if is_forbidden_deposit(params, target_height, ShieldedPool::Orchard, value_balance) {
+        Err(Error::OrchardPoolDeposit { value_balance })
+    } else {
+        Ok(())
+    }
+}
+
+/// Returns whether a value balance, the spends minus outputs of one shielded value pool, adds value
+/// to the pool at a height where the closure state of the pool forbids this.
+fn is_forbidden_deposit<P: consensus::Parameters>(
+    params: &P,
+    target_height: BlockHeight,
+    pool: ShieldedPool,
+    value_balance: ZatBalance,
+) -> bool {
+    match PoolClosures::at_height(params, target_height).closure(pool) {
+        PoolClosure::FirstStage | PoolClosure::SecondStage => value_balance < ZatBalance::zero(),
+        PoolClosure::Open | PoolClosure::NotActive => false,
+    }
+}
+
+/// Returns the value of the spends minus the value of the outputs that a caller added to the builder
+/// of an Orchard or an Ironwood bundle, or zero without a bundle builder. Returns
+/// [`BalanceError::Overflow`] if the value balance is outside the range of a [`ZatBalance`].
+fn action_value_balance(
+    builder: Option<&orchard::builder::Builder>,
+) -> Result<ZatBalance, BalanceError> {
+    builder.map_or(Ok(ZatBalance::zero()), |builder| {
+        builder
+            .value_balance::<ZatBalance>()
+            .map_err(|_| BalanceError::Overflow)
+    })
 }
 
 /// Refuses to defer the witness of a Sapling spend in a transaction of a version other than V7.
@@ -1349,6 +1417,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// outputs is outside the range of a [`ZatBalance`].
     /// For a value in this range, returns [`Error::SaplingPoolDeposit`] if NU8 is active at the
     /// target height and the Sapling outputs are worth more than the Sapling spends.
+    /// If the Orchard change outputs are worth more than the Orchard spends, returns
+    /// [`Error::OrchardPoolDeposit`], or [`Error::V7Consensus`] for a V7 transaction.
     /// If the caller stated the forms of the bundles, returns [`Error::NoInputs`] or
     /// [`Error::NoOutputs`] for a V6 transaction without inputs or without outputs.
     /// V7 parts satisfy the validation contract of [`Builder::build_for_pczt`],
@@ -1374,16 +1444,13 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             }
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
+        let orchard_balance = action_value_balance(Some(&self.orchard_builder))?;
 
         // After fees are accounted for, the value balance of the transaction must be zero.
         let value_balance = [
             sapling_balance,
-            self.orchard_builder
-                .value_balance::<ZatBalance>()
-                .map_err(|_| BalanceError::Overflow)?,
-            self.ironwood_builder
-                .value_balance::<ZatBalance>()
-                .map_err(|_| BalanceError::Overflow)?,
+            orchard_balance,
+            action_value_balance(Some(&self.ironwood_builder))?,
         ]
         .into_iter()
         .sum::<Option<ZatBalance>>()
@@ -1398,6 +1465,14 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             }
             Ordering::Equal => (),
         };
+        // This check follows those of the fee and of the balance. A transaction that fails one of them
+        // is refused with the same error whether or not it also fails this check.
+        check_orchard_pool_deposit(
+            &self.params,
+            self.target_height,
+            self.tx_version,
+            orchard_balance,
+        )?;
 
         let sapling_in_use =
             !self.sapling_builder.inputs().is_empty() || !self.sapling_builder.outputs().is_empty();
@@ -2530,22 +2605,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         let value_balances = [
             transparent_value_balance(&self.transparent_builder)?,
             sapling_value_balance(self.sapling_builder.as_ref())?,
-            self.orchard_builder.as_ref().map_or_else(
-                || Ok(ZatBalance::zero()),
-                |builder| {
-                    builder
-                        .value_balance::<ZatBalance>()
-                        .map_err(|_| BalanceError::Overflow)
-                },
-            )?,
-            self.ironwood_builder.as_ref().map_or_else(
-                || Ok(ZatBalance::zero()),
-                |builder| {
-                    builder
-                        .value_balance::<ZatBalance>()
-                        .map_err(|_| BalanceError::Overflow)
-                },
-            )?,
+            action_value_balance(self.orchard_builder.as_ref())?,
+            action_value_balance(self.ironwood_builder.as_ref())?,
             -ZatBalance::from(self.zip233_amount),
         ];
 
@@ -2709,6 +2770,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// For a value in this range, and when NU8 is active at the target height, returns
     /// [`Error::SaplingPoolDeposit`] if the Sapling outputs are worth more than the Sapling
     /// spends. Both errors come before proving.
+    /// When NU6.3 is active at the target height, and the Orchard change outputs are worth more than
+    /// the Orchard spends, returns [`Error::OrchardPoolDeposit`], or [`Error::V7Consensus`] for a V7
+    /// transaction. This error also comes before proving.
     /// If the caller stated the forms of the bundles, returns [`Error::NoInputs`] or
     /// [`Error::NoOutputs`] before proving for a transaction of a version before V7 without inputs
     /// or without outputs.
@@ -2894,6 +2958,14 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 Ordering::Equal => (),
             };
         }
+        // This check follows those of the fee and of the balance. A transaction that fails one of them
+        // is refused with the same error whether or not it also fails this check.
+        check_orchard_pool_deposit(
+            &self.params,
+            self.target_height,
+            self.tx_version,
+            action_value_balance(self.orchard_builder.as_ref())?,
+        )?;
 
         // Captured before the builder is consumed: only the v7 value pool delta
         // map records the transparent pool's delta, and it is not recoverable
@@ -3294,6 +3366,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// For a value in this range, and when NU8 is active at the target height, returns
     /// [`Error::SaplingPoolDeposit`] if the Sapling outputs are worth more than the Sapling
     /// spends.
+    /// When NU6.3 is active at the target height, and the Orchard change outputs are worth more than
+    /// the Orchard spends, returns [`Error::OrchardPoolDeposit`], or [`Error::V7Consensus`] for a V7
+    /// transaction.
     /// If the caller stated the forms of the bundles, returns [`Error::NoInputs`] or
     /// [`Error::NoOutputs`] for a transaction of a version before V7 without inputs or without
     /// outputs.
@@ -3345,6 +3420,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             }
             Ordering::Equal => (),
         };
+        // This check follows those of the fee and of the balance. A transaction that fails one of them
+        // is refused with the same error whether or not it also fails this check.
+        check_orchard_pool_deposit(
+            &self.params,
+            self.target_height,
+            self.tx_version,
+            action_value_balance(self.orchard_builder.as_ref())?,
+        )?;
 
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder

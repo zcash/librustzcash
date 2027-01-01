@@ -4104,6 +4104,19 @@ pub enum V7ConsensusError {
     MissingOutputSideCondition,
 }
 
+/// Checks the rule of ZIP 248 (section "Shielded balance ranges") for the Orchard pool balance of a
+/// V7 transaction: from NU6.3 onward, the balance must be nonnegative. V7 is only active from NU8, so
+/// the rule always applies.
+///
+/// Returns [`V7ConsensusError::OrchardPoolBalanceNegative`] for a negative balance.
+pub(crate) fn check_v7_orchard_pool_balance(value: ZatBalance) -> Result<(), V7ConsensusError> {
+    if value < ZatBalance::zero() {
+        Err(V7ConsensusError::OrchardPoolBalanceNegative { value })
+    } else {
+        Ok(())
+    }
+}
+
 impl core::fmt::Display for V7ConsensusError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -4479,16 +4492,10 @@ impl<A: Authorization> TransactionData<A> {
             }
         }
 
-        // [ZIP 248 §Shielded balance ranges]: from NU6.3 onward, the Orchard
-        // pool balance must be nonnegative. V7 is only active from NU8, so the
-        // rule always applies. The Ironwood pool balance is unrestricted; the
-        // Sapling pool balance is checked after the coinbase restrictions.
-        if let Some(orchard_value) = self.value_pool_deltas.value_delta(BundleType::ORCHARD)
-            && i64::from(orchard_value) < 0
-        {
-            return Err(V7ConsensusError::OrchardPoolBalanceNegative {
-                value: orchard_value,
-            });
+        // The Ironwood pool balance is unrestricted; the Sapling pool balance is
+        // checked after the coinbase restrictions.
+        if let Some(orchard_value) = self.value_pool_deltas.value_delta(BundleType::ORCHARD) {
+            check_v7_orchard_pool_balance(orchard_value)?;
         }
 
         if is_coinbase {

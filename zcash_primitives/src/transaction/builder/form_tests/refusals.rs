@@ -1,13 +1,138 @@
 //! The forms that the builders refuse, and the consensus rules that they apply to every form.
 
+use core::cell::Cell;
+
 use orchard::builder::OutputError;
+use rand_core::Rng;
+use sapling::{
+    Diversifier, MerklePath, PaymentAddress, ProofGenerationKey, Rseed,
+    bundle::GrothProofBytes,
+    circuit,
+    keys::EphemeralSecretKey,
+    prover::{OutputProver, SpendProver},
+    value::{NoteValue as SaplingNoteValue, ValueCommitTrapdoor},
+};
 use zcash_protocol::{
     PoolType,
     consensus::{NetworkType, PoolClosure, PoolClosures, testing::orchard_disabled_height},
     value::{BalanceError, testing::arb_zatoshis},
 };
 
-use super::{super::balance_tests::MAX_VALUE, *};
+use crate::transaction::V7ConsensusError;
+
+use super::{
+    super::{FeeError, balance_tests::MAX_VALUE},
+    *,
+};
+
+/// A Sapling prover that creates mock proofs, and counts them.
+#[derive(Default)]
+struct RecordingProver {
+    proofs: Cell<usize>,
+}
+
+impl SpendProver for RecordingProver {
+    type Proof = GrothProofBytes;
+
+    fn prepare_circuit(
+        proof_generation_key: ProofGenerationKey,
+        diversifier: Diversifier,
+        rseed: Rseed,
+        value: SaplingNoteValue,
+        alpha: jubjub::Fr,
+        rcv: ValueCommitTrapdoor,
+        anchor: bls12_381::Scalar,
+        merkle_path: MerklePath,
+    ) -> Option<circuit::Spend> {
+        MockSpendProver::prepare_circuit(
+            proof_generation_key,
+            diversifier,
+            rseed,
+            value,
+            alpha,
+            rcv,
+            anchor,
+            merkle_path,
+        )
+    }
+
+    fn create_proof<R: Rng>(&self, circuit: circuit::Spend, rng: &mut R) -> Self::Proof {
+        self.proofs.set(self.proofs.get() + 1);
+        SpendProver::create_proof(&MockSpendProver, circuit, rng)
+    }
+
+    fn encode_proof(proof: Self::Proof) -> GrothProofBytes {
+        proof
+    }
+}
+
+impl OutputProver for RecordingProver {
+    type Proof = GrothProofBytes;
+
+    fn prepare_circuit(
+        esk: &EphemeralSecretKey,
+        payment_address: PaymentAddress,
+        rcm: jubjub::Fr,
+        value: SaplingNoteValue,
+        rcv: ValueCommitTrapdoor,
+    ) -> circuit::Output {
+        MockOutputProver::prepare_circuit(esk, payment_address, rcm, value, rcv)
+    }
+
+    fn create_proof<R: Rng>(&self, circuit: circuit::Output, rng: &mut R) -> Self::Proof {
+        self.proofs.set(self.proofs.get() + 1);
+        OutputProver::create_proof(&MockOutputProver, circuit, rng)
+    }
+
+    fn encode_proof(proof: Self::Proof) -> GrothProofBytes {
+        proof
+    }
+}
+
+/// Builds the transaction with the Sapling key of the wallet, and with the given prover and fee
+/// rule.
+fn build_with<FR: FeeRule>(
+    builder: Builder<LocalNetwork, ()>,
+    wallet: &Wallet,
+    prover: &RecordingProver,
+    fee_rule: &FR,
+) -> Result<BuildResult, Error<FR::Error>> {
+    builder.build(
+        &TransparentSigningSet::new(),
+        &NoPqKeys,
+        core::slice::from_ref(&wallet.extsk),
+        &[],
+        UnwrapErr(SysRng),
+        prover,
+        prover,
+        fee_rule,
+    )
+}
+
+/// The error of [`FailingFee`].
+#[derive(Debug)]
+struct FeeRuleFailed;
+
+/// A fee rule that always fails.
+struct FailingFee;
+
+impl FeeRule for FailingFee {
+    type Error = FeeRuleFailed;
+
+    fn fee_required<P: Parameters>(
+        &self,
+        _params: &P,
+        _target_height: BlockHeight,
+        _transparent_input_sizes: impl IntoIterator<Item = InputSize>,
+        _transparent_output_sizes: impl IntoIterator<Item = usize>,
+        _sapling_input_count: usize,
+        _sapling_output_count: usize,
+        _orchard_action_count: usize,
+        _ironwood_action_count: usize,
+    ) -> Result<Zatoshis, FeeRuleFailed> {
+        Err(FeeRuleFailed)
+    }
+}
 
 /// The value of an output. The value zero is frequent, because an output of this value is an
 /// output too.
@@ -70,6 +195,24 @@ fn disabling_network(network_type: NetworkType, disabled_height: BlockHeight) ->
     TypedNetwork {
         network_type,
         activations,
+    }
+}
+
+/// Returns the Orchard value balance that a builder refuses. Fails if the error is not that of a
+/// transaction of this version that adds value to the Orchard pool.
+fn refused_orchard_deposit<SE: fmt::Debug>(
+    error: Error<Infallible, SE>,
+    version: TxVersion,
+) -> Result<ZatBalance, TestCaseError> {
+    match (error, version) {
+        (
+            Error::V7Consensus(V7ConsensusError::OrchardPoolBalanceNegative { value }),
+            TxVersion::V7,
+        ) => Ok(value),
+        (Error::OrchardPoolDeposit { value_balance }, TxVersion::V5 | TxVersion::V6) => {
+            Ok(value_balance)
+        }
+        (e, _) => Err(unexpected(e)),
     }
 }
 
@@ -393,5 +536,207 @@ proptest! {
                 prop_assert_eq!(orchard.map_or(0, |bundle| bundle.actions().len()), 0);
             }
         }
+    }
+
+    /// The value comes from the Sapling or from the Ironwood pool. The Orchard spend of the second
+    /// case is worth less than the Orchard output.
+    #[test]
+    fn an_orchard_deposit_from_nu6_3_is_refused_by_every_constructor(
+        wallet in arb_wallet(),
+        orchard_spends in 0..=1usize,
+    ) {
+        let pool = ShieldedPool::Orchard;
+        let no_fee = ConstantFee(Zatoshis::ZERO);
+        let exp_balance = -ZatBalance::from(NOTE_VALUE);
+        let value = (NOTE_VALUE * (orchard_spends + 1)).unwrap();
+        for (upgrade, versions) in IRONWOOD_EPOCHS {
+            let target_height = activation(upgrade);
+            for version in versions.iter().copied() {
+                for source in [ShieldedPool::Sapling, ShieldedPool::Ironwood] {
+                    if source == ShieldedPool::Ironwood && !version.has_ironwood() {
+                        continue;
+                    }
+                    let default = || {
+                        let build_config = wallet.build_config(BundlePadding::DEFAULT);
+                        let mut builder = Builder::new(network(), target_height, build_config);
+                        builder.propose_version::<Infallible>(version).unwrap();
+                        builder
+                    };
+                    let stated = || wallet.builder(target_height, version, BundleForms::DEFAULT);
+                    for builder in [default(), stated()] {
+                        let mut builder = builder;
+                        builder.spend(source, &wallet, 0).unwrap();
+                        for index in 0..orchard_spends {
+                            builder.spend(pool, &wallet, index).unwrap();
+                        }
+                        builder.output(pool, &wallet, value).unwrap();
+
+                        let error = refusal(builder.pczt(&no_fee))?;
+
+                        prop_assert_eq!(refused_orchard_deposit(error, version)?, exp_balance);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Only a V7 transaction can have a Sapling spend whose witness is deferred, so the value comes
+    /// from the Ironwood pool.
+    #[test]
+    fn a_deferred_orchard_deposit_is_refused_by_every_constructor(wallet in arb_wallet()) {
+        let pool = ShieldedPool::Orchard;
+        let no_fee = ConstantFee(Zatoshis::ZERO);
+        let exp_balance = -ZatBalance::from(NOTE_VALUE);
+        let padding = BundlePadding::DEFAULT;
+        for (upgrade, versions) in IRONWOOD_EPOCHS {
+            let target_height = activation(upgrade);
+            for version in versions.iter().copied().filter(TxVersion::has_ironwood) {
+                let mut default = DeferredPcztBuilder::new::<Infallible>(
+                    network(),
+                    target_height,
+                    padding,
+                    padding,
+                )
+                .unwrap();
+                default.propose_version::<Infallible>(version).unwrap();
+                let stated = deferred_builder(target_height, version, BundleForms::DEFAULT);
+                for builder in [default, stated] {
+                    let mut builder = builder;
+                    builder.spend(ShieldedPool::Ironwood, &wallet, 0).unwrap();
+                    builder.output(pool, &wallet, NOTE_VALUE).unwrap();
+
+                    let error = refusal(builder.pczt(&no_fee))?;
+
+                    prop_assert_eq!(refused_orchard_deposit(error, version)?, exp_balance);
+                }
+            }
+        }
+    }
+
+    /// The Sapling spend pays for the deposit, so the transaction balances and has a Sapling bundle to
+    /// prove. The second transaction has no Orchard output, and shows that the provers record a
+    /// proof.
+    #[test]
+    fn an_orchard_deposit_is_refused_before_any_proof(wallet in arb_wallet()) {
+        let target_height = activation(NetworkUpgrade::Nu8);
+        let exp_balance = -ZatBalance::from(NOTE_VALUE);
+        let no_fee = ConstantFee(Zatoshis::ZERO);
+        for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
+            let prover = RecordingProver::default();
+            let mut deposit = wallet.builder(target_height, version, BundleForms::DEFAULT);
+            deposit.spend(ShieldedPool::Sapling, &wallet, 0).unwrap();
+            deposit.output(ShieldedPool::Orchard, &wallet, NOTE_VALUE).unwrap();
+
+            let error = refusal(build_with(deposit, &wallet, &prover, &no_fee))?;
+
+            prop_assert_eq!(refused_orchard_deposit(error, version)?, exp_balance);
+            prop_assert_eq!(prover.proofs.get(), 0);
+
+            let mut withdrawal = wallet.builder(target_height, version, BundleForms::DEFAULT);
+            withdrawal.spend(ShieldedPool::Sapling, &wallet, 0).unwrap();
+            build_with(withdrawal, &wallet, &prover, &ConstantFee(NOTE_VALUE)).unwrap();
+            prop_assert!(prover.proofs.get() > 0);
+        }
+    }
+
+    /// The transaction passes the checks of the fee and of the balance, and the caller gives no key for
+    /// its Sapling spend. Without a deposit, the missing key is the error.
+    #[test]
+    fn an_orchard_deposit_is_refused_before_a_missing_sapling_key(wallet in arb_wallet()) {
+        let target_height = activation(NetworkUpgrade::Nu8);
+        let exp_balance = -ZatBalance::from(NOTE_VALUE);
+        for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
+            let default = || {
+                let build_config = wallet.build_config(BundlePadding::DEFAULT);
+                let mut builder = Builder::new(network(), target_height, build_config);
+                builder.propose_version::<Infallible>(version).unwrap();
+                builder
+            };
+            let stated = || wallet.builder(target_height, version, BundleForms::DEFAULT);
+            for (mut deposit, mut withdrawal) in [(default(), default()), (stated(), stated())] {
+                deposit.spend(ShieldedPool::Sapling, &wallet, 0).unwrap();
+                deposit.output(ShieldedPool::Orchard, &wallet, NOTE_VALUE).unwrap();
+                withdrawal.spend(ShieldedPool::Sapling, &wallet, 0).unwrap();
+
+                let deposit_error =
+                    refusal(build_without_keys(deposit, &ConstantFee(Zatoshis::ZERO)))?;
+                let withdrawal_error =
+                    refusal(build_without_keys(withdrawal, &ConstantFee(NOTE_VALUE)))?;
+
+                prop_assert_eq!(refused_orchard_deposit(deposit_error, version)?, exp_balance);
+                prop_assert!(matches!(
+                    withdrawal_error,
+                    Error::SaplingBuild(sapling::builder::Error::MissingSpendingKey)
+                ));
+            }
+        }
+    }
+
+    /// The two Orchard spends are worth more than a [`ZatBalance`] can hold, which no wallet can
+    /// reach. The builder computes the fee before it converts their sum.
+    #[test]
+    fn the_error_of_the_fee_rule_comes_before_that_of_an_orchard_balance(
+        wallet in arb_wallet_of(MAX_VALUE),
+    ) {
+        let pool = ShieldedPool::Orchard;
+        let target_height = activation(NetworkUpgrade::Nu8);
+        let padding = BundlePadding::DEFAULT;
+        let no_fee = ConstantFee(Zatoshis::ZERO);
+        for version in [TxVersion::V6, TxVersion::V7] {
+            let ordinary = || {
+                let build_config = wallet.build_config(padding);
+                let mut builder = Builder::new(network(), target_height, build_config);
+                builder.propose_version::<Infallible>(version).unwrap();
+                for index in 0..2 {
+                    builder.spend(pool, &wallet, index).unwrap();
+                }
+                builder
+            };
+            let deferred = || {
+                let mut builder = DeferredPcztBuilder::new::<Infallible>(
+                    network(),
+                    target_height,
+                    padding,
+                    padding,
+                )
+                .unwrap();
+                builder.propose_version::<Infallible>(version).unwrap();
+                for index in 0..2 {
+                    builder.spend(pool, &wallet, index).unwrap();
+                }
+                builder
+            };
+
+            let fee_errors = [
+                refusal(build_without_keys(ordinary(), &FailingFee))?,
+                refusal(ordinary().pczt(&FailingFee))?,
+                refusal(deferred().pczt(&FailingFee))?,
+            ];
+            let balance_errors = [
+                refusal(build_without_keys(ordinary(), &no_fee))?,
+                refusal(ordinary().pczt(&no_fee))?,
+                refusal(deferred().pczt(&no_fee))?,
+            ];
+
+            for error in fee_errors {
+                prop_assert!(matches!(error, Error::Fee(FeeError::FeeRule(FeeRuleFailed))));
+            }
+            for error in balance_errors {
+                prop_assert!(matches!(error, Error::Balance(BalanceError::Overflow)));
+            }
+        }
+    }
+
+    /// The height is the one before NU6.3.
+    #[test]
+    fn an_orchard_deposit_before_nu6_3_is_built(wallet in arb_wallet()) {
+        let target_height = activation(NetworkUpgrade::Nu6_3) - 1;
+        let mut builder = wallet.builder(target_height, TxVersion::V5, BundleForms::DEFAULT);
+        builder.spend(ShieldedPool::Sapling, &wallet, 0).unwrap();
+        builder.output(ShieldedPool::Orchard, &wallet, NOTE_VALUE).unwrap();
+
+        let is_built = builder.pczt(&ConstantFee(Zatoshis::ZERO)).is_ok();
+
+        prop_assert!(is_built);
     }
 }
