@@ -67,6 +67,9 @@ The design divides the work between three parties:
    transaction that crosses draws on Sapling, then Orchard, then Ironwood. Its shielded change
    goes to an open value pool. If the account can receive change in no open value pool, the
    change can go to a source value pool in the first stage of closure (sections 8.4 and 10.1).
+   For a strategy that can list that change, the selector tries the notes of each such value
+   pool alone at the end of each group of lock classes, unless it has already tried them alone in
+   that group.
 9. The design has a place for two further inputs: a ZIP 233
    amount that the request carries, and note management in the manner of #3036
    (sections 6.1, 8.7 and 10.6).
@@ -131,7 +134,7 @@ denomination" and "anchor grid" are terms of ZIP 318.
 | Fixed context | The inputs of a search that the search does not change (section 6.1). |
 | Source value pools | The set of value pools that a transaction spends from. Each contributes at least one note. For a candidate, they are the value pools with a positive spend count. With the input classes of section 15.1, they are the value pools whose notes are a source class. |
 | Permitted value pool | A value pool that the spend policy of the caller allows as a source (section 6.1). This document says "listed", not "permitted", for a change mode that a strategy returns from `change_modes`. |
-| Attempt | One try by the selector. An attempt fixes the source value pools, the lock classes (the preferred lock class alone, or both), and `Crossing` (section 8.1): whether the attempt is the attempt without a crossing of section 10.1, or one of the other attempts. Two attempts can have the same source value pools and lock classes and differ in `Crossing`; the selector makes each of them for which the strategy lists a change mode. `Crossing` names the kind of attempt. It does not say that value moves between value pools: a transaction of one of the other attempts can have its inputs, its payouts and its change in one value pool. "The attempt without a crossing" is likewise the name of a kind of attempt: its transaction does not cross when it has no change output or when its change stays in its value pool, and it crosses when section 8.4 gives it another destination of the change. An attempt does not fix the change mode. |
+| Attempt | One try by the selector. An attempt fixes the source value pools, the lock classes (the preferred lock class alone, or both), and `Crossing` (section 8.1): whether the attempt is the attempt without a crossing of section 10.1, or not. The other attempts and the further attempts of section 10.1 have the same value of `Crossing`. Two attempts can have the same source value pools and lock classes and differ in `Crossing`; the selector makes each of them for which the strategy lists a change mode. `Crossing` names the kind of attempt. It does not say that value moves between value pools: a transaction of one of the other attempts can have its inputs, its payouts and its change in one value pool. "The attempt without a crossing" is likewise the name of a kind of attempt: its transaction does not cross when it has no change output or when its change stays in its value pool, and it crosses when section 8.4 gives it another destination of the change. An attempt does not fix the change mode. |
 | Floor | The greatest amount by which one more logical action raises the fee, under the fee rule of the change strategy. The fee rule states its floor: no change strategy and no selector computes the floor from another number of the rule, and none has a default in its place. The fee here is a natural number, before any test of the range of `Zatoshis`. For a ZIP 317 rule the floor is the marginal fee of that rule at the target height. The standard rule has `zip317::marginal_fee`: 1,000 zatoshis from the fee reduction of ZIP 2009, and 5,000 zatoshis before it. A strategy with a non-standard ZIP 317 rule has the marginal fee of its own rule. No rule of this document depends on a number. For a fee rule with a fixed fee the floor is zero. The released ZIP 317 rules hold the marginal fee as `Zatoshis`, and the rule with a fixed fee holds a fixed fee, so this floor is within the range of `Zatoshis`. Section 15.1 gives a floor for each class of transparent input, which can be outside that range. |
 | Eligible note | A spendable note that has a lock class and is worth more than the floor. Section 9.2 defines "spendable". The eligible notes of a value pool and a lock class are the eligible notes in that value pool with that lock class. The eligible notes of an attempt are the eligible notes in its source value pools with its lock classes. Two notes of one value pool are the same note exactly when they have the same position in the note commitment tree. Notes of different value pools can have the same position. |
 | Oldest-first order | Of the eligible notes of an attempt, in one value pool: by position in the note commitment tree. In an attempt with both lock classes, the notes of the preferred lock class come first. |
@@ -2284,13 +2287,62 @@ with several source value pools, the transaction draws on the earlier value pool
 much as the limits allow, and on the last value pool as little as the payouts need
 (section 10.4).
 
+**The further attempts.** The attempt without a crossing and the other attempts above are the
+**ordinary attempts** of their lock classes. After all the ordinary attempts for the same lock
+classes, with every set of transparent inputs for which the selector reaches step 2 of
+section 15.4, the selector makes one **further attempt** for each
+value pool `X`, in the pool order, for which all of these hold:
+
+1. `X` is in the first stage of closure.
+2. `X` is one of the value pools of the source sets above: it is usable and permitted, it has an
+   eligible note in those lock classes, and its cap is at least 1.
+3. For the notes of `X` as the only source class, the strategy lists a shielded change mode in `X`.
+   By sections 8.4 and 15.3 that is so exactly if the account can receive change in `X` and in no
+   open value pool, and the policy of the strategy is not `RequireTransparentChange`.
+4. No ordinary attempt for the same lock classes has the notes of `X` as its only source class.
+
+The notes of `X` are the only source class of the further attempt: it has no note of another value
+pool and no transparent input. Its `Crossing` is that of the other attempts. It cannot be the
+attempt without a crossing, whose value pool holds the payments and is open. Its candidates are
+those of section 10.3, with the lock classes of the group. The steps of section 10.6 after a result
+are those of every attempt.
+
+Condition 4 fails only if `X` is the first of the value pools in the source sets and the selector
+makes an attempt with that value pool without a transparent input. If conditions 1 to 3 hold, the
+further attempt therefore exists in two cases, which can hold together. In the first case,
+an earlier value pool of the pool order is in every source set that
+has `X`. In the second case, the last legacy set of section 15.4 is not empty, and every ordinary
+attempt with notes has all inputs of that legacy set.
+
+The reason for the attempt: beside another source class, rule V2 has form 3 at `X`
+(section 6.6). The value of the other inputs can then raise the change above what rule V2 admits,
+and without change in `X` the surplus can be without a destination. The notes of `X` alone can
+still pay. Beside no other source class, rule V2 has form 2 at `X`, which puts no bound on the input
+total.
+
+The further attempts come last among the attempts for their lock classes. So they change no result
+of the attempts before them. Each of the two groups below can have further attempts. Those of the
+first group come before every attempt of the second group. So a
+proposal of a further attempt of the first group takes the place of a proposal that the second group
+would give. The proposal of the first group spends notes of the preferred lock class alone.
+An error of the fee rule in a
+further attempt ends the search, as in every attempt, also where the second group would give a
+proposal. The further attempts need no query of their own, and the test of the range covers their
+notes. A group has at most one further attempt for each value pool in the first stage of closure,
+with the consensus states from NU8 at most two. Each of them has one source value pool. So each adds
+at most twice the cap of `X` to the candidates of the group, and no binary search.
+
+This rule is for a payment. An all-funds request names its input classes and has no attempts
+(section 15.5), so it has no further attempt.
+
 **Lock classes.** The attempts form two groups. The first group has the attempts above
 for the preferred lock class alone. The second group has the attempts above for both
 lock classes. The two groups can have different source sets: a value pool whose
 eligible notes all have the other lock class is a source in the second group only. The
 selector goes through the first group and then through the second. In each group the
-attempt without a crossing comes first, if the group has one. So each of the other
-attempts of the first group comes before the attempt without a crossing of the second
+attempt without a crossing comes first, if the group has one, and the further attempts come
+last. So each of the other attempts and each further
+attempt of the first group comes before the attempt without a crossing of the second
 group.
 
 The preference for a lock class is this order of the groups: the attempts with the
@@ -3311,9 +3363,10 @@ makes no all-notes call. Otherwise it
 makes the all-notes calls in order, one for every pair of an attempt and a listed change
 mode with one output, before it chooses a reason. There can be no such pair: the
 selector then makes no call, and reason 4 applies. By law S4 no listed change mode
-is a split, so there is no pair exactly when there is no attempt of the report: for a
-request with transparent sources, an attempt with the last set of a group
-(section 15.4).
+is a split, so there is no pair exactly when there is no attempt of the report. For a
+request with transparent sources, the pairs are the calls of section 15.4: for each group, the
+calls for its last set alone, for the ordinary attempts with that set, and for its further
+attempts. There is then no pair exactly when that list of calls is empty.
 
 A call that returns an error that ends a search (section 10.5) ends the reporting. The
 selector returns that error, makes no later call, and reports no reason. After the test
@@ -3402,7 +3455,8 @@ limit refuses sets no second record.
    Sapling note alone is
    worth less than the payment and the fee, and fails rule V0. The two inputs together
    would return 14,000 to Sapling from a spend of 5,000 there, which the selector refuses under
-   rule V2.
+   rule V2. The further attempt of the second group has the Sapling note alone again, and fails
+   rule V0.
    If the list has a change output, the candidate failed the balance test in
    every change mode with one: the inputs do not pay for the output, or the change breaks
    rule V2 in its value pool. That holds because the strategies of the repository
@@ -3477,7 +3531,9 @@ limit refuses sets no second record.
    that: with the value pool of the change as the only source value pool beside the
    set, every selection of notes that passes rule V0 fails rule V2 when all the notes together fail
    rule V2, because the value of the set is constant and the mode fee does not
-   rise with fewer notes (section 15.4).
+   rise with fewer notes (section 15.4). The group of the call also has an attempt with the notes of
+   the reported value pool alone and without a transparent input, an ordinary attempt or a further
+   attempt (section 10.1). That attempt gave no result either.
 - **Reason 4: insufficient funds.** Every all-notes call fails with `ValueTooLow`, or
    the selector has neither record and there is no pair of an attempt and a listed change mode
    with one output. The selector reports two values of one all-notes call: the sum of the
@@ -3496,6 +3552,44 @@ limit refuses sets no second record.
    not give a value within the range. A change
    mode for which `mode_fee` returns an error has no such value. `required` is absent in
    the report if no change mode has a value within the range of `Zatoshis`.
+
+**What a further attempt adds to the reports.** The selector evaluates the candidates of a further
+attempt (section 10.1) as those of every attempt, and it can keep one of them as the first record or
+as the second record. Without a change memo the list of a further attempt has "no change output" and
+then change in its value pool. With a change memo the list has that change alone, and only the first
+record is possible. For each record the selector keeps the first candidate of the whole search that
+qualifies. The search goes on after a record: the attempts of the second group come after the further
+attempts of the first group. For a request without a proposal, a further attempt can change the
+report in these ways:
+
+- *Another reason from a record.* If no other candidate of the search qualifies for the first record,
+  and a candidate of a further attempt does, the report is reason 1, also where an earlier candidate
+  is the second record. An instance: `Exclude`, so that the search has one group; `ShieldChange`;
+  `Reject` with a policy dust threshold of 1,000; no change memo and no ZIP 233 amount; a shielded
+  change receiver in Sapling alone; Sapling in the first stage of closure; a transparent payment of
+  20,000; and a fixed fee of 1,000. The wallet has a P2PKH output of 30,000 and a Sapling note of
+  21,500, both unlocked and eligible, and no other spendable input. The spend policy permits both, the
+  cap of Sapling is at least 1, the byte budget has room for the P2PKH input, and no layout of the
+  instance breaks a limit. The P2PKH output alone is the second record, with the surplus 9,000. Sapling
+  change of 30,500 for the two inputs fails rule V2. The Sapling note alone leaves 500, and Sapling
+  change of 500 is below the threshold, so the note alone is the first record. The report is "change
+  would be dust", with the surplus 500. The same request with `AllowDustChange` has a proposal with
+  Sapling change of 500.
+- *Another candidate for the same reason.* A candidate of a further attempt of the first group comes
+  before every candidate of the second group. If it is the first that qualifies for a record, and a
+  candidate of the second group qualifies too, the record has the candidate and the surplus of the
+  further attempt.
+- *A record and no all-notes call.* If no other candidate of the search qualifies for either record,
+  and a candidate of a further attempt does, the report is reason 1 or reason 5, and the selector
+  makes no all-notes call.
+- *The all-notes calls.* If no candidate of the search qualifies for a record, the selector makes the
+  calls of the further attempts too, at the end of the calls of each group. Such a call can be the
+  first that gives reason 2 or the second form of reason 5. It can also be the call with the least
+  missing amount for reason 4: the first note of another value pool can cost more than the note is
+  worth (section 8.3).
+
+The fixed set of transparent inputs of a call of a further attempt is empty (section 15.4). So rule
+V2 has form 2 there, and the call gives reason 3 only if `P` plus the mode fee is 0.
 
 **Why reason 2 is true.** If some source value pool of the attempt has more eligible notes
 than its cap, the all-notes candidate breaks a limit, by the argument for the cap
@@ -3587,7 +3681,7 @@ rows D9, D10, D12 and D15 ask.
 | D6 | From NU6.3 the change goes to Orchard only if the transaction spends Orchard notes and the estimated change is less than their value. At NU8 the change goes to Sapling wherever `select_change_pool` puts it. | The change goes to a closed value pool in one case only: the account can receive change in no open value pool, and the closed value pool is a source in the first stage of closure (section 8.4). The attempt without a crossing has its payments in an open value pool, so any shielded change of that attempt goes to an open value pool. Rule V2 is stated for the whole surplus (section 6.6). That differs from a test of the actual outputs only under `AddDustToFee` with a change memo, for a positive surplus that the strategy adds to the fee. |
 | D7 | SQLite removes notes worth no more than the standard marginal fee. `compute_balance` accepts some such notes and reports others as `DustInputs`. | The search selects no note worth at most the floor of the caller's fee rule. After the search, the selector adds such notes as free inputs, where their spends do not raise the fee and an output of the transaction takes their value (section 10.6). `DustInputs` is not used for shielded notes. |
 | D8 | Outside the limited selection, with several value pools, the selector removes whole value pools that it does not need, and spends every selected note of the others (`input_selection.rs:1421-1468`). In the limited selection it spends every note that it selected in the current scope. | A transaction that crosses draws on the value pools in the pool order. It spends the notes of the earlier value pools, as many as the limits allow, and as few notes of the last value pool as the payouts need (section 10.4). |
-| D9 | Outside the limited selection, the selector tests whether one value pool covers the running requirement, and otherwise takes value pools in the preference order until they cover it (`input_selection.rs:1443-1460`). In the limited selection it tries scopes in the order of section 10.1, each on its own (`input_selection.rs:2248-2278`). | Within each group of lock classes (row D12), the selector first makes the attempt without a crossing. The other attempts have the first one, two or three value pools of the pool order as their sources (section 10.1). |
+| D9 | Outside the limited selection, the selector tests whether one value pool covers the running requirement, and otherwise takes value pools in the preference order until they cover it (`input_selection.rs:1443-1460`). In the limited selection it tries scopes in the order of section 10.1, each on its own (`input_selection.rs:2248-2278`). | Within each group of lock classes (row D12), the selector makes the attempt without a crossing, when the request has one, first among the ordinary attempts with an empty set of transparent inputs. The other attempts have the first one, two or three value pools of the pool order as their sources. At the end of the group, a further attempt has the notes of one value pool in the first stage of closure alone. The selector makes it if the strategy lists shielded change in that value pool for those notes, and if no earlier attempt of the group had those notes as its only source (section 10.1). |
 | D10 | The selector makes the limited selection only after a limit is broken. In each scope it adds notes, most valuable first, while the transaction stays within the limits, until they cover the requirement, and takes the first selection that does (`input_selection.rs:1741-1779,2405-2646`). | In each attempt, after the oldest-first candidates, the selector goes through the most-valuable candidates. Among those it takes the one with the fewest notes (sections 10.3 and 10.4). |
 | D11 | The single-note query returns the oldest note worth at least the required amount, by value pool, then lock class, then age. If no note covers the amount, the selector accumulates notes. | The selector has no search for a single note, and `NoteSelection::PreferSingle` is removed (section 10.2). `InputSource::select_single_spendable_note` goes. A caller that wants few notes uses `NoteSelection::PreferFewest` of #3036. |
 | D12 | For a single note, the value pool ranks before the lock class. | The selector has no search for a single note (D11). For attempts, the lock class ranks before the value pool (section 10.1). |
@@ -3724,6 +3818,12 @@ rows D9, D10, D12 and D15 ask.
   test compares those lists. The order of two outputs of equal value can decide the
   proposal, because the selector applies the rule of the address to the list that
   storage returns (section 15.7).
+- **The further attempts.** Take a request for which the conditions of section 10.1 hold for a value
+  pool `X`. If some set of eligible notes of `X` alone, for the preferred lock class alone, is
+  sufficient with change in `X` and within the limits, and no error ends the search, the selector
+  returns a proposal without an input of the other lock class. If an attempt before the
+  further attempt has a result, the proposal is the
+  one of that attempt.
 - **The locks of a migration.** Under `Exclude`, no proposal spends a locked note. Under
   `PreferUnlocked`, a proposal spends an admitted locked note only if no attempt with the
   unlocked notes alone has a result (section 10.7).
@@ -3784,18 +3884,6 @@ section 17.1.
 
 ### 14.1 Questions without a settled rule
 
-- **An attempt with the notes of one closed value pool alone** (sections 8.4, 10.1 and
-  15.4). For an account that can receive change in no open value pool, a second source
-  class can rule out the shielded change (section 14.3). The first open question is whether
-  the selector makes a further attempt with the notes of one value pool in the first stage
-  of closure as the only source. Such an attempt matters in a group of lock classes that
-  does not have it already. Either of two things prevents it there. The first is an earlier value
-  pool of the pool order that is a source of every attempt of the group that has the closed
-  value pool as a source. The second is a last legacy set that is not empty. The second open
-  question is the place of the further attempt in the order: before
-  the other attempts of its group, after them, or after the attempts of every group. A
-  place before the others changes which notes a payment spends when both kinds of attempt
-  have a result.
 - **The note-management policy and the change strategy** (section 8.7). The open question is
   whether the policy is a part of the change strategy or a value beside it, as in
   #3036.
@@ -4120,38 +4208,36 @@ or what the rule costs.
   `InsufficientFunds`.
 - **Legacy outputs are spent although notes alone would pay** (section 15.4). If no set of
   legacy outputs of a group pays alone, every later candidate of the group spends the
-  whole last legacy set. That is so also when the notes alone would pay. The transaction
-  then shows the values and the addresses of those outputs.
+  whole last legacy set, apart from those of a further attempt, which comes last (section
+  10.1). That is so also when the notes alone would pay. A transaction that
+  spends the last legacy set shows the values and the addresses of the legacy outputs that it
+  spends.
 - **A second source class can rule out the shielded change** (sections 6.6, 8.4, 10.1 and
   15.4). Take an account that can receive change in no open value pool, and a transaction whose
   change goes to a source value pool `X` in the first stage of closure. Beside another source
   class, rule V2 has form 3 at `X`: the input totals of the other classes must sum to less
-  than `E_X`. A greater input of another class can break that condition. In a group of lock
-  classes, the selector makes no attempt with the notes of `X` alone in either of two cases:
-  - An earlier value pool of the pool order is usable and permitted, has a cap of at least
-    1, and has an eligible note in the lock classes of the group. An earlier value pool
-    with the cap 0 is no source, and does not prevent the attempt.
-  - The last legacy set of the group is not empty.
-
-  Each case is about one group. If every group has one of the two cases, the request can
-  fail although the notes of `X` alone would pay. An instance: `ShieldChange`,
+  than `E_X`. A greater input of another class can break that condition. In each group of lock
+  classes for which the first three conditions of section 10.1 hold for `X`, the selector also makes
+  an attempt with the notes of `X` alone, an ordinary attempt or a further attempt. That
+  attempt helps only if the notes of `X` alone pay, within the limits.
+  Otherwise the request can fail although the inputs together are worth more than the payouts and
+  the fee. An instance: `ShieldChange`,
   no change memo, no ZIP 233 amount, a shielded change receiver in Sapling alone, Sapling in the
   first stage of closure, a fixed fee of 1,000 and a transparent payment of 20,000. The
-  wallet has a Sapling note of 50,000 and a P2PKH output of 30,000, both unlocked, and no
+  wallet has a Sapling note of 5,000 and a P2PKH output of 30,000, both unlocked, and no
   other spendable input. The spend policy permits both. The cap of Sapling is at least 1,
   the byte budget has room for the P2PKH input, no layout of the instance breaks a limit,
   and the policy dust threshold is at most 9,000. The P2PKH output alone leaves 9,000, and its
-  list has no change output. The note and the P2PKH output together leave 59,000. Change of
-  59,000 in Sapling is worth more than the Sapling note, and the candidate fails rule V2:
-  `E_X` is 21,000
-  for Sapling, and the P2PKH output is worth more. The report is "the surplus has no
-  destination", with the surplus 9,000. The note alone would pay, with Sapling change of
-  29,000. Under
+  list has no change output. The note and the P2PKH output together leave 14,000. Change of
+  14,000 in Sapling is worth more than the Sapling note, and the candidate fails rule V2. The
+  Sapling note alone is 16,000 short. The report is "the surplus has no
+  destination", with the surplus 9,000. Under
   `TransparentChangeAllowed` and with a P2PKH change receiver, the request has a proposal
-  with P2PKH change of 9,000. The groups matter: with `PreferUnlocked` and the P2PKH
-  output admitted-locked, the first group has the Sapling note alone, and the request has
-  a proposal with Sapling change of 29,000. Section 14.1 has the question whether the
-  selector makes a further attempt.
+  with P2PKH change of 9,000.
+
+  With a Sapling note of 50,000 in the place of the note of 5,000, the request under `ShieldChange`
+  has a proposal. The two inputs together leave 59,000, which fails rule V2 as Sapling change. The
+  further attempt spends the note alone, with Sapling change of 29,000.
 - **"Insufficient funds" with the sum 0 for a wallet that has funds** (section 15.4). With
   a change memo, the strategy can list no change mode for the last set of transparent
   inputs and its attempts, although it lists one for another potential source set. If the
@@ -4175,6 +4261,17 @@ or what the rule costs.
   passes its checks, the source value pool of this attempt is open, and the strategy of the
   model (`ChangeStrategy`) gives the value pools of section 8.4. The theorems about a fixed
   context are also about lists that no such strategy gives.
+- **The further attempts** (sections 10.1 and 15.4). For each group of lock classes and each set of
+  transparent inputs, the model has up to three kinds of attempts
+  (`SearchContext.roundAttempts`): the
+  set alone (`Round.outputsAttempt?`), the attempt without a crossing
+  (`Attempt.paymentPool?`), and the
+  attempts whose sources are the first value pools of the pool order (`Attempt.generalAttempts`). It
+  has no further attempt (`SearchContext.attempts`). So the model can return no proposal, or a
+  proposal of the second group, where the selector of this document returns the proposal of a further
+  attempt. The report of a request without a proposal can differ too (section 10.8). The
+  statements of
+  sections 17.1 and 19 on the search and on the reasons are about the attempts of the model.
 - **The forms in a proposal** (sections 6.6 and 8.5). A proposal of the model (`Proposal`) has an
   attempt, the notes, a change mode and a balance. It states no form of a bundle. The layout
   function of the model takes the closure states and the paddings of the fixed context
@@ -5034,13 +5131,16 @@ budget has room for the P2PKH input, no layout of the instance breaks a limit, a
 policy dust threshold is at most 29,000. The selector takes the P2PKH output first. A
 transaction that spends no Sapling note has no shielded change mode, so the proposal
 has P2PKH change of 29,000, although the note alone could pay with Sapling change.
-Under `ShieldChange` the same request has no proposal: the report is a surplus of
-29,000 without a destination, which is a failure and no error of the request. The group of
-lock classes matters: with `PreferUnlocked` and the P2PKH output admitted-locked, the first
+Under `ShieldChange` the P2PKH output alone leaves a surplus of 29,000 without a destination, and
+the two inputs together leave 79,000, which fails rule V2 as Sapling change. The further attempt of
+section 10.1 then spends the note alone, and the proposal has Sapling change of 29,000. The group of
+lock classes matters under `TransparentChangeAllowed`: with `PreferUnlocked` and the P2PKH
+output admitted-locked, the first
 group has the Sapling note alone, and the proposal has Sapling change of 29,000 under both
 policies. The proposal names the value pool of each change output, so an
 application can show that the change of a transaction is transparent. Row 5 is for a
-caller who wants the request to fail in that case, and row 4 for a caller who holds transparent
+caller who wants no transparent change, also if the request then fails, and row 4 for a
+caller who holds transparent
 funds only, such as an exchange. Under row 4 the change of a transaction that spends
 notes is transparent too. A request under that policy has no sweep (section 10.6), and gets free inputs as a request without a sweep plan
 does. The value of a free dust note then goes into the transparent change output,
@@ -5200,8 +5300,11 @@ transparent inputs, in the order below. For each set `X` it does two things:
 
 1. It evaluates `X` alone, as a candidate without notes (section 10.5), unless `X` is
    empty.
-2. It makes the search of section 10 for the notes, with `X` fixed. The value of `X`
-   counts toward the input totals, and its inputs are part of every layout.
+2. It makes the ordinary attempts of section 10.1 for the lock classes of the current group, with
+   `X` fixed. The value of `X`
+   counts toward the input totals, and its inputs are part of every layout. Step 2 has no further
+   attempt of section 10.1, also for an empty `X`. The selector makes the further attempts in a
+   step of their own, once, at the end of the group ("The order of the sets" below).
 
 Every output of a set `X` is of a source class of the request: the selector asks
 storage for the outputs of the source classes only. Storage cannot know which classes a
@@ -5242,25 +5345,28 @@ set alone has no source value pool,
 so it has no sweep (section 10.6), and it can get free inputs. A sweep of a result
 with a fixed set leaves the inputs of the set as they are.
 
-With a non-empty `X`, the search of step 2 has no attempt without a crossing
+With a non-empty `X`, step 2 has no attempt without a crossing
 (section 10.1): a transaction that spends a transparent output and pays into a value
 pool crosses. The attempts are the other attempts of section 10.1, and a candidate of
 an attempt holds a note of each source value pool of the attempt, and `X`. With an
-empty `X`, step 2 is the search of section 10 as it stands.
+empty `X`, step 2 has the attempt without a crossing too, if section 10.1 gives one.
 
 **Lock classes.** The attempts of section 10.1 form two groups: the attempts for the
 preferred lock class alone, and the attempts for both lock classes. The selector forms
 the sets of transparent inputs for each group, from the lists of storage for the lock
 classes of that group (section 15.7). It goes through all sets of the first group, with
-the attempts of the first group in step 2, and then through all sets of the second
-group, with the attempts of the second group. So an input of the other lock class,
+the ordinary attempts of the first group in step 2, and then makes the further attempts of
+the first group
+(section 10.1). After that it goes through the second group in the same way. So an input of
+the other lock class,
 transparent or shielded, is used only after every set and every attempt of the
 preferred lock class alone has failed. Under `Exclude` there is one group. The groups come before the sets. This is the reading of "only as
 needed" in the documentation of `LockedInputPolicy` that keeps the order of section 10.1
 for a request without transparent sources. A request that permits no transparent source has
 the empty set alone in each group, and its search is that of section 10.
 
-The order of the sources is: legacy outputs, notes, post-quantum outputs. With the groups first, that order holds within a group. Under
+The order of the sources is: legacy outputs, notes, post-quantum outputs, and then the notes of one
+value pool alone in a further attempt. With the groups first, that order holds within a group. Under
 `PreferUnlocked`, an unlocked note is then spent before a locked legacy output, and an
 unlocked post-quantum output before a locked legacy output or a locked note; under
 `PreferLocked` the same with the two lock classes exchanged. The released code keeps
@@ -5310,6 +5416,9 @@ notes, then post-quantum outputs, as the released code does.
   `k`, the selector makes steps 1 and 2. The first `k` with a result ends the search.
   "As few post-quantum outputs as give a result" means the first such
   prefix of that order, within the group. The selector does not compare other subsets.
+- **The further attempts.** If the search has no result so far, the selector makes the further
+  attempts of the group (section 10.1). Each of them has no transparent input, whatever the sets of
+  the group are.
 
 **Sizes.** If all eligible legacy outputs are in one input class, each set of the first
 part is a most-valuable candidate, and the lemma of section 6.9 applies: the selector
@@ -5326,7 +5435,9 @@ KNAPSACK, which is NP-hard. The selector does not solve it.
 
 **What the contract of section 7 covers.** Soundness holds for every proposal, because the
 selector evaluates each candidate. Completeness holds for the notes, for each group and
-each set for which the selector makes step 2, in the attempts of that group, under the
+each set for which the selector makes step 2, in the ordinary attempts of that group, and
+for each further
+attempt of the group, under the
 conditions of section 7. For a set of the first part the selector makes step 1 only: it
 evaluates that set alone, and searches no notes beside it. The last set of the first
 part is also the set of the second part, and has both steps. The selector makes no
@@ -5344,12 +5455,15 @@ evaluation of a set alone ends the search, as it does in every evaluation (secti
 unavailable is no such error: rule V1 then refuses the surplus (section 15.3).
 
 **The records.** The two records of section 10.5 are
-records of the whole search. The evaluation of a set `X` alone can set them, and so can
-an attempt of step 2 with any set of any group. The selector discards no record when it
+records of the whole search. The selector can keep as a record the candidate of a set `X` alone, a
+candidate of an attempt of step 2 with any set of any group, and a candidate of a further attempt of
+any group. The
+selector discards no record when it
 goes on to another set or to the next group: the first record is the first candidate, in
-the order of the search over all sets and all groups, that sets it, and the same holds
+the order of the search over all sets and all groups, that qualifies for it, and the same holds
 for the second record. A record holds its candidate with the set of transparent inputs
-of that candidate, which need not be the last set of its group. For a request without
+of that candidate, which need not be the last set of its group, and which is empty for a further
+attempt. For a request without
 transparent sources the records are those of section 10.5. The selector keeps the records of a set when
 it goes on to another set of the same group. A report about the last set of each group
 alone would give "limit exceeded" for the last set where an earlier set would pay with
@@ -5382,18 +5496,29 @@ A report from a record takes the place of what the last set would have reported:
 limit, its surplus, or an error of the fee rule of an all-notes call, which the
 selector then does not make. No error of the search itself is lost.
 
-If the selector has neither record, it makes the
-all-notes calls for each group in order, with the last set `X` of that group: first for
-`X` alone, if `X` is not empty, with one call for each change mode that the strategy
-lists for `X` alone; then for the attempts of the group in their order, where the
-all-notes candidate of an attempt holds all eligible notes of its source value pools,
-and `X`. Where section 10.8 speaks of the eligible notes of an attempt, it means those
-notes together with `X`. The selector makes no call for an empty `X` alone.
+If the selector has neither record, it makes the all-notes calls for each group in order. Each call
+has a fixed set of transparent inputs. Let `X` be the last set of the group. The calls of a group
+are, in this order:
+
+- for `X` alone, if `X` is not empty, one call for each change mode that the strategy lists for `X`
+  alone;
+- for the ordinary attempts of the group with the set `X`, in their order. The fixed set of these
+  calls is `X`;
+- for the further attempts of the group, in their order. The fixed set of these calls is empty,
+  whatever `X` is.
+
+The all-notes candidate of a call holds all eligible notes of the source value pools of its attempt,
+and the fixed set of the call. Where section 10.8 speaks of the eligible notes of an attempt, it means
+those notes together with the fixed set of the call. The sum of the input totals that the selector
+reports for reason 4 includes the value of the fixed set of its call, beside the totals of the
+notes. The selector makes no call for an empty set alone.
 
 The arguments of section 10.8 hold with these calls, for a search that ends without a
 result and without an error that ends it. Such a search has gone through the last set
 of each group: it evaluated that set alone, if the set is not empty and the strategy
-lists a change mode for it alone, and it made the attempts of the group with that set. So the selector evaluated the candidate of every
+lists a change mode for it alone, it made the ordinary attempts of the group with that set, and it
+made the further attempts of the group with no transparent input. So the selector evaluated
+the candidate of every
 all-notes call that is within the limits. If such a call covers the payouts, that
 evaluation passed or left a record, or the call is for "no change output" and a later
 change mode of the list breaks a limit for the candidate (section 10.5). The order of
@@ -5406,15 +5531,17 @@ Otherwise every call fails with `ValueTooLow`, or there is no call, and reason 4
 applies. An instance: the calls for the set alone fail
 with `ValueTooLow`, and the call for the set with a note covers the payouts and breaks
 the size bound; the report is reason 2. "Why reason 4 is
-exact" holds with `X` fixed: it adds the remaining eligible notes of the attempt and
-keeps `X`; for `X` alone there is nothing to add. It says nothing about a set that the
+exact" holds with the fixed set of the call: add the remaining eligible notes of the attempt, while
+the fixed set of the call stays unchanged. The fixed set is empty for a further attempt. For `X`
+alone there is nothing to add. It says nothing about a set that the
 selector tried earlier, nor about other sets of transparent inputs.
 
 "No pair" is about a search without a record: a record gives its reason and the
 selector makes no call, whatever pairs there are. Without a record, "no pair" means
 that the selector makes no call: for each group, the last set is empty
-or the strategy lists no change mode for it alone, and the group has no attempt with
-that set. An attempt with an earlier set does not count, and an empty set alone has no
+or the strategy lists no change mode for it alone, and the group has no ordinary attempt with
+that set and no further attempt. An ordinary attempt with an earlier set does not count, and an empty
+set alone has no
 call, also when the strategy would list a change mode for a candidate without an
 input. Reason 4 then reports zero as the sum. Zero stands for "no candidate to report",
 as in section 10.8. It is not the value that the wallet holds: the last set can be
@@ -5449,8 +5576,9 @@ has it only when no legacy output is in the set and the search reaches the third
 with a post-quantum output that fits. A request that permits no value pool can pass the
 precondition, with a set of transparent classes alone.
 
-**Cost.** Each `k` of the third part repeats the search of section 10. The byte budget
-bounds `k`.
+**Cost.** Each `k` of the third part evaluates its set alone and, where step 2 follows, repeats the
+other attempts of the group (section 10.1). Its set is not empty, so it has no attempt without a
+crossing. The byte budget bounds `k`. The further attempts come once in each group (section 10.1), and not once for each set.
 
 ### 15.5 All-funds requests
 
@@ -6694,8 +6822,8 @@ ZIP 218 bounds.
 | Property B2 (section 6.3) | It follows from the rules of section 17.3, for the size estimate. The Lean model proves it for the numbers of actions of its layout function, and assumes it for the size estimate (section 19). To be tested against the builder (section 12). |
 | The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for these rules, for input totals that are equal in the transparent classes. It proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule (section 19). To be tested (section 12). |
 | Law S4 | To be tested (section 12). |
-| The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. |
-| The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, under the hypotheses that section 19 names. |
+| The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. That definition has no further attempt (section 14.4). For a further attempt the argument is that of an attempt with one source value pool (section 7). |
+| The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, under the hypotheses that section 19 names, for a search without the further attempts (section 14.4). |
 | Among the numbers of free inputs of a class for which the fee rule returns a fee, those with a mode fee of at most `F` come first. For the two fee rules of the repository they are all the numbers from 0 to a greatest number (section 10.6) | Argued in section 10.6, from law S1. The Lean model proves, for its two fee rules, that the numbers for which the fee rule returns a mode fee equal to `F` are the numbers from 0 to a greatest number. By law S1 a mode fee of at most `F` is equal to `F` (sections 14.4 and 19). |
 | The storage contract can be implemented in SQLite | Assessed, not shown. The method of section 9.1 is new, and section 15.9 lists the queries that have no design. |
 | The cost bounds of section 10.4 | Computed. Not measured. |
@@ -6983,8 +7111,11 @@ and 6.8.
    without a result and without an error. If no call of the fee rule in the searched
    attempts returns an error, the search has a result. The theorem is about the notes
    beside each set of transparent inputs that the selector searches. It does not say
-   that the search over the sets of transparent outputs is complete (section 15.4).
-5. The claims of section 10.8 about the reasons. For a request that reports a reason,
+   that the search over the sets of transparent outputs is complete (section 15.4). The search of
+   the model has no further attempt, so both parts of the theorem are about the search without them
+   (section 14.4).
+5. The claims of section 10.8 about the reasons, for a search without the further attempts
+   (section 14.4). For a request that reports a reason,
    the model proves what section 10.8 says of the reported candidate and of the reported
    values. For reason 3 and a context with the guarantees (`SearchContext.Guarantees`), the
    model proves these facts about the reported call (`SearchContext.ClosedEntryFacts`). `P`
