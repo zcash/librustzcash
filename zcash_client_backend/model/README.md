@@ -742,18 +742,19 @@ notes and outputs.
 
 Before the search, the wallet checks the request in order:
 
-1. no value pool in the first or the second stage of closure holds a payment,
-2. every value pool that holds a payment is usable,
-3. every value pool whose bundle the padding of the caller requires is usable,
-4. each transparent output among the payouts is worth at least its relay dust threshold,
-5. coinbase outputs are not the only sources of a request with a transparent output among its
+1. the request pays something: it has a payout, or a ZIP 233 amount of more than 0,
+2. no value pool in the first or the second stage of closure holds a payment,
+3. every value pool that holds a payment is usable,
+4. every value pool whose bundle the padding of the caller requires is usable,
+5. each transparent output among the payouts is worth at least its relay dust threshold,
+6. coinbase outputs are not the only sources of a request with a transparent output among its
    payouts or of a payment for which the change strategy has the policy `requireTransparentChange`,
-6. a request that names an ephemeral receiver names no other transparent receiver,
-7. and the change strategy lists a change mode for some potential attempt.
+7. a request that names an ephemeral receiver names no other transparent receiver,
+8. and the change strategy lists a change mode for some potential attempt.
 
 The error of the request is the error of the first check that fails.
 
-After the seven checks, the wallet applies the test of the range, to the notes and the transparent
+After the eight checks, the wallet applies the test of the range, to the notes and the transparent
 outputs of the source classes together. A failed check is an error of the request, and so is a
 failed test of the range.
 
@@ -773,9 +774,9 @@ a source, and the lists of storage hold only outputs at the receiver. The model 
 given. The spend policy can permit a value pool, and that is no error. Such a request can still have
 a payment in a value pool, and shielded change.
 
-The wallet routes each payment to a receiver of the address of the payment before it checks the
-request, and the first two checks pass for the payments that it routed. The model has no routing and
-takes the payouts as given.
+The wallet makes the first check, routes each payment to a receiver of the address of the payment,
+and then makes the other checks. The two checks of the payments in the value pools pass for the
+payments that it routed. The model has no routing and takes the payouts as given.
 
 ### The facts about a result
 
@@ -1385,9 +1386,10 @@ have no common output.
 
 For a recipient of ZIP 320, the fee of the second transaction and the size of its output are given.
 
-The wallet makes the checks of the request before it calls a function of the model. The model has a
-part of them as a proposition, on which the theorems depend (`AllFundsRequest.MeetsPreconditions`),
-and has no function that returns their errors.
+The wallet makes the checks of the request before it calls a function of the model. The check that a
+payment request pays something is not one of them: an all-funds request fixes one output that
+receives what is left. The model has a part of them as a proposition, on which the theorems depend
+(`AllFundsRequest.MeetsPreconditions`), and has no function that returns their errors.
 
 Take a request that names no ephemeral receiver, and whose spend policy permits only value pools
 that are not usable. The request can satisfy the proposition, and names no input class. For

@@ -128,6 +128,7 @@ order (`PoolClosures.poolsIn`, `PoolClosures.mem_poolsIn_iff`).
   transparent outputs of the payouts (`Payouts.transparentOutputSizes`).
 - Payouts (`Payouts`) with the total value outside the payments in the value pools
   (`Payouts.outsideValuePools`).
+- Payouts that pay nothing (`Payouts.paysNothing`, `Payouts.paysNothing_eq_true_iff`).
 - Payouts that are all payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`, with
   `Payouts.InOnePool.eq` and `Payouts.onePool?_eq_some_iff`).
 - The shielded change and the change destination (`ShieldedChange`, `ChangeDestination`,
@@ -2113,11 +2114,13 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 
 ### [`InputSelection/RequestChecks.lean`](InputSelection/RequestChecks.lean)
 
-- The checks of a request, the first two through the rule context of the kind `general`
-  (`SearchContext.NoClosedPoolPayment`, `SearchContext.PaymentPoolsUsable`,
-  `SearchContext.RequiredBundlesUsable`, `SearchContext.HasPotentialChangeMode`,
-  `SearchContext.PassesChecks`, `SearchContext.passesChecks_iff`).
-- The first value pool that fails each of the first three checks
+- The checks of a request: that the request pays something (`SearchContext.PaysSomething`,
+  `SearchContext.not_paysSomething_iff`), the two checks of the payments in the value pools through
+  the rule context of the kind `general`, and the others (`SearchContext.NoClosedPoolPayment`,
+  `SearchContext.PaymentPoolsUsable`, `SearchContext.RequiredBundlesUsable`,
+  `SearchContext.HasPotentialChangeMode`, `SearchContext.PassesChecks`,
+  `SearchContext.passesChecks_iff`).
+- The first value pool that fails each of the three checks about value pools
   (`SearchContext.firstClosedPoolPayment?`, `SearchContext.firstPaymentNotUsable?` and
   `SearchContext.firstRequiredNotUsable?`, each with its conditions).
 - The checks and the guarantees (`SearchContext.noClosedPoolPayment_iff`,
@@ -2128,8 +2131,9 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 
 ### [`InputSelection/RequestCheckOrder.lean`](InputSelection/RequestCheckOrder.lean)
 
-- The errors of a request (`RequestError`), with that of a selection of an all-funds request that is
-  too large (`RequestError.selectionTooLarge`).
+- The errors of a request (`RequestError`), with that of a request that pays nothing
+  (`RequestError.paysNothing`) and that of a selection of an all-funds request that is too large
+  (`RequestError.selectionTooLarge`).
 - The error of one check (`RequestError.unless`, `RequestError.unless_eq_none_iff`,
   `RequestError.unless_eq_some_iff`).
 - The error of the first failed check in the order of the wallet (`SearchContext.checkError?`):
@@ -2137,7 +2141,8 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
     `SearchContext.checkError?_of_passesChecks`).
   - An error exactly when its check fails and the checks before it pass
     (`SearchContext.checkError?_eq_some_iff`).
-  - One theorem for the error of each check (`SearchContext.checkError?_eq_closedPoolPayment_iff`,
+  - One theorem for the error of each check (`SearchContext.checkError?_eq_paysNothing_iff`,
+    `SearchContext.checkError?_eq_closedPoolPayment_iff`,
     `SearchContext.checkError?_eq_paymentPoolNotUsable_iff`,
     `SearchContext.checkError?_eq_requiredBundleNotUsable_iff`,
     `SearchContext.checkError?_eq_payoutBelowRelayDust_iff`,
@@ -4604,6 +4609,14 @@ sufficient count of the family by value with the outputs and without them.
 - The lists of a view, with completeness without an error and a run by `#guard` (`ironwoodView`,
   `view`, `view_agreesWith`).
 
+#### [`InputSelection/Examples/PaysNothingCases.lean`](InputSelection/Examples/PaysNothingCases.lean)
+
+- A payment request that pays nothing, with its error for all lists of the search (`paying`), also
+  when another check fails.
+- A payment of the value zero and a ZIP 233 amount alone, which pass the checks, and each part of
+  the payouts alone.
+- An all-funds request without another payout, which gets a proposal.
+
 #### [`InputSelection/Examples/TransparentCheckCases.lean`](InputSelection/Examples/TransparentCheckCases.lean)
 
 - The checks about transparent outputs and transparent sources:
@@ -4620,7 +4633,7 @@ sufficient count of the family by value with the outputs and without them.
     source.
   - A request in which given checks fail (`failing`, `errorsInOrder`), with the checks that fail
     when each error is the first (`passed`), and the error of the first check for each adjacent pair
-    of the order.
+    among the seven checks after the first.
 
 #### [`InputSelection/Examples/FeeErrorCases.lean`](InputSelection/Examples/FeeErrorCases.lean)
 
