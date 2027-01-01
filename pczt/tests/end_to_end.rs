@@ -46,7 +46,10 @@ use zcash_keys::{
 };
 use zcash_note_encryption::try_note_decryption;
 use zcash_primitives::transaction::{
-    builder::{BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, PcztResult},
+    builder::{
+        ActionBundleForm, BuildConfig, Builder, BundleForms, BundlePadding, DeferredPcztBuilder,
+        PcztResult,
+    },
     fees::{FeeRule, transparent::InputSize, zip317},
     sighash::{PrecomputedSighashData, SignableInput, V7SighashData},
     txid::to_txid,
@@ -4105,17 +4108,18 @@ fn sapling_to_ironwood_fee(spends: usize, outputs: usize, ironwood_actions: usiz
 
 /// Returns the builder of a V7 transaction with deferred anchors and this Sapling padding.
 fn deferred_sapling_builder(padding: Padding) -> DeferredPcztBuilder<LocalNetwork> {
-    let orchard_padding = BundlePadding::DEFAULT;
-    let ironwood_padding = BundlePadding::DEFAULT;
     let params = nu8_test_network();
-    let mut builder = DeferredPcztBuilder::new::<zip317::FeeRule>(
+    let forms = BundleForms::new(
+        padding,
+        ActionBundleForm::DEFAULT,
+        ActionBundleForm::DEFAULT,
+    );
+    let mut builder = DeferredPcztBuilder::new_with_forms::<zip317::FeeRule>(
         params,
         DEFERRED_SAPLING_TARGET_HEIGHT,
-        orchard_padding,
-        ironwood_padding,
+        forms,
     )
-    .unwrap()
-    .with_sapling_padding(padding);
+    .unwrap();
     builder
         .propose_version::<zip317::FeeRule>(TxVersion::V7)
         .unwrap();

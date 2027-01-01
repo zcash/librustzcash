@@ -1069,8 +1069,7 @@ pub struct DeferredPcztBuilder<P> {
 impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// Creates a builder targeting the block at `target_height`, with the given
     /// transactional bundle padding for each Orchard-family pool. The padding of a Sapling bundle
-    /// is [`Padding::DEFAULT`], unless the caller sets another one with
-    /// [`Self::with_sapling_padding`].
+    /// is [`Padding::DEFAULT`]. [`Self::new_with_forms`] takes another one.
     ///
     /// Uses the branch's suggested transaction version (V6 at NU8); override it
     /// with [`Self::propose_version`].
@@ -1190,33 +1189,6 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// the build height; the signatures commit to it.
     pub fn with_expiry_height(mut self, expiry_height: BlockHeight) -> Self {
         self.expiry_height = expiry_height;
-        self
-    }
-
-    /// Pads the Sapling bundle to at least the numbers of spends and outputs of `padding`. This has
-    /// no effect on a transaction without Sapling spends or outputs. Each call replaces the padding
-    /// that an earlier call set. Without a call, the padding is [`Padding::DEFAULT`], with a minimum
-    /// of two outputs.
-    ///
-    /// The minimum number of outputs of `padding` can be less than two. If this minimum is 0 and the
-    /// caller adds no Sapling output, the bundle has no Output description. An observer of the
-    /// transaction can count the Output descriptions. An observer who sees fewer than two learns
-    /// that the bundle has at most that many genuine outputs.
-    ///
-    /// If `padding` requires spends, a Sapling anchor that is valid on chain must be set before
-    /// proving, even if the transaction has no genuine Sapling spend.
-    ///
-    /// Each dummy spend carries its own witness, which proving requires. If the witnesses are
-    /// removed from the PCZT that a signer receives, combine the signed PCZT with the original one
-    /// before proving.
-    ///
-    /// The dummies count toward the fee that [`Self::get_fee`] reports.
-    pub fn with_sapling_padding(mut self, padding: Padding) -> Self {
-        self.sapling_builder = self
-            .sapling_builder
-            .with_padding(padding)
-            .expect("the Sapling bundle is transactional");
-        self.forms = self.forms.with_sapling(padding);
         self
     }
 
@@ -1377,8 +1349,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
 
     /// Reports the calculated fee given the specified fee rule, as a function of the
     /// spends and outputs added so far. The counts of each pool include the dummies that pad its
-    /// bundle. A caller sets the padding of the Sapling bundle with
-    /// [`Self::with_sapling_padding`].
+    /// bundle.
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
         let counts = self.shielded_counts()?;
         fee_rule

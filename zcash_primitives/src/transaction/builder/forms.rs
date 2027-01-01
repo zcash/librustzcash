@@ -177,11 +177,6 @@ impl BundleForms {
         self.ironwood
     }
 
-    /// Returns these forms with another form of the Sapling bundle.
-    pub(super) const fn with_sapling(self, sapling: Padding) -> Self {
-        BundleForms { sapling, ..self }
-    }
-
     /// Returns these forms, where the Orchard and the Ironwood bundles are required as stated.
     pub(super) const fn with_required_bundles(self, orchard: bool, ironwood: bool) -> Self {
         const fn with_required(form: ActionBundleForm, bundle_required: bool) -> ActionBundleForm {
