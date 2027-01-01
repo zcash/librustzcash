@@ -25,22 +25,6 @@ const BUNDLE_VERSIONS: [fn() -> BundleVersion; 4] = [
     BundleVersion::ironwood_v3,
 ];
 
-/// An arbitrary form, with a minimum of at most `max_minimum` actions.
-fn arb_form(max_minimum: u8) -> impl Strategy<Value = ActionBundleForm> {
-    (arb_action_padding(max_minimum), arb_action_outputs())
-        .prop_map(|(padding, outputs)| ActionBundleForm::new(padding, outputs))
-}
-
-/// Arbitrary forms, with minimums of at most `max_minimum`.
-fn arb_forms(max_minimum: u8) -> impl Strategy<Value = BundleForms> {
-    (
-        arb_sapling_padding(max_minimum),
-        arb_form(max_minimum),
-        arb_form(max_minimum),
-    )
-        .prop_map(|(sapling, orchard, ironwood)| BundleForms::new(sapling, orchard, ironwood))
-}
-
 fn arb_contents() -> impl Strategy<Value = BundleContents> {
     (0..=MAX_SPENDS, 0..=MAX_OUTPUTS)
         .prop_map(|(spends, outputs)| BundleContents::new(spends, outputs))
@@ -169,7 +153,7 @@ fn check_bundles(
 proptest! {
     #[test]
     fn the_flags_of_a_form_are_the_default_flags_except_for_disabled_outputs(
-        form in arb_form(u8::MAX),
+        form in arb_action_bundle_form(u8::MAX),
     ) {
         for bundle_version in BUNDLE_VERSIONS.map(|version| version()) {
             let default_flags = bundle_version.default_flags();
@@ -191,7 +175,7 @@ proptest! {
     /// The minimums are arbitrary `u8` values, zero and the largest one included.
     #[test]
     fn the_counts_are_the_greater_of_the_requested_numbers_and_the_minimums(
-        (forms, contents) in arb_forms(u8::MAX)
+        (forms, contents) in arb_bundle_forms(u8::MAX)
             .prop_flat_map(|forms| (Just(forms), arb_shielded_contents(forms))),
     ) {
         let counts = forms.shielded_counts(BranchId::Nu6_3, &contents);
@@ -203,7 +187,7 @@ proptest! {
     /// not fit a `usize`. They share an action in an Ironwood bundle.
     #[test]
     fn the_counts_of_an_orchard_bundle_whose_actions_overflow_are_refused(
-        padding in arb_action_padding(u8::MAX),
+        padding in arb_bundle_padding(u8::MAX),
         outputs in 1..=MAX_OUTPUTS,
     ) {
         let contents = BundleContents::new(usize::MAX, outputs);
@@ -225,7 +209,7 @@ proptest! {
     #[test]
     fn the_counts_of_a_bundle_in_an_unsupported_pool_are_refused(
         exp_pool in arb_action_pool(),
-        padding in arb_action_padding(u8::MAX),
+        padding in arb_bundle_padding(u8::MAX),
         contents in arb_contents(),
     ) {
         let form = ActionBundleForm::new(padding, ActionOutputs::Enabled);
@@ -273,7 +257,7 @@ proptest! {
     #[test]
     fn a_builder_adds_to_the_requested_spends_and_outputs_only_what_the_forms_state(
         wallet in arb_wallet(),
-        (forms, contents) in arb_forms(MAX_PADDING)
+        (forms, contents) in arb_bundle_forms(MAX_PADDING)
             .prop_flat_map(|forms| (Just(forms), arb_shielded_contents(forms))),
         recipient in arb_transparent_addr(),
     ) {
@@ -303,8 +287,8 @@ proptest! {
         wallet in arb_wallet(),
         (forms, contents) in (
             arb_sapling_padding(MAX_PADDING),
-            arb_form(MAX_PADDING),
-            arb_action_padding(MAX_PADDING),
+            arb_action_bundle_form(MAX_PADDING),
+            arb_bundle_padding(MAX_PADDING),
         )
             .prop_map(|(sapling, orchard, ironwood)| {
                 let ironwood = ActionBundleForm::new(ironwood, ActionOutputs::Enabled);
