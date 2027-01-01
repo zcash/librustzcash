@@ -1404,9 +1404,9 @@ pub(crate) fn check_witnesses<P: consensus::Parameters>(
     Ok(scan_ranges)
 }
 
-/// Generate Orchard Merkle witnesses at a historical height.
+/// Implements [`InputSource::generate_orchard_witnesses_at_historical_height`].
 ///
-/// Loads the wallet's Orchard shard data into an ephemeral in-memory
+/// Loads the wallet's shard data for `pool` into an ephemeral in-memory
 /// [`MemoryShardStore`], inserts the provided frontier at that height as a
 /// checkpoint, and generates a witness for each of the given note positions.
 ///
@@ -1442,9 +1442,13 @@ pub(crate) fn check_witnesses<P: consensus::Parameters>(
 /// - [`SqliteClientError::HistoricalWitnessUnavailable`] if a witness cannot
 ///   be generated for one of the requested positions at `height` (most
 ///   commonly because the wallet has not yet synced through that height).
+///
+/// [`InputSource::generate_orchard_witnesses_at_historical_height`]:
+/// zcash_client_backend::data_api::InputSource::generate_orchard_witnesses_at_historical_height
 #[cfg(feature = "orchard")]
 pub(crate) fn generate_orchard_witnesses_at_historical_height(
     conn: &rusqlite::Connection,
+    pool: orchard::ValuePool,
     note_positions: &[Position],
     frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
         orchard::tree::MerkleHashOrchard,
@@ -1459,63 +1463,11 @@ pub(crate) fn generate_orchard_witnesses_at_historical_height(
     >,
     SqliteClientError,
 > {
-    generate_orchard_like_witnesses_at_historical_height(
-        conn,
-        ORCHARD_TABLES_PREFIX,
-        note_positions,
-        frontier_at_height,
-        height,
-    )
-}
+    let table_prefix = match pool {
+        orchard::ValuePool::Orchard => ORCHARD_TABLES_PREFIX,
+        orchard::ValuePool::Ironwood => IRONWOOD_TABLES_PREFIX,
+    };
 
-/// Generates Ironwood Merkle witnesses at a historical height.
-///
-/// This is identical to [`generate_orchard_witnesses_at_historical_height`],
-/// except that it reconstructs witness paths from the Ironwood shard tables.
-#[cfg(feature = "orchard")]
-pub(crate) fn generate_ironwood_witnesses_at_historical_height(
-    conn: &rusqlite::Connection,
-    note_positions: &[Position],
-    frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
-        orchard::tree::MerkleHashOrchard,
-    >,
-    height: BlockHeight,
-) -> Result<
-    Vec<
-        incrementalmerkletree::MerklePath<
-            orchard::tree::MerkleHashOrchard,
-            { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
-        >,
-    >,
-    SqliteClientError,
-> {
-    generate_orchard_like_witnesses_at_historical_height(
-        conn,
-        IRONWOOD_TABLES_PREFIX,
-        note_positions,
-        frontier_at_height,
-        height,
-    )
-}
-
-#[cfg(feature = "orchard")]
-fn generate_orchard_like_witnesses_at_historical_height(
-    conn: &rusqlite::Connection,
-    table_prefix: &'static str,
-    note_positions: &[Position],
-    frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
-        orchard::tree::MerkleHashOrchard,
-    >,
-    height: BlockHeight,
-) -> Result<
-    Vec<
-        incrementalmerkletree::MerklePath<
-            orchard::tree::MerkleHashOrchard,
-            { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
-        >,
-    >,
-    SqliteClientError,
-> {
     // `get_shard_roots` returns addresses ordered by shard index, matching the
     // ascending insertion order required by `MemoryShardStore::put_shard`.
     // Storage errors flow through `From<ShardTreeError<commitment_tree::Error>>`
@@ -1638,13 +1590,22 @@ mod tests {
         },
         wallet::init::WalletMigrator,
     };
-    // Used only by the orchard-gated `HistoricalWitnessGenerator` type alias below.
     use std::collections::BTreeSet;
     #[cfg(feature = "orchard")]
     use {
-        crate::error::SqliteClientError, ::orchard::tree::MerkleHashOrchard,
-        incrementalmerkletree::frontier::Frontier, rand::SeedableRng, rand_chacha::ChaChaRng,
-        zcash_client_backend::data_api::ORCHARD_SHARD_HEIGHT,
+        crate::{PRUNING_DEPTH, error::SqliteClientError, util::testing::FixedClock},
+        ::orchard::{
+            ValuePool,
+            tree::{MerkleHashOrchard, testing::arb_merkle_hash},
+        },
+        assert_matches::assert_matches,
+        incrementalmerkletree::frontier::{Frontier, NonEmptyFrontier},
+        proptest::{array::uniform10, strategy::Strategy},
+        rand::SeedableRng,
+        rand_chacha::ChaChaRng,
+        shardtree::error::InsertionError,
+        zcash_client_backend::data_api::{InputSource, ORCHARD_SHARD_HEIGHT},
+        zcash_protocol::ShieldedPool,
     };
 
     fn new_tree<T: ShieldedPoolTester + ShieldedPoolPersistence>(
@@ -1694,6 +1655,8 @@ mod tests {
     #[cfg(feature = "orchard")]
     mod orchard {
         use super::new_tree;
+        use ::orchard::{ValuePool, tree::testing::arb_merkle_hash};
+        use proptest::{array::uniform5, prelude::*};
         use zcash_client_backend::data_api::testing::orchard::OrchardPoolTester;
 
         #[test]
@@ -1731,14 +1694,73 @@ mod tests {
             super::check_rewind_remove_mark(new_tree::<OrchardPoolTester>);
         }
 
-        #[test]
-        fn witnesses_at_historical_height() {
-            super::witnesses_at_historical_height()
-        }
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(super::HISTORICAL_WITNESS_CASES))]
 
-        #[test]
-        fn ironwood_witnesses_at_historical_height() {
-            super::ironwood_witnesses_at_historical_height()
+            #[test]
+            fn witnesses_at_historical_height(leaves in super::arb_wallet_leaves()) {
+                super::check_witnesses_at_historical_height(ValuePool::Orchard, &leaves)
+            }
+
+            #[test]
+            fn ironwood_witnesses_at_historical_height(leaves in super::arb_wallet_leaves()) {
+                super::check_witnesses_at_historical_height(ValuePool::Ironwood, &leaves)
+            }
+
+            #[test]
+            fn historical_witness_rejects_inconsistent_frontier(
+                leaves in super::arb_wallet_leaves(),
+                other_leaves in uniform5(arb_merkle_hash()),
+            ) {
+                // The wallet keeps the sibling of its marked note, so a different leaf in that
+                // position conflicts with the wallet's tree.
+                let sibling = super::NOTE_POSITION + 1;
+                prop_assume!(leaves[sibling] != other_leaves[sibling]);
+                for pool in [ValuePool::Orchard, ValuePool::Ironwood] {
+                    super::check_historical_witness_rejects_inconsistent_frontier(
+                        pool,
+                        &leaves,
+                        &other_leaves,
+                    );
+                }
+            }
+
+            #[test]
+            fn historical_witness_unavailable_after_height(leaves in super::arb_wallet_leaves()) {
+                for pool in [ValuePool::Orchard, ValuePool::Ironwood] {
+                    super::check_historical_witness_unavailable_after_height(pool, &leaves);
+                }
+            }
+
+            #[test]
+            fn historical_witnesses_follow_the_order_of_positions(
+                leaves in super::arb_wallet_leaves(),
+            ) {
+                for pool in [ValuePool::Orchard, ValuePool::Ironwood] {
+                    super::check_historical_witnesses_follow_the_order_of_positions(pool, &leaves);
+                }
+            }
+
+            #[test]
+            fn historical_witness_unavailable_above_synced_height(
+                leaves in super::arb_wallet_leaves(),
+                unscanned_leaves in super::arb_wallet_leaves(),
+            ) {
+                for pool in [ValuePool::Orchard, ValuePool::Ironwood] {
+                    super::check_historical_witness_unavailable_above_synced_height(
+                        pool,
+                        &leaves,
+                        &unscanned_leaves,
+                    );
+                }
+            }
+
+            #[test]
+            fn historical_witness_for_no_positions_is_empty(leaves in super::arb_wallet_leaves()) {
+                for pool in [ValuePool::Orchard, ValuePool::Ironwood] {
+                    super::check_historical_witness_for_no_positions_is_empty(pool, &leaves);
+                }
+            }
         }
 
         #[test]
@@ -1953,49 +1975,74 @@ mod tests {
         );
     }
 
-    /// Test that `generate_orchard_witnesses_at_historical_height` produces valid
-    /// witnesses when given a frontier extracted from an earlier tree state.
+    /// The number of cases for the historical witness tests. Each case creates a wallet database.
     #[cfg(feature = "orchard")]
-    fn witnesses_at_historical_height() {
-        witnesses_at_historical_height_for_table(
-            crate::ORCHARD_TABLES_PREFIX,
-            super::generate_orchard_witnesses_at_historical_height,
-        )
+    const HISTORICAL_WITNESS_CASES: u32 = 8;
+
+    /// The height for which the historical witness tests request witnesses.
+    #[cfg(feature = "orchard")]
+    const HISTORICAL_HEIGHT: BlockHeight = BlockHeight::from_u32(100);
+
+    /// The number of leaves in the note commitment tree at [`HISTORICAL_HEIGHT`].
+    #[cfg(feature = "orchard")]
+    const HISTORICAL_LEAVES: usize = 5;
+
+    /// The height to which the wallet in the historical witness tests has synced.
+    #[cfg(feature = "orchard")]
+    const SYNCED_HEIGHT: BlockHeight = BlockHeight::from_u32(200);
+
+    /// The number of leaves in the note commitment tree at [`SYNCED_HEIGHT`].
+    #[cfg(feature = "orchard")]
+    const SYNCED_LEAVES: usize = 10;
+
+    /// The position of a wallet note that is in the tree at [`HISTORICAL_HEIGHT`].
+    #[cfg(feature = "orchard")]
+    const NOTE_POSITION: usize = 2;
+
+    /// The position of a wallet note that is in the tree at [`SYNCED_HEIGHT`], but not at
+    /// [`HISTORICAL_HEIGHT`].
+    #[cfg(feature = "orchard")]
+    const LATER_NOTE_POSITION: usize = 7;
+
+    #[cfg(feature = "orchard")]
+    fn arb_wallet_leaves() -> impl Strategy<Value = [MerkleHashOrchard; SYNCED_LEAVES]> {
+        uniform10(arb_merkle_hash())
     }
 
-    /// Test that `generate_ironwood_witnesses_at_historical_height` uses the
-    /// Ironwood shard tables rather than the Orchard shard tables.
     #[cfg(feature = "orchard")]
-    fn ironwood_witnesses_at_historical_height() {
-        witnesses_at_historical_height_for_table(
-            crate::IRONWOOD_TABLES_PREFIX,
-            super::generate_ironwood_witnesses_at_historical_height,
-        )
+    fn position(index: usize) -> Position {
+        Position::from(u64::try_from(index).expect("a leaf index fits in u64"))
     }
 
+    /// The frontier and the root of the tree that contains exactly `leaves`.
     #[cfg(feature = "orchard")]
-    type OrchardFrontier =
-        incrementalmerkletree::frontier::NonEmptyFrontier<::orchard::tree::MerkleHashOrchard>;
+    fn frontier_and_root(
+        leaves: &[MerkleHashOrchard],
+    ) -> (NonEmptyFrontier<MerkleHashOrchard>, MerkleHashOrchard) {
+        let mut tree: Frontier<MerkleHashOrchard, 32> = Frontier::empty();
+        for leaf in leaves {
+            tree.append(*leaf);
+        }
+        let root = tree.root();
+        let frontier = tree.take().expect("the tree has at least one leaf");
+        (frontier, root)
+    }
 
+    /// A wallet whose tree for `pool` contains `leaves`. It has checkpoints at
+    /// [`HISTORICAL_HEIGHT`] and [`SYNCED_HEIGHT`], and notes at [`NOTE_POSITION`] and
+    /// [`LATER_NOTE_POSITION`]. The caller keeps the returned file until it drops the wallet.
     #[cfg(feature = "orchard")]
-    type OrchardMerklePath = incrementalmerkletree::MerklePath<
-        ::orchard::tree::MerkleHashOrchard,
-        { ::orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
-    >;
-
-    #[cfg(feature = "orchard")]
-    type HistoricalWitnessGenerator = fn(
-        &rusqlite::Connection,
-        &[Position],
-        OrchardFrontier,
-        BlockHeight,
-    ) -> Result<Vec<OrchardMerklePath>, SqliteClientError>;
-
-    #[cfg(feature = "orchard")]
-    fn witnesses_at_historical_height_for_table(
-        table_prefix: &'static str,
-        generate_witnesses: HistoricalWitnessGenerator,
+    fn wallet_with_leaves(
+        pool: ValuePool,
+        leaves: &[MerkleHashOrchard; SYNCED_LEAVES],
+    ) -> (
+        WalletDb<rusqlite::Connection, Network, FixedClock, ChaChaRng>,
+        NamedTempFile,
     ) {
+        let table_prefix = match pool {
+            ValuePool::Orchard => crate::ORCHARD_TABLES_PREFIX,
+            ValuePool::Ironwood => crate::IRONWOOD_TABLES_PREFIX,
+        };
         let data_file = NamedTempFile::new().unwrap();
         let mut db_data = WalletDb::for_path(
             data_file.path(),
@@ -2004,70 +2051,192 @@ mod tests {
             test_rng(),
         )
         .unwrap();
-        data_file.keep().unwrap();
-
         WalletMigrator::new().init_or_migrate(&mut db_data).unwrap();
 
-        let mut rng = ChaChaRng::seed_from_u64(0);
-
-        // We build two parallel trees: the wallet's ShardTree (persisted to the DB)
-        // and a lightweight Frontier that captures the tree state at the historical height.
-        let mut frontier_tree: Frontier<MerkleHashOrchard, 32> = Frontier::empty();
-        let historical_height = BlockHeight::from(100);
-        let note_position = Position::from(2);
-        let note_leaf;
-
-        {
-            let tx = db_data.conn.transaction().unwrap();
-            let store =
-                SqliteShardStore::<_, MerkleHashOrchard, ORCHARD_SHARD_HEIGHT>::from_connection(
-                    &tx,
-                    table_prefix,
-                )
-                .unwrap();
-            let mut tree = ShardTree::<
-                _,
-                { ::orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
-                ORCHARD_SHARD_HEIGHT,
-            >::new(store, 100);
-
-            let mut leaves = Vec::new();
-            for _ in 0u64..5 {
-                leaves.push(MerkleHashOrchard::random(&mut rng));
+        let tx = db_data.conn.transaction().unwrap();
+        let store =
+            SqliteShardStore::<_, MerkleHashOrchard, ORCHARD_SHARD_HEIGHT>::from_connection(
+                &tx,
+                table_prefix,
+            )
+            .unwrap();
+        let mut tree = ShardTree::<
+            _,
+            { ::orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
+            ORCHARD_SHARD_HEIGHT,
+        >::new(store, PRUNING_DEPTH.try_into().unwrap());
+        for (i, leaf) in leaves.iter().enumerate() {
+            if i == HISTORICAL_LEAVES {
+                tree.checkpoint(HISTORICAL_HEIGHT).unwrap();
             }
-            note_leaf = leaves[u64::from(note_position) as usize];
-
-            for (i, &leaf) in leaves.iter().enumerate() {
-                let retention = if i == u64::from(note_position) as usize {
-                    Retention::Marked
-                } else {
-                    Retention::Ephemeral
-                };
-                tree.append(leaf, retention).unwrap();
-                frontier_tree.append(leaf);
-            }
-
-            // Advance the tree past the historical height, simulating the
-            // wallet continuing to sync afterward.
-            tree.checkpoint(historical_height).unwrap();
-            for _ in 0..5 {
-                tree.append(MerkleHashOrchard::random(&mut rng), Retention::Ephemeral)
-                    .unwrap();
-            }
-            tree.checkpoint(BlockHeight::from(200)).unwrap();
-
-            tx.commit().unwrap();
+            let retention = if i == NOTE_POSITION || i == LATER_NOTE_POSITION {
+                Retention::Marked
+            } else {
+                Retention::Ephemeral
+            };
+            tree.append(*leaf, retention).unwrap();
         }
+        tree.checkpoint(SYNCED_HEIGHT).unwrap();
+        tx.commit().unwrap();
 
-        let expected_root = frontier_tree.root();
-        let frontier = frontier_tree.take().expect("frontier is non-empty");
+        (db_data, data_file)
+    }
 
-        let witnesses =
-            generate_witnesses(&db_data.conn, &[note_position], frontier, historical_height)
-                .expect("witness generation should succeed");
+    /// The witness for a note leads to the root of the tree that the caller's frontier describes,
+    /// although the wallet has synced further.
+    #[cfg(feature = "orchard")]
+    fn check_witnesses_at_historical_height(
+        pool: ValuePool,
+        leaves: &[MerkleHashOrchard; SYNCED_LEAVES],
+    ) {
+        let (db_data, _data_file) = wallet_with_leaves(pool, leaves);
+        let (frontier, exp_root) = frontier_and_root(&leaves[..HISTORICAL_LEAVES]);
 
-        assert_eq!(witnesses.len(), 1);
-        assert_eq!(witnesses[0].root(note_leaf), expected_root);
+        let witnesses = db_data
+            .generate_orchard_witnesses_at_historical_height(
+                pool,
+                &[position(NOTE_POSITION)],
+                frontier,
+                HISTORICAL_HEIGHT,
+            )
+            .unwrap();
+
+        let roots = witnesses
+            .iter()
+            .map(|witness| witness.root(leaves[NOTE_POSITION]))
+            .collect::<Vec<_>>();
+        assert_eq!(roots, vec![exp_root]);
+    }
+
+    #[cfg(feature = "orchard")]
+    fn check_historical_witness_rejects_inconsistent_frontier(
+        pool: ValuePool,
+        leaves: &[MerkleHashOrchard; SYNCED_LEAVES],
+        other_leaves: &[MerkleHashOrchard; HISTORICAL_LEAVES],
+    ) {
+        let (db_data, _data_file) = wallet_with_leaves(pool, leaves);
+        let (other_frontier, _) = frontier_and_root(other_leaves);
+
+        let result = db_data.generate_orchard_witnesses_at_historical_height(
+            pool,
+            &[position(NOTE_POSITION)],
+            other_frontier,
+            HISTORICAL_HEIGHT,
+        );
+
+        assert_matches!(
+            result,
+            Err(SqliteClientError::HistoricalFrontierInvalid(
+                InsertionError::Conflict(_)
+            ))
+        );
+    }
+
+    /// The wallet can witness a note at a height at which the note is in the tree, and reports the
+    /// requested position and height for an earlier height.
+    #[cfg(feature = "orchard")]
+    fn check_historical_witness_unavailable_after_height(
+        pool: ValuePool,
+        leaves: &[MerkleHashOrchard; SYNCED_LEAVES],
+    ) {
+        let (db_data, _data_file) = wallet_with_leaves(pool, leaves);
+        let exp_position = position(LATER_NOTE_POSITION);
+        let (synced_frontier, exp_synced_root) = frontier_and_root(leaves);
+        let (historical_frontier, _) = frontier_and_root(&leaves[..HISTORICAL_LEAVES]);
+
+        let synced_witnesses = db_data
+            .generate_orchard_witnesses_at_historical_height(
+                pool,
+                &[exp_position],
+                synced_frontier,
+                SYNCED_HEIGHT,
+            )
+            .unwrap();
+        let historical_result = db_data.generate_orchard_witnesses_at_historical_height(
+            pool,
+            &[exp_position],
+            historical_frontier,
+            HISTORICAL_HEIGHT,
+        );
+
+        let synced_roots = synced_witnesses
+            .iter()
+            .map(|witness| witness.root(leaves[LATER_NOTE_POSITION]))
+            .collect::<Vec<_>>();
+        assert_eq!(synced_roots, vec![exp_synced_root]);
+        assert_matches!(
+            historical_result,
+            Err(SqliteClientError::HistoricalWitnessUnavailable { position, height })
+                if position == exp_position && height == HISTORICAL_HEIGHT
+        );
+    }
+
+    #[cfg(feature = "orchard")]
+    fn check_historical_witnesses_follow_the_order_of_positions(
+        pool: ValuePool,
+        leaves: &[MerkleHashOrchard; SYNCED_LEAVES],
+    ) {
+        let (db_data, _data_file) = wallet_with_leaves(pool, leaves);
+        let (frontier, exp_root) = frontier_and_root(leaves);
+        // Descending order, so that an implementation that sorts the positions fails.
+        let note_indices = [LATER_NOTE_POSITION, NOTE_POSITION];
+
+        let witnesses = db_data
+            .generate_orchard_witnesses_at_historical_height(
+                pool,
+                &note_indices.map(position),
+                frontier,
+                SYNCED_HEIGHT,
+            )
+            .unwrap();
+
+        let positions = witnesses.iter().map(|w| w.position()).collect::<Vec<_>>();
+        assert_eq!(positions, note_indices.map(position));
+        for (witness, index) in witnesses.iter().zip(note_indices) {
+            assert_eq!(witness.root(leaves[index]), exp_root);
+        }
+    }
+
+    /// The wallet has scanned the block that contains the note, but not the blocks up to the
+    /// requested height. The frontier describes the unscanned leaves only through their ancestors.
+    #[cfg(feature = "orchard")]
+    fn check_historical_witness_unavailable_above_synced_height(
+        pool: ValuePool,
+        leaves: &[MerkleHashOrchard; SYNCED_LEAVES],
+        unscanned_leaves: &[MerkleHashOrchard; SYNCED_LEAVES],
+    ) {
+        let (db_data, _data_file) = wallet_with_leaves(pool, leaves);
+        let exp_position = position(NOTE_POSITION);
+        let exp_height = SYNCED_HEIGHT + 1;
+        let (frontier, _) = frontier_and_root(&[*leaves, *unscanned_leaves].concat());
+
+        let result = db_data.generate_orchard_witnesses_at_historical_height(
+            pool,
+            &[exp_position],
+            frontier,
+            exp_height,
+        );
+
+        assert_matches!(
+            result,
+            Err(SqliteClientError::HistoricalWitnessUnavailable { position, height })
+                if position == exp_position && height == exp_height
+        );
+    }
+
+    #[cfg(feature = "orchard")]
+    fn check_historical_witness_for_no_positions_is_empty(
+        pool: ValuePool,
+        leaves: &[MerkleHashOrchard; SYNCED_LEAVES],
+    ) {
+        let (db_data, _data_file) = wallet_with_leaves(pool, leaves);
+        let (frontier, _) = frontier_and_root(&leaves[..HISTORICAL_LEAVES]);
+
+        let witnesses = db_data
+            .generate_orchard_witnesses_at_historical_height(pool, &[], frontier, HISTORICAL_HEIGHT)
+            .unwrap();
+
+        assert!(witnesses.is_empty());
     }
 
     /// Regression test: `generate_orchard_witnesses_at_historical_height` must not
@@ -2192,13 +2361,19 @@ mod tests {
         let expected_root = frontier_tree.root();
         let frontier = frontier_tree.take().expect("frontier is non-empty");
 
-        let witnesses = super::generate_orchard_witnesses_at_historical_height(
-            &db_data.conn,
-            &[note_position],
-            frontier,
-            historical_height,
-        )
-        .expect("witness generation should succeed despite deep wallet pruning");
+        assert!(
+            !db_data
+                .anchor_computable(ShieldedPool::Orchard, historical_height)
+                .unwrap()
+        );
+        let witnesses = db_data
+            .generate_orchard_witnesses_at_historical_height(
+                ValuePool::Orchard,
+                &[note_position],
+                frontier,
+                historical_height,
+            )
+            .expect("witness generation should succeed despite deep wallet pruning");
 
         assert_eq!(witnesses.len(), 1);
         assert_eq!(witnesses[0].root(note_leaf), expected_root);

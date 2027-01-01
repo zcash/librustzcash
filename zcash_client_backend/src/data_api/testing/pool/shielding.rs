@@ -132,6 +132,32 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
             .get_unspent_orchard_notes_at_historical_height(account, pool, height)
     }
 
+    #[cfg(feature = "orchard")]
+    fn generate_orchard_witnesses_at_historical_height(
+        &self,
+        pool: ::orchard::ValuePool,
+        note_positions: &[incrementalmerkletree::Position],
+        frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
+            ::orchard::tree::MerkleHashOrchard,
+        >,
+        height: BlockHeight,
+    ) -> Result<
+        Vec<
+            incrementalmerkletree::MerklePath<
+                ::orchard::tree::MerkleHashOrchard,
+                { ::orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
+            >,
+        >,
+        Self::Error,
+    > {
+        self.wallet.generate_orchard_witnesses_at_historical_height(
+            pool,
+            note_positions,
+            frontier_at_height,
+            height,
+        )
+    }
+
     fn select_unspent_notes(
         &self,
         account: Self::AccountId,

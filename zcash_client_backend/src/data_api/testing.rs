@@ -3489,6 +3489,27 @@ impl InputSource for MockWalletDb {
         Ok(vec![])
     }
 
+    #[cfg(feature = "orchard")]
+    fn generate_orchard_witnesses_at_historical_height(
+        &self,
+        _pool: ::orchard::ValuePool,
+        _note_positions: &[incrementalmerkletree::Position],
+        _frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
+            ::orchard::tree::MerkleHashOrchard,
+        >,
+        _height: BlockHeight,
+    ) -> Result<
+        Vec<
+            incrementalmerkletree::MerklePath<
+                ::orchard::tree::MerkleHashOrchard,
+                { ::orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
+            >,
+        >,
+        Self::Error,
+    > {
+        Err(())
+    }
+
     fn select_unspent_notes(
         &self,
         _account: Self::AccountId,
@@ -4781,6 +4802,27 @@ impl InputSource for FixedNotes {
         _pool: ::orchard::ValuePool,
         _height: BlockHeight,
     ) -> Result<Vec<ReceivedNote<Self::NoteRef, ::orchard::note::Note>>, Self::Error> {
+        Err(FixedNotesError::Unsupported)
+    }
+
+    #[cfg(feature = "orchard")]
+    fn generate_orchard_witnesses_at_historical_height(
+        &self,
+        _pool: ::orchard::ValuePool,
+        _note_positions: &[incrementalmerkletree::Position],
+        _frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
+            ::orchard::tree::MerkleHashOrchard,
+        >,
+        _height: BlockHeight,
+    ) -> Result<
+        Vec<
+            incrementalmerkletree::MerklePath<
+                ::orchard::tree::MerkleHashOrchard,
+                { ::orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
+            >,
+        >,
+        Self::Error,
+    > {
         Err(FixedNotesError::Unsupported)
     }
 
