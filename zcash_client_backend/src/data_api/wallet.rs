@@ -1031,7 +1031,7 @@ fn canonical_crossing_candidate<ParamsT: consensus::Parameters>(
 /// data. `create_pczt_from_proposal` in particular applies its expiry override after the builder
 /// has run, and so cannot rely on the check inside `build_proposed_transaction`.
 #[cfg(feature = "orchard")]
-fn step_is_canonical_crossing<DbT, ParamsT, N>(
+pub(crate) fn step_is_canonical_crossing<DbT, ParamsT, N>(
     wallet_db: &DbT,
     params: &ParamsT,
     step: &Step<N>,
