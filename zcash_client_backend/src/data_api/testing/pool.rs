@@ -93,9 +93,12 @@ use zcash_protocol::PoolType;
 use {
     super::orchard::OrchardPoolTester,
     crate::data_api::{ORCHARD_SHARD_HEIGHT, wallet::propose_transfer},
-    zcash_primitives::transaction::builder::BundlePadding,
+    zcash_primitives::transaction::builder::{ActionBundleForm, BundleForms},
     zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
 };
+
+#[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+use zcash_primitives::transaction::builder::{BundleContents, ShieldedContents};
 
 #[cfg(not(feature = "orchard"))]
 use zcash_address::{
@@ -6991,7 +6994,6 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
             OvkPolicy::Sender,
             &proposal,
             None,
-            zcash_primitives::transaction::builder::BundlePadding::DEFAULT,
         )
         .unwrap();
     assert_eq!(pczt.transparent().inputs().len(), outpoints.len());
@@ -14806,12 +14808,13 @@ pub fn canonical_crossing_is_bucketed_and_unpadded<Dsf: DataStoreFactory>(
         &st.wallet().pool_migration_params(st.network()),
         canonical_fee
     ));
+    let branch_id = consensus::BranchId::for_height(
+        st.network(),
+        BlockHeight::from(canonical.min_target_height()),
+    );
     assert_eq!(
-        step.ironwood_action_count(
-            step.ironwood_bundle_padding(),
-            ::orchard::bundle::BundleVersion::ironwood_v3()
-        ),
-        Ok(1),
+        step.shielded_counts(branch_id).unwrap().ironwood_actions(),
+        1,
         "the Ironwood bundle must be a single unpadded action"
     );
 
@@ -14826,12 +14829,10 @@ pub fn canonical_crossing_is_bucketed_and_unpadded<Dsf: DataStoreFactory>(
         &st.wallet().pool_migration_params(st.network()),
         canonical_fee
     ));
+    assert_eq!(step.bundle_forms(), BundleForms::DEFAULT);
     assert_eq!(
-        step.ironwood_action_count(
-            step.ironwood_bundle_padding(),
-            ::orchard::bundle::BundleVersion::ironwood_v3()
-        ),
-        Ok(2)
+        step.shielded_counts(branch_id).unwrap().ironwood_actions(),
+        2
     );
     assert!(
         !anchor_grid(st.network(), interval).is_boundary(step.anchor_height().unwrap()),
@@ -14842,57 +14843,25 @@ pub fn canonical_crossing_is_bucketed_and_unpadded<Dsf: DataStoreFactory>(
     // comparison above must be proposed while funds remain. The built transaction takes the ZIP 318
     // rolling expiry rather than the builder's per-transaction one — every crossing in the same
     // modulus period shares it, so it identifies nothing.
-    // ROUND TRIP. The proposal records the exact dummy outputs costed by the fee model; the
-    // builder reads that transaction shape back rather than deciding again.
-    assert_eq!(
-        canonical
-            .steps()
-            .first()
-            .balance()
-            .dummy_outputs()
-            .expect("the fee model records dummy outputs")
-            .ironwood(),
-        0,
-        "a canonical crossing has no Ironwood dummy output"
+    // ROUND TRIP. The proposal holds the forms that the fee model computed the fee for; the
+    // builder reads these forms rather than deciding again.
+    let exp_forms = BundleForms::new(
+        BundleForms::DEFAULT.sapling(),
+        ActionBundleForm::DEFAULT,
+        ActionBundleForm::UNPADDED,
     );
     assert_eq!(
-        canonical.steps().first().ironwood_bundle_padding(),
-        BundlePadding::UNPADDED,
-        "and the step must report the recorded value to the builder"
+        canonical.steps().first().bundle_forms(),
+        exp_forms,
+        "only the Ironwood bundle of a canonical crossing has no padding"
     );
 
-    // The proposal crosses the FFI boundary before it is built as a PCZT. Preserve all per-pool
-    // dummy-output counts through that serialization round-trip.
-    let proto = crate::proto::proposal::Proposal::from_standard_proposal(&canonical);
-    let serialized_dummy_outputs = proto.steps[0]
-        .balance
-        .as_ref()
-        .expect("a proposal step carries a balance")
-        .dummy_outputs
-        .as_ref()
-        .expect("new proposals serialize their dummy outputs");
-    assert_eq!(
-        (
-            serialized_dummy_outputs.sapling,
-            serialized_dummy_outputs.orchard,
-            serialized_dummy_outputs.ironwood,
-        ),
-        (0, 1, 0)
-    );
-    let canonical = proto
+    // The proposal crosses the FFI boundary before it is built as a PCZT. The forms of its bundles
+    // survive that serialization round-trip.
+    let canonical = crate::proto::proposal::Proposal::from_standard_proposal(&canonical)
         .try_into_standard_proposal(st.network(), st.wallet())
         .expect("the canonical proposal must deserialize");
-    assert_eq!(
-        canonical
-            .steps()
-            .first()
-            .balance()
-            .dummy_outputs()
-            .expect("dummy outputs survive proposal decoding")
-            .ironwood(),
-        0,
-        "the PCZT proposal round-trip must preserve the Ironwood dummy-output count"
-    );
+    assert_eq!(canonical.steps().first().bundle_forms(), exp_forms);
 
     let txids = st.create_proposed_expecting(&canonical, 1);
     let built = st
@@ -15135,12 +15104,99 @@ pub fn multi_note_crossing_is_not_bucketed<Dsf: DataStoreFactory>(
         !anchor_grid(st.network(), interval).is_boundary(step.anchor_height().unwrap()),
         "a multi-input transaction must not pay for a bucketed anchor"
     );
+    let branch_id = consensus::BranchId::for_height(
+        st.network(),
+        BlockHeight::from(proposal.min_target_height()),
+    );
     assert_eq!(
-        step.ironwood_action_count(
-            step.ironwood_bundle_padding(),
-            ::orchard::bundle::BundleVersion::ironwood_v3()
-        ),
-        Ok(2)
+        step.shielded_counts(branch_id).unwrap().ironwood_actions(),
+        2
+    );
+}
+
+/// Tests that the wallet can build the two transactions that make a payment of a canonical ZIP 318
+/// denomination to an Orchard receiver, and a payment to a TEX address, from one Orchard note, if
+/// the anchor is on the ZIP 318 grid.
+///
+/// The first transaction has an ephemeral output beside the flows of a migration transfer. It is not
+/// a canonical crossing, so its Ironwood bundle has the default padding.
+#[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+pub fn canonical_payment_beside_a_tex_payment_is_built<Dsf: DataStoreFactory>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) {
+    const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(10_000_000);
+    const TEX_PAYMENT: Zatoshis = Zatoshis::const_from_u64(50_000);
+
+    // A short grid, so the test need not mine 144 blocks to cross a boundary.
+    let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
+    let activation = BlockHeight::from_u32(100_000);
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(ds_factory)
+            .with_block_cache(cache)
+            .with_anchor_retention_interval(interval)
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<OrchardPoolTester>();
+    let account = st.test_account().cloned().unwrap();
+    let fvk = OrchardPoolTester::test_account_fvk(&st);
+    let (received_height, _, _) = st.add_a_single_note_checking_balance(NOTE_VALUE);
+
+    // The ordinary anchor is the chain tip, so mine up to a boundary.
+    let boundary = anchor_grid(st.network(), interval).boundary_at_or_above(received_height + 1);
+    let not_our_fvk = OrchardPoolTester::sk_to_fvk(&OrchardPoolTester::sk(&[0xf5; 32]));
+    let filler_count = boundary - received_height;
+    for _ in 0..filler_count {
+        st.generate_next_block(&not_our_fvk, AddressType::DefaultExternal, NOTE_VALUE);
+    }
+    st.scan_cached_blocks(received_height + 1, filler_count as usize);
+
+    let recipient = OrchardPoolTester::fvk_default_address(&fvk).to_zcash_address(st.network());
+    let tex_recipient = Address::Tex([0x4; 20]).to_zcash_address(st.network());
+    // The input selector gives the payment of the second transaction the index zero, so the payment
+    // to the TEX address must be the first one of the request.
+    let request = TransactionRequest::new(vec![
+        Payment::without_memo(tex_recipient, TEX_PAYMENT),
+        Payment::without_memo(recipient, MAX_RESIDUAL_VALUE),
+    ])
+    .unwrap();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Orchard);
+    let proposal = st
+        .propose_transfer(
+            account.id(),
+            &GreedyInputSelector::new(),
+            &change_strategy,
+            request,
+            ConfirmationsPolicy::MIN,
+        )
+        .unwrap();
+    let step = proposal.steps().first();
+    assert_eq!(step.anchor_height(), Some(boundary));
+    assert_eq!(step.input_count_in_pool(PoolType::ORCHARD), 1);
+    assert_eq!(step.bundle_forms(), BundleForms::DEFAULT);
+
+    let txids = st.create_proposed_expecting(&proposal, 2);
+
+    // The Ironwood bundle of the first transaction has the payment, and no spend and no change.
+    let branch_id = consensus::BranchId::for_height(
+        st.network(),
+        BlockHeight::from(proposal.min_target_height()),
+    );
+    let contents = ShieldedContents::EMPTY.with_ironwood(BundleContents::new(0, 1));
+    let exp_counts = BundleForms::DEFAULT
+        .shielded_counts(branch_id, &contents)
+        .unwrap();
+    let first = st.wallet().get_transaction(txids[0]).unwrap().unwrap();
+    let ironwood_bundle = first.ironwood_bundle().unwrap();
+    assert_eq!(
+        ironwood_bundle.actions().len(),
+        exp_counts.ironwood_actions()
     );
 }
 

@@ -36,6 +36,10 @@ use super::{
     ActionBundleForm, ActionOutputs, BuildConfig, BuildResult, Builder, BundleAnchors,
     BundleContents, BundleForms, BundlePadding, DeferredPcztBuilder, Error, FeeRule, PcztResult,
     ShieldedContents,
+    testing::{
+        arb_action_bundle_form, arb_action_outputs, arb_bundle_forms, arb_bundle_padding,
+        arb_sapling_padding,
+    },
 };
 use crate::transaction::{
     Transaction, TxVersion,
@@ -174,27 +178,6 @@ fn deferred_builder(
         DeferredPcztBuilder::new_with_forms::<Infallible>(network(), target_height, forms).unwrap();
     builder.propose_version::<Infallible>(version).unwrap();
     builder
-}
-
-/// An arbitrary padding of a Sapling bundle, with minimums of at most `max_minimum`.
-fn arb_sapling_padding(max_minimum: u8) -> impl Strategy<Value = Padding> {
-    (0..=max_minimum, 0..=max_minimum)
-        .prop_map(|(min_spends, min_outputs)| Padding::new(min_spends, min_outputs))
-}
-
-/// An arbitrary padding of an Orchard or an Ironwood bundle, with a minimum of at most
-/// `max_minimum`. The minimum zero is possible too.
-fn arb_action_padding(max_minimum: u8) -> impl Strategy<Value = BundlePadding> {
-    (any::<bool>(), option::of(0..=max_minimum)).prop_map(|(bundle_required, pad_to_minimum)| {
-        BundlePadding {
-            bundle_required,
-            pad_to_minimum,
-        }
-    })
-}
-
-fn arb_action_outputs() -> impl Strategy<Value = ActionOutputs> {
-    select(vec![ActionOutputs::Enabled, ActionOutputs::Disabled])
 }
 
 /// The pools whose bundles have Actions.

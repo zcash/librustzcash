@@ -1714,7 +1714,6 @@ where
             ovk_policy,
             proposal,
             expiry_height,
-            ::zcash_primitives::transaction::builder::BundlePadding::DEFAULT,
         )
     }
 

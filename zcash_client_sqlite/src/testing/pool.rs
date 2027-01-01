@@ -821,6 +821,14 @@ pub(crate) fn multi_note_crossing_is_not_bucketed() {
     )
 }
 
+#[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+pub(crate) fn canonical_payment_beside_a_tex_payment_is_built() {
+    zcash_client_backend::data_api::testing::pool::canonical_payment_beside_a_tex_payment_is_built(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
 #[cfg(feature = "orchard")]
 pub(crate) fn self_migration_keeps_spending_orchard() {
     zcash_client_backend::data_api::testing::pool::self_migration_keeps_spending_orchard(

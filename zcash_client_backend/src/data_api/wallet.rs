@@ -69,7 +69,7 @@ use zcash_keys::{
 };
 use zcash_primitives::transaction::{
     Transaction, TxId, TxVersion,
-    builder::{BuildConfig, BuildResult, Builder, BundlePadding},
+    builder::{BuildResult, Builder, BundleAnchors},
     components::sapling::zip212_enforcement,
     fees::FeeRule,
 };
@@ -2597,12 +2597,8 @@ fn build_proposed_transaction<DbT, ParamsT, InputsErrT, FeeRuleT, ChangeErrT, N>
         (TransparentAddress, OutPoint),
     >,
     proposed_version: Option<TxVersion>,
-    // The transactional bundle padding for the Orchard and Ironwood bundles; the PCZT path
-    // threads the proposal's configured padding here, other callers pass
-    // `BundlePadding::DEFAULT`.
-    orchard_pool_padding: BundlePadding,
-    // Overrides the builder-derived expiry height, when set. Applied immediately after
-    // `Builder::new` below, before any inputs are added or signatures/proofs are produced.
+    // Overrides the builder-derived expiry height, when set. Applied immediately after the builder
+    // is constructed below, before any inputs are added or signatures/proofs are produced.
     expiry_height: Option<BlockHeight>,
     // The current time, used to enforce recipient address expiry.
     now: SystemTime,
@@ -2748,12 +2744,17 @@ where
     #[cfg(not(feature = "orchard"))]
     let orchard_anchor = None;
 
-    // The Ironwood bundle is required exactly when the step involves the Ironwood pool, mirroring
-    // the Sapling and Orchard gating above. A payment to an Orchard-protocol receiver post-NU6.3
-    // targets the Ironwood pool, so input selection classifies it as an Ironwood-pool output; it
-    // is therefore captured by `involves(Ironwood)`. Transactions with no Ironwood-pool inputs or
-    // outputs (for example a pure-Sapling spend or a transparent-to-Sapling shielding) must not
-    // require an Ironwood anchor, even once Ironwood is active.
+    // A step from a change strategy of this crate has an Ironwood bundle exactly when the step
+    // involves the Ironwood pool, mirroring the Sapling and Orchard gating above. A payment to an
+    // Orchard-protocol receiver post-NU6.3 targets the Ironwood pool, so input selection classifies
+    // it as an Ironwood-pool output; it is therefore captured by `involves(Ironwood)`. Transactions
+    // with no Ironwood-pool inputs or outputs (for example a pure-Sapling spend or a
+    // transparent-to-Sapling shielding) must not require an Ironwood anchor, even once Ironwood is
+    // active.
+    //
+    // A step from another source can have forms that require an Orchard or an Ironwood bundle in a
+    // pool that the step does not involve. Such a step gets no anchor for the pool here, and the
+    // transaction builder returns an error.
     #[cfg(feature = "orchard")]
     let (ironwood_anchor, ironwood_inputs) =
         if proposal_step.involves(PoolType::Shielded(ShieldedPool::Ironwood)) {
@@ -2804,31 +2805,19 @@ where
     #[cfg(not(feature = "orchard"))]
     let ironwood_anchor = None;
 
-    // Create the transaction. The type of the proposal ensures that there
-    // The Ironwood bundle's padding is DERIVED from the step, independently of the Orchard
-    // bundle's: it is unpadded for a canonical ZIP 318 crossing and padded otherwise. The two
-    // pools' padding is deliberately not coupled — an Orchard bundle is always padded, and the
-    // Ironwood bundle drops its padding only when doing so makes the transaction indistinguishable
-    // from a migration transfer. The fee model reaches the same conclusion from the same data (see
-    // `fees::common::single_pool_output_balance`), which is what keeps the computed fee and the
-    // built bundle in agreement.
-    #[cfg(feature = "orchard")]
-    let ironwood_padding = proposal_step.ironwood_bundle_padding();
-    #[cfg(not(feature = "orchard"))]
-    let ironwood_padding = orchard_pool_padding;
-
-    // are no possible transparent inputs, so we ignore those here.
-    let mut builder = Builder::new(
+    // Create the transaction. The bundles have the forms that the fee of the step was computed for:
+    // the builder accepts only a transaction that balances exactly against the fee of the bundles
+    // that it constructs.
+    let anchors = BundleAnchors::NONE
+        .with_sapling(sapling_anchor)
+        .with_orchard(orchard_anchor)
+        .with_ironwood(ironwood_anchor);
+    let mut builder = Builder::new_with_forms(
         params.clone(),
         BlockHeight::from(min_target_height),
-        BuildConfig::Standard {
-            sapling_anchor,
-            orchard_anchor,
-            ironwood_anchor,
-            orchard_padding: orchard_pool_padding,
-            ironwood_padding,
-        },
-    );
+        anchors,
+        proposal_step.bundle_forms(),
+    )?;
     // A canonical crossing takes the ZIP 318 rolling expiry, which every crossing in the same
     // modulus period shares. The builder's ordinary per-transaction expiry (target height plus a
     // small delta) would single it out immediately, undoing the shape the unpadded bundle and the
@@ -3560,8 +3549,6 @@ where
         #[cfg(feature = "transparent-inputs")]
         unused_transparent_outputs,
         proposed_version,
-        // The non-PCZT path always builds padded Orchard-pool bundles.
-        BundlePadding::DEFAULT,
         expiry_height,
         now,
     )?;
@@ -3870,12 +3857,8 @@ where
 /// [`Error::ExpiryHeightBelowTargetHeight`]. An `expiry_height` of zero,
 /// which disables expiry, is exempt from this check.
 ///
-/// `orchard_pool_padding` selects the transactional bundle padding for the Orchard
-/// bundle; pass
-/// [`BundlePadding::DEFAULT`](zcash_primitives::transaction::builder::BundlePadding).
-/// The Ironwood bundle's padding is not a caller's to choose: it is derived from the
-/// proposal by [`Step::ironwood_bundle_padding`](crate::proposal::Step::ironwood_bundle_padding),
-/// so that it matches the action count the fee was computed from.
+/// The shielded bundles have the forms of [`Step::bundle_forms`], which the fee of the proposal was
+/// computed for.
 ///
 /// `rng` supplies the randomness used to construct the PCZT and to sign its dummy spends.
 #[allow(clippy::too_many_arguments)]
@@ -3890,7 +3873,6 @@ pub fn create_pczt_from_proposal<DbT, ParamsT, InputsErrT, FeeRuleT, ChangeErrT,
     ovk_policy: OvkPolicy,
     proposal: &Proposal<FeeRuleT, N>,
     expiry_height: Option<BlockHeight>,
-    orchard_pool_padding: BundlePadding,
 ) -> Result<pczt::Pczt, CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>>
 where
     DbT: WalletWrite + WalletCommitmentTrees,
@@ -3912,7 +3894,7 @@ where
 
     // Defense-in-depth: reject oversized proposals at the build entry point.
     proposal.check_transaction_size(params, MaxTransactionSize::BLOCK)?;
-    proposal.check_shielded_action_limits_with_padding(params, orchard_pool_padding)?;
+    proposal.check_shielded_action_limits(params)?;
 
     let fee_rule = proposal.fee_rule();
     let min_target_height = proposal.min_target_height();
@@ -3986,7 +3968,6 @@ where
         #[cfg(feature = "transparent-inputs")]
         unused_transparent_outputs,
         proposed_version,
-        orchard_pool_padding,
         expiry_height,
         clock.now(),
     )?;
@@ -5736,35 +5717,44 @@ mod tests {
         std::collections::BTreeMap,
         transparent::bundle::pq,
         zcash_address::unified::{Zip273Receiver, Zip273Scheme},
-        zcash_primitives::transaction::fees::transparent::testing::SINGLE_KEY_INPUT_BYTES,
+        zcash_primitives::transaction::{
+            builder::BundleForms, fees::transparent::testing::SINGLE_KEY_INPUT_BYTES,
+        },
         zcash_protocol::consensus::{Network, Parameters as _},
         zip321::TransactionRequest,
     };
 
     #[cfg(all(feature = "transparent-inputs", feature = "pczt"))]
     use {
-        crate::util::testing::FixedClock,
-        zcash_primitives::transaction::fees::transparent::{InputSize, standard_p2pkh_input_size},
+        crate::{
+            fees::tests::{LOCAL_ACTIVATION, network_through},
+            util::testing::FixedClock,
+        },
+        zcash_primitives::transaction::{
+            builder::{ActionBundleForm, ActionOutputs, BundlePadding},
+            fees::transparent::{InputSize, standard_p2pkh_input_size},
+        },
         zcash_protocol::zip218::GLOBAL_SHIELDED_BUDGET,
     };
 
     #[cfg(feature = "pczt")]
     #[test]
-    fn pczt_checks_the_orchard_padding_requested_by_the_caller() {
+    fn pczt_checks_the_bundle_forms_of_the_proposal_against_the_action_limits() {
         const PADDED_ORCHARD_ACTIONS: u8 = 3;
         const IRONWOOD_OUTPUTS: usize = GLOBAL_SHIELDED_BUDGET - 2;
         const CHANGE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
 
-        let params = Network::TestNetwork;
-        let nu7 = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+        let params = network_through(NetworkUpgrade::Nu7);
+        let nu7 = LOCAL_ACTIVATION;
         let usk = UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
         let account_id = 0;
         let mut wallet = MockWalletDb::from_account_ufvks(
-            params,
+            Network::TestNetwork,
             [(account_id, usk.to_unified_full_viewing_key())],
         );
         let fee_rule = StandardFeeRule::Zip317;
         let input_size = [InputSize::Legacy(standard_p2pkh_input_size(TxVersion::V6))];
+        // Both proposals pay the same fee, so that they differ only in their forms.
         let fee = fee_rule
             .fee_required(
                 &params,
@@ -5792,27 +5782,39 @@ mod tests {
         let mut change = vec![ChangeValue::ironwood(CHANGE_VALUE, None); IRONWOOD_OUTPUTS];
         // A zero-valued Orchard output requires a bundle without crossing the turnstile.
         change.push(ChangeValue::orchard(Zatoshis::ZERO, None));
-        let balance = TransactionBalance::new(change, fee).unwrap();
-        let proposal = Proposal::<_, u32>::single_step(
-            TransactionRequest::empty(),
-            BTreeMap::new(),
-            vec![input],
-            None,
-            nu7 - 1,
-            balance,
-            fee_rule,
-            TargetHeight::from(nu7),
-            ConfirmationsPolicy::MIN,
-            true,
-            true,
-        )
-        .unwrap();
-        assert!(proposal.check_shielded_action_limits(&params).is_ok());
+        let proposal = |bundle_forms| {
+            let balance = TransactionBalance::new(change.clone(), fee, bundle_forms).unwrap();
+            Proposal::<_, u32>::single_step(
+                TransactionRequest::empty(),
+                BTreeMap::new(),
+                vec![input.clone()],
+                None,
+                nu7,
+                balance,
+                fee_rule,
+                TargetHeight::from(nu7),
+                ConfirmationsPolicy::MIN,
+                true,
+                true,
+            )
+            .unwrap()
+        };
+        let default_proposal = proposal(BundleForms::DEFAULT);
+        assert!(
+            default_proposal
+                .check_shielded_action_limits(&params)
+                .is_ok()
+        );
 
         let padding = BundlePadding {
             bundle_required: false,
             pad_to_minimum: Some(PADDED_ORCHARD_ACTIONS),
         };
+        let padded_proposal = proposal(BundleForms::new(
+            BundleForms::DEFAULT.sapling(),
+            ActionBundleForm::new(padding, ActionOutputs::Enabled),
+            ActionBundleForm::DEFAULT,
+        ));
         let clock = FixedClock::new(SystemTime::UNIX_EPOCH);
         let mut rng = ChaChaRng::seed_from_u64(0);
         let result = create_pczt_from_proposal::<_, _, Infallible, _, Infallible, _>(
@@ -5822,9 +5824,8 @@ mod tests {
             &mut rng,
             account_id,
             OvkPolicy::Sender,
-            &proposal,
+            &padded_proposal,
             None,
-            padding,
         );
 
         let exp_orchard_actions = usize::from(PADDED_ORCHARD_ACTIONS);
@@ -5891,7 +5892,7 @@ mod tests {
         for input in [pq_input, legacy_input] {
             let pq_outpoint = matches!(input.coin(), WalletTransparentCoin::Pq(_))
                 .then(|| input.outpoint().clone());
-            let balance = TransactionBalance::new(vec![], fee).unwrap();
+            let balance = TransactionBalance::new(vec![], fee, BundleForms::DEFAULT).unwrap();
             let proposal = Proposal::<_, u32>::single_step(
                 request.clone(),
                 BTreeMap::from([(0, PoolType::LEGACY_TRANSPARENT)]),
@@ -5951,7 +5952,6 @@ mod tests {
                     OvkPolicy::Sender,
                     &proposal,
                     None,
-                    BundlePadding::DEFAULT,
                 );
                 match pq_outpoint {
                     Some(outpoint) => assert!(

@@ -16,12 +16,15 @@ use self::proposal::proposed_input;
 use self::proposal::proposed_input::Value::*;
 use self::proposal::{PriorStepChange, PriorStepOutput, ReceivedOutput};
 
-use sapling::{self, Node, note::ExtractedNoteCommitment};
+use sapling::{self, Node, builder::Padding, note::ExtractedNoteCommitment};
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_primitives::{
     block::{BlockHash, BlockHeader},
     merkle_tree::read_commitment_tree,
-    transaction::{TxId, TxVersion},
+    transaction::{
+        TxId, TxVersion,
+        builder::{ActionBundleForm, ActionOutputs, BundleForms, BundlePadding},
+    },
 };
 use zcash_protocol::{
     PoolType, ShieldedPool, TransparentPool,
@@ -37,7 +40,7 @@ use crate::{
         chain::ChainState,
         wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
     },
-    fees::{ChangeValue, DummyOutputCounts, StandardFeeRule, TransactionBalance},
+    fees::{ChangeValue, StandardFeeRule, TransactionBalance},
     proposal::{
         Proposal, ProposalError, ShieldedInputs, Step, StepOutput, StepOutputIndex,
         produces_shielded_bundle,
@@ -505,8 +508,9 @@ impl service::TreeState {
     }
 }
 
-/// Constant for the V1 proposal serialization version.
-pub const PROPOSAL_SER_V1: u32 = 1;
+/// Constant for the V2 proposal serialization version, the only version that this crate writes and
+/// reads.
+pub const PROPOSAL_SER_V2: u32 = 2;
 
 /// Errors that can occur in the process of decoding a [`Proposal`] from its protobuf
 /// representation.
@@ -700,6 +704,60 @@ impl From<ShieldedPool> for proposal::ValuePool {
     }
 }
 
+/// Returns the protobuf representation of the forms of the shielded bundles of a transaction.
+fn encode_bundle_forms(forms: &BundleForms) -> proposal::BundleForms {
+    let encode_action_form = |form: ActionBundleForm| {
+        let BundlePadding {
+            bundle_required,
+            pad_to_minimum,
+        } = form.padding();
+        proposal::ActionBundleForm {
+            bundle_required,
+            pad_to_minimum: pad_to_minimum.map(u32::from),
+            outputs_enabled: match form.outputs() {
+                ActionOutputs::Enabled => true,
+                ActionOutputs::Disabled => false,
+            },
+        }
+    };
+    proposal::BundleForms {
+        sapling: Some(proposal::SaplingBundleForm {
+            min_spends: forms.sapling().min_spends().into(),
+            min_outputs: forms.sapling().min_outputs().into(),
+        }),
+        orchard: Some(encode_action_form(forms.orchard())),
+        ironwood: Some(encode_action_form(forms.ironwood())),
+    }
+}
+
+/// Returns the forms of the shielded bundles of a transaction from their protobuf representation, or
+/// `None` if the form of a bundle is absent, or if a minimum exceeds [`u8::MAX`].
+fn decode_bundle_forms(forms: &proposal::BundleForms) -> Option<BundleForms> {
+    let decode_action_form = |form: &proposal::ActionBundleForm| {
+        let pad_to_minimum = form.pad_to_minimum.map(u8::try_from).transpose().ok()?;
+        let padding = BundlePadding {
+            bundle_required: form.bundle_required,
+            pad_to_minimum,
+        };
+        let outputs = if form.outputs_enabled {
+            ActionOutputs::Enabled
+        } else {
+            ActionOutputs::Disabled
+        };
+        Some(ActionBundleForm::new(padding, outputs))
+    };
+    let sapling = forms.sapling.as_ref()?;
+    let min_spends = u8::try_from(sapling.min_spends).ok()?;
+    let min_outputs = u8::try_from(sapling.min_outputs).ok()?;
+    let orchard = forms.orchard.as_ref().and_then(decode_action_form)?;
+    let ironwood = forms.ironwood.as_ref().and_then(decode_action_form)?;
+    Some(BundleForms::new(
+        Padding::new(min_spends, min_outputs),
+        orchard,
+        ironwood,
+    ))
+}
+
 impl proposal::Proposal {
     /// Serializes a [`Proposal`] based upon a supported [`StandardFeeRule`] to its protobuf
     /// representation.
@@ -795,28 +853,7 @@ impl proposal::Proposal {
                         })
                         .collect(),
                     fee_required: step.balance().fee_required().into(),
-                    dummy_outputs: step.balance().dummy_outputs().map(|counts| {
-                        proposal::DummyOutputs {
-                            sapling: counts
-                                .sapling()
-                                .try_into()
-                                .expect("Sapling dummy-output count fits into u32"),
-                            #[cfg(feature = "orchard")]
-                            orchard: counts
-                                .orchard()
-                                .try_into()
-                                .expect("Orchard dummy-output count fits into u32"),
-                            #[cfg(not(feature = "orchard"))]
-                            orchard: 0,
-                            #[cfg(feature = "orchard")]
-                            ironwood: counts
-                                .ironwood()
-                                .try_into()
-                                .expect("Ironwood dummy-output count fits into u32"),
-                            #[cfg(not(feature = "orchard"))]
-                            ironwood: 0,
-                        }
-                    }),
+                    bundle_forms: Some(encode_bundle_forms(&step.bundle_forms())),
                 });
 
                 proposal::ProposalStep {
@@ -832,7 +869,7 @@ impl proposal::Proposal {
 
         let confirmations_policy = value.confirmations_policy();
         proposal::Proposal {
-            proto_version: PROPOSAL_SER_V1,
+            proto_version: PROPOSAL_SER_V2,
             fee_rule: match value.fee_rule() {
                 StandardFeeRule::Zip317 => proposal::FeeRule::Zip317,
             }
@@ -863,7 +900,7 @@ impl proposal::Proposal {
         DbT: InputSource<Error = DbError>,
     {
         match self.proto_version {
-            PROPOSAL_SER_V1 => {
+            PROPOSAL_SER_V2 => {
                 let fee_rule = match self.fee_rule() {
                     proposal::FeeRule::Zip317 => StandardFeeRule::Zip317,
                     other => {
@@ -1026,6 +1063,11 @@ impl proposal::Proposal {
                         .balance
                         .as_ref()
                         .ok_or(ProposalDecodingError::BalanceInvalid)?;
+                    let bundle_forms = proto_balance
+                        .bundle_forms
+                        .as_ref()
+                        .and_then(decode_bundle_forms)
+                        .ok_or(ProposalDecodingError::BalanceInvalid)?;
                     let balance = TransactionBalance::new(
                         proto_balance
                             .proposed_change
@@ -1088,23 +1130,9 @@ impl proposal::Proposal {
                             .collect::<Result<Vec<_>, _>>()?,
                         Zatoshis::from_u64(proto_balance.fee_required)
                             .map_err(|_| ProposalDecodingError::BalanceInvalid)?,
+                        bundle_forms,
                     )
                     .map_err(|_| ProposalDecodingError::BalanceInvalid)?;
-                    let balance = match proto_balance.dummy_outputs.as_ref() {
-                        Some(counts) => {
-                            #[cfg(feature = "orchard")]
-                            let dummy_outputs = DummyOutputCounts::new(
-                                counts.sapling as usize,
-                                counts.orchard as usize,
-                                counts.ironwood as usize,
-                            );
-                            #[cfg(not(feature = "orchard"))]
-                            let dummy_outputs = DummyOutputCounts::new(counts.sapling as usize);
-                            balance.with_dummy_outputs(dummy_outputs)
-                        }
-                        // Older proposals did not explicitly model their dummy outputs.
-                        None => balance,
-                    };
 
                     // The `anchorHeight` field's zero value is the wire sentinel for a step that
                     // carries no anchor. Only a purely transparent step may lack one: any step that
@@ -1201,9 +1229,258 @@ impl service::compact_tx_streamer_client::CompactTxStreamerClient<tonic::transpo
 
 #[cfg(test)]
 mod tests {
-    use zcash_primitives::block::BlockHash;
+    use std::collections::BTreeMap;
 
-    use super::service;
+    use assert_matches::assert_matches;
+    use proptest::prelude::*;
+    use prost::Message as _;
+    use zcash_primitives::{
+        block::BlockHash,
+        transaction::builder::{BundleForms, testing::arb_bundle_forms},
+    };
+    use zcash_protocol::{
+        consensus::{Network, NetworkUpgrade},
+        value::Zatoshis,
+    };
+    use zip321::TransactionRequest;
+
+    use super::{
+        PROPOSAL_SER_V2, ProposalDecodingError,
+        proposal::{self, ActionBundleForm, SaplingBundleForm},
+        service,
+    };
+    use crate::{
+        data_api::{
+            testing::MockWalletDb,
+            wallet::{ConfirmationsPolicy, TargetHeight},
+        },
+        fees::{
+            StandardFeeRule, TransactionBalance,
+            tests::{LOCAL_ACTIVATION, network_through},
+        },
+        proposal::Proposal,
+    };
+
+    /// The least number that exceeds the range of the minimums of a form.
+    const ABOVE_RANGE: u32 = u8::MAX as u32 + 1;
+
+    /// Returns the encoding of a proposal without inputs and outputs, whose bundles have the given
+    /// forms.
+    fn encoded_proposal(bundle_forms: BundleForms) -> proposal::Proposal {
+        let balance = TransactionBalance::new(vec![], Zatoshis::ZERO, bundle_forms).unwrap();
+        let proposal = Proposal::<_, u32>::single_step(
+            TransactionRequest::empty(),
+            BTreeMap::new(),
+            vec![],
+            None,
+            LOCAL_ACTIVATION,
+            balance,
+            StandardFeeRule::Zip317,
+            TargetHeight::from(LOCAL_ACTIVATION),
+            ConfirmationsPolicy::MIN,
+            false,
+            #[cfg(feature = "orchard")]
+            true,
+        )
+        .unwrap();
+        proposal::Proposal::from_standard_proposal(&proposal)
+    }
+
+    /// Returns the encoded balance of the only step of a proposal.
+    fn balance_mut(encoded: &mut proposal::Proposal) -> &mut proposal::TransactionBalance {
+        encoded.steps[0].balance.as_mut().unwrap()
+    }
+
+    /// Encodes a proposal, and decodes it from its bytes.
+    fn decode(
+        encoded: &proposal::Proposal,
+    ) -> Result<Proposal<StandardFeeRule, u32>, ProposalDecodingError<()>> {
+        decode_bytes(&encoded.encode_to_vec())
+    }
+
+    /// Decodes a proposal from its bytes.
+    fn decode_bytes(
+        bytes: &[u8],
+    ) -> Result<Proposal<StandardFeeRule, u32>, ProposalDecodingError<()>> {
+        let wallet = MockWalletDb::new(Network::TestNetwork);
+        proposal::Proposal::decode(bytes)
+            .expect("the bytes are those of a proposal")
+            .try_into_standard_proposal(&network_through(NetworkUpgrade::Nu6_3), &wallet)
+    }
+
+    /// A proposal in version 1 of the serialization format, without the optional fields.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct VersionOneProposal {
+        #[prost(uint32, tag = "1")]
+        proto_version: u32,
+        #[prost(enumeration = "proposal::FeeRule", tag = "2")]
+        fee_rule: i32,
+        #[prost(uint32, tag = "3")]
+        min_target_height: u32,
+        #[prost(message, repeated, tag = "4")]
+        steps: Vec<VersionOneStep>,
+    }
+
+    /// A step of a [`VersionOneProposal`] without inputs and payments.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct VersionOneStep {
+        #[prost(string, tag = "1")]
+        transaction_request: String,
+        #[prost(uint32, tag = "3")]
+        anchor_height: u32,
+        #[prost(message, optional, tag = "5")]
+        balance: Option<VersionOneBalance>,
+    }
+
+    /// The balance of a [`VersionOneStep`] without change. Version 2 reserves field 3.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct VersionOneBalance {
+        #[prost(uint64, tag = "2")]
+        fee_required: u64,
+        #[prost(message, optional, tag = "3")]
+        dummy_outputs: Option<VersionOneDummyOutputs>,
+    }
+
+    /// The number of dummy outputs in each shielded bundle, which a [`VersionOneBalance`] states.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct VersionOneDummyOutputs {
+        #[prost(uint32, tag = "1")]
+        sapling: u32,
+        #[prost(uint32, tag = "2")]
+        orchard: u32,
+        #[prost(uint32, tag = "3")]
+        ironwood: u32,
+    }
+
+    proptest! {
+        #[test]
+        fn a_version_1_proposal_with_dummy_outputs_is_refused_for_its_version(
+            fee_required in any::<u64>(),
+            [sapling, orchard, ironwood] in any::<[u32; 3]>(),
+        ) {
+            const VERSION_1: u32 = 1;
+            let dummy_outputs = VersionOneDummyOutputs { sapling, orchard, ironwood };
+            let balance = VersionOneBalance {
+                fee_required,
+                dummy_outputs: Some(dummy_outputs),
+            };
+            let step = VersionOneStep {
+                transaction_request: TransactionRequest::empty().to_uri(),
+                anchor_height: u32::from(LOCAL_ACTIVATION),
+                balance: Some(balance),
+            };
+            let encoded = VersionOneProposal {
+                proto_version: VERSION_1,
+                fee_rule: proposal::FeeRule::Zip317.into(),
+                min_target_height: u32::from(LOCAL_ACTIVATION),
+                steps: vec![step],
+            };
+            let bytes = encoded.encode_to_vec();
+
+            let result = decode_bytes(&bytes);
+
+            prop_assert!(
+                matches!(result, Err(ProposalDecodingError::VersionInvalid(VERSION_1)))
+            );
+        }
+
+        #[test]
+        fn bundle_forms_survive_the_encoding_of_a_proposal(
+            exp_forms in arb_bundle_forms(u8::MAX),
+        ) {
+            let encoded = encoded_proposal(exp_forms);
+
+            let decoded = decode(&encoded).unwrap();
+
+            prop_assert_eq!(encoded.proto_version, PROPOSAL_SER_V2);
+            prop_assert_eq!(decoded.steps().first().bundle_forms(), exp_forms);
+        }
+
+        #[test]
+        fn a_proposal_of_another_version_is_refused(
+            version in prop_oneof![Just(1), any::<u32>()]
+                .prop_filter("the version is another one", |v| *v != PROPOSAL_SER_V2),
+        ) {
+            let encoded = proposal::Proposal {
+                proto_version: version,
+                ..encoded_proposal(BundleForms::DEFAULT)
+            };
+
+            let result = decode(&encoded);
+
+            prop_assert!(
+                matches!(result, Err(ProposalDecodingError::VersionInvalid(v)) if v == version)
+            );
+        }
+
+        #[test]
+        fn a_form_with_a_minimum_above_255_is_refused(
+            forms in arb_bundle_forms(u8::MAX),
+            above_range in prop_oneof![Just(ABOVE_RANGE), ABOVE_RANGE..],
+            field in 0..4,
+        ) {
+            let mut encoded = encoded_proposal(forms);
+            let encoded_forms = balance_mut(&mut encoded).bundle_forms.as_mut().unwrap();
+            let sapling = encoded_forms.sapling.unwrap();
+            let action_form = |form: Option<ActionBundleForm>| {
+                form.map(|form| ActionBundleForm {
+                    pad_to_minimum: Some(above_range),
+                    ..form
+                })
+            };
+            match field {
+                0 => {
+                    let form = SaplingBundleForm { min_spends: above_range, ..sapling };
+                    encoded_forms.sapling = Some(form);
+                }
+                1 => {
+                    let form = SaplingBundleForm { min_outputs: above_range, ..sapling };
+                    encoded_forms.sapling = Some(form);
+                }
+                2 => encoded_forms.orchard = action_form(encoded_forms.orchard),
+                _ => encoded_forms.ironwood = action_form(encoded_forms.ironwood),
+            }
+
+            let result = decode(&encoded);
+
+            prop_assert!(matches!(result, Err(ProposalDecodingError::BalanceInvalid)));
+        }
+    }
+
+    #[test]
+    fn a_balance_without_the_form_of_every_bundle_is_refused() {
+        let encoded = encoded_proposal(BundleForms::DEFAULT);
+        let all_forms = encoded.steps[0]
+            .balance
+            .as_ref()
+            .unwrap()
+            .bundle_forms
+            .unwrap();
+        for bundle_forms in [
+            None,
+            Some(proposal::BundleForms {
+                sapling: None,
+                ..all_forms
+            }),
+            Some(proposal::BundleForms {
+                orchard: None,
+                ..all_forms
+            }),
+            Some(proposal::BundleForms {
+                ironwood: None,
+                ..all_forms
+            }),
+        ] {
+            let mut incomplete = encoded.clone();
+            balance_mut(&mut incomplete).bundle_forms = bundle_forms;
+
+            assert_matches!(
+                decode(&incomplete),
+                Err(ProposalDecodingError::BalanceInvalid),
+                "{bundle_forms:?}"
+            );
+        }
+    }
 
     /// An arbitrary block height for the tree states under test.
     const TREE_STATE_HEIGHT: u64 = 415_000;

@@ -5,11 +5,14 @@ use std::{
 };
 
 use ::transparent::bundle::OutPoint;
-use zcash_primitives::transaction::TxVersion;
-use zcash_primitives::transaction::fees::{
-    FeeRule,
-    transparent::{self, InputSize},
-    zip317 as prim_zip317,
+use zcash_primitives::transaction::{
+    TxVersion,
+    builder::{BundleForms, UnsatisfiableForm},
+    fees::{
+        FeeRule,
+        transparent::{self, InputSize},
+        zip317 as prim_zip317,
+    },
 };
 use zcash_protocol::{
     PoolType, ShieldedPool,
@@ -286,6 +289,14 @@ pub fn canonical_crossing_fee<P: consensus::Parameters>(
 /// The amount of change and fees required to make a transaction's inputs and
 /// outputs balance under a specific fee rule, as computed by a particular
 /// [`ChangeStrategy`] that is aware of that rule.
+///
+/// The fee depends on the numbers of spends, outputs and actions of the shielded bundles of the
+/// transaction, dummies included. These numbers follow from the form of each bundle. The fee of a
+/// balance is the fee of a transaction whose shielded bundles have the forms that
+/// [`TransactionBalance::bundle_forms`] returns. The code that builds the transaction must build
+/// the bundles in these forms, for example with [`Builder::new_with_forms`].
+///
+/// [`Builder::new_with_forms`]: zcash_primitives::transaction::builder::Builder::new_with_forms
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransactionBalance {
     proposed_change: Vec<ChangeValue>,
@@ -295,61 +306,28 @@ pub struct TransactionBalance {
     // cache the resulting value.
     total: Zatoshis,
 
-    // The exact number of dummy outputs in each shielded bundle this balance was costed for.
-    // `None` is retained for compatibility with callers and serialized proposals that predate
-    // explicit transaction-shape modelling.
-    dummy_outputs: Option<DummyOutputCounts>,
-}
-
-/// The number of dummy outputs in each shielded value pool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DummyOutputCounts {
-    sapling: usize,
-    #[cfg(feature = "orchard")]
-    orchard: usize,
-    #[cfg(feature = "orchard")]
-    ironwood: usize,
-}
-
-impl DummyOutputCounts {
-    /// Constructs per-pool dummy-output counts.
-    pub fn new(
-        sapling: usize,
-        #[cfg(feature = "orchard")] orchard: usize,
-        #[cfg(feature = "orchard")] ironwood: usize,
-    ) -> Self {
-        Self {
-            sapling,
-            #[cfg(feature = "orchard")]
-            orchard,
-            #[cfg(feature = "orchard")]
-            ironwood,
-        }
-    }
-
-    /// Returns the number of Sapling dummy outputs.
-    pub fn sapling(&self) -> usize {
-        self.sapling
-    }
-
-    /// Returns the number of Orchard dummy outputs.
-    #[cfg(feature = "orchard")]
-    pub fn orchard(&self) -> usize {
-        self.orchard
-    }
-
-    /// Returns the number of Ironwood dummy outputs.
-    #[cfg(feature = "orchard")]
-    pub fn ironwood(&self) -> usize {
-        self.ironwood
-    }
+    bundle_forms: BundleForms,
 }
 
 impl TransactionBalance {
     /// Constructs a new balance from its constituent parts.
+    ///
+    /// Preconditions: `fee_required` is the fee of a transaction whose shielded bundles have the
+    /// forms `bundle_forms`. The function does not check this.
+    ///
+    /// Inputs:
+    /// - `proposed_change`: the change outputs, and the ephemeral outputs, of the transaction.
+    /// - `fee_required`: the fee of the transaction with these outputs.
+    /// - `bundle_forms`: the forms of the shielded bundles that the fee was computed for.
+    ///
+    /// Outputs: the balance. Returns [`BalanceError::Overflow`] if the sum of the proposed change
+    /// and the fee is not a valid amount.
+    ///
+    /// Side effects: None.
     pub fn new(
         proposed_change: Vec<ChangeValue>,
         fee_required: Zatoshis,
+        bundle_forms: BundleForms,
     ) -> Result<Self, BalanceError> {
         let total = proposed_change
             .iter()
@@ -362,19 +340,8 @@ impl TransactionBalance {
             proposed_change,
             fee_required,
             total,
-            dummy_outputs: None,
+            bundle_forms,
         })
-    }
-
-    /// Records the exact dummy-output counts this balance was computed for.
-    pub fn with_dummy_outputs(mut self, dummy_outputs: DummyOutputCounts) -> Self {
-        self.dummy_outputs = Some(dummy_outputs);
-        self
-    }
-
-    /// Returns the exact dummy-output counts this balance was computed for, when recorded.
-    pub fn dummy_outputs(&self) -> Option<DummyOutputCounts> {
-        self.dummy_outputs
     }
 
     /// The change values proposed by the [`ChangeStrategy`] that computed this balance.
@@ -386,6 +353,11 @@ impl TransactionBalance {
     /// change outputs are added to the transaction.
     pub fn fee_required(&self) -> Zatoshis {
         self.fee_required
+    }
+
+    /// Returns the forms of the shielded bundles that [`Self::fee_required`] was computed for.
+    pub fn bundle_forms(&self) -> BundleForms {
+        self.bundle_forms
     }
 
     /// Returns the sum of the proposed change outputs and the required fee.
@@ -439,8 +411,9 @@ pub enum ChangeError<E, NoteRefT> {
     UnsupportedChangePool(PoolType),
     /// An error occurred that was specific to the change selection strategy in use.
     StrategyError(E),
-    /// The proposed bundle structure would violate bundle type construction rules.
-    BundleError(&'static str),
+    /// No bundle of the form that the fee is computed for can have the spends and outputs of the
+    /// transaction in the value pool that the wrapped error names.
+    UnsatisfiableForm(UnsatisfiableForm),
 }
 
 impl<CE: fmt::Display, N: fmt::Display> fmt::Display for ChangeError<CE, N> {
@@ -482,12 +455,7 @@ impl<CE: fmt::Display, N: fmt::Display> fmt::Display for ChangeError<CE, N> {
             ChangeError::StrategyError(err) => {
                 write!(f, "{err}")
             }
-            ChangeError::BundleError(err) => {
-                write!(
-                    f,
-                    "The proposed transaction structure violates bundle type constraints: {err}"
-                )
-            }
+            ChangeError::UnsatisfiableForm(err) => write!(f, "{err}"),
         }
     }
 }
@@ -500,6 +468,7 @@ where
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self {
             ChangeError::StrategyError(e) => Some(e),
+            ChangeError::UnsatisfiableForm(e) => Some(e),
             _ => None,
         }
     }
@@ -850,7 +819,8 @@ pub(crate) mod tests {
         },
     };
     use zcash_protocol::{
-        consensus::{Network, NetworkUpgrade, Parameters},
+        consensus::{BlockHeight, Network, NetworkUpgrade, Parameters},
+        local_consensus::LocalNetwork,
         value::Zatoshis,
     };
 
@@ -861,6 +831,16 @@ pub(crate) mod tests {
 
     #[cfg(feature = "orchard")]
     use zcash_primitives::transaction::fees::zip317::marginal_fee;
+
+    /// The height from which the network of [`network_through`] is in its one consensus branch.
+    pub(crate) const LOCAL_ACTIVATION: BlockHeight = BlockHeight::from_u32(1);
+
+    /// Returns the network on which every network upgrade through `upgrade` activates at
+    /// [`LOCAL_ACTIVATION`], and no later network upgrade activates.
+    pub(crate) fn network_through(upgrade: NetworkUpgrade) -> LocalNetwork {
+        LocalNetwork::new(&[(upgrade, LOCAL_ACTIVATION)])
+            .expect("one activation step is in activation order")
+    }
 
     /// The seed of the account of [`all_change_receivers`].
     const ALL_RECEIVERS_SEED: [u8; 32] = [0; 32];

@@ -3665,8 +3665,11 @@ fn per_index_sighashes(
     Ok(V7BundleSighashes { per_index, binding })
 }
 
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing;
+
 #[cfg(all(any(test, feature = "test-dependencies"), feature = "circuits"))]
-mod testing {
+mod mock_build {
     use core::convert::Infallible;
 
     use rand_core::{Rng, TryCryptoRng, TryRng};

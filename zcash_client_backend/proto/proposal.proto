@@ -20,12 +20,11 @@ message Proposal {
     repeated ProposalStep steps = 4;
     // The confirmations policy under which the proposal was constructed. It is used to resolve the
     // anchor for any step that spends no shielded notes (such a step defers the choice of anchor).
-    // Proposals serialized by older versions omit this field; they are interpreted using the
-    // default confirmations policy.
+    // A proposal that omits this field is interpreted using the default confirmations policy.
     ConfirmationsPolicy confirmationsPolicy = 5;
     // The transaction version header explicitly requested when the proposal was constructed.
-    // Proposals serialized by older versions, or constructed without an explicit version request,
-    // omit this field; they are built at the version implied by the target height.
+    // A proposal constructed without an explicit version request omits this field; it is built at
+    // the version implied by the target height.
     optional uint32 proposedVersion = 6;
 }
 
@@ -147,16 +146,50 @@ message TransactionBalance {
     repeated ChangeValue proposedChange = 1;
     // The fee to be paid by the proposed transaction, in zatoshis.
     uint64 feeRequired = 2;
-    // The exact number of dummy outputs in each shielded bundle. Omitted by
-    // proposals created before transaction shape was modelled explicitly.
-    DummyOutputs dummyOutputs = 3;
+    // The number of dummy outputs in each shielded bundle, in version 1 of the
+    // serialization format.
+    reserved 3;
+    reserved "dummyOutputs";
+    // The forms of the shielded bundles that the fee was computed for. The
+    // transaction must be built with these forms. Required.
+    BundleForms bundleForms = 4;
 }
 
-// Exact per-pool dummy-output counts for the proposed transaction.
-message DummyOutputs {
-    uint32 sapling = 1;
-    uint32 orchard = 2;
-    uint32 ironwood = 3;
+// The form of each shielded bundle of a transaction. Every field is required.
+//
+// A bundle has the spends and the outputs of the proposal, and the dummies and
+// the flags that its form adds to them.
+message BundleForms {
+    // The form of the Sapling bundle.
+    SaplingBundleForm sapling = 1;
+    // The form of the Orchard bundle.
+    ActionBundleForm orchard = 2;
+    // The form of the Ironwood bundle.
+    ActionBundleForm ironwood = 3;
+}
+
+// The form of a Sapling bundle. A transaction has a Sapling bundle only if the
+// proposal has a Sapling spend or output.
+message SaplingBundleForm {
+    // The minimum number of spends, at most 255. Dummy spends fill the bundle up
+    // to this number.
+    uint32 minSpends = 1;
+    // The minimum number of outputs, at most 255. Dummy outputs fill the bundle
+    // up to this number.
+    uint32 minOutputs = 2;
+}
+
+// The form of an Orchard or an Ironwood bundle.
+message ActionBundleForm {
+    // Whether the transaction has the bundle even if the proposal has no spend
+    // and no output in its value pool.
+    bool bundleRequired = 1;
+    // The minimum number of actions, at most 255. If this field is absent, the
+    // minimum is the default minimum of the Orchard protocol, which is 2.
+    optional uint32 padToMinimum = 2;
+    // Whether the actions of the bundle can create notes: the value of the
+    // `enableOutputs` flag of the bundle.
+    bool outputsEnabled = 3;
 }
 
 // A proposed change or ephemeral output. If the transparent value pool is

@@ -39,7 +39,7 @@ use super::{
 #[cfg(feature = "transparent-inputs")]
 use super::TransparentChangePolicy;
 #[cfg(feature = "orchard")]
-use {super::orchard as orchard_fees, zcash_primitives::transaction::builder::BundlePadding};
+use super::orchard as orchard_fees;
 
 /// An extension to the [`FeeRule`] trait that exposes methods required for
 /// ZIP 317 fee calculation.
@@ -209,11 +209,6 @@ where
             orchard,
             #[cfg(feature = "orchard")]
             ironwood,
-            // The Orchard bundle is always padded to the default floor. Only the Ironwood
-            // bundle's padding varies, and it is derived from the transaction's shape rather
-            // than chosen here.
-            #[cfg(feature = "orchard")]
-            BundlePadding::DEFAULT,
             anchor_height,
             zip318,
             self.change_memo.as_ref(),
@@ -370,11 +365,6 @@ where
             orchard,
             #[cfg(feature = "orchard")]
             ironwood,
-            // The Orchard bundle is always padded to the default floor. Only the Ironwood
-            // bundle's padding varies, and it is derived from the transaction's shape rather
-            // than chosen here.
-            #[cfg(feature = "orchard")]
-            BundlePadding::DEFAULT,
             anchor_height,
             zip318,
             self.change_memo.as_ref(),
@@ -389,32 +379,44 @@ mod tests {
     #![allow(deprecated)]
 
     use crate::fees::tests::all_change_receivers;
-    // `sapling_fees` is named by both the orchard and the transparent-inputs tests.
+    // The orchard and the transparent-inputs tests both name these items.
     #[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
-    use crate::fees::sapling as sapling_fees;
+    use {
+        crate::fees::{EphemeralBalance, sapling as sapling_fees},
+        ::transparent::{address::TransparentAddress, bundle::OutPoint},
+        zcash_protocol::memo::MemoBytes,
+    };
 
     #[cfg(feature = "transparent-inputs")]
     use {
-        crate::{
-            data_api::TransparentChangeKind,
-            fees::{EphemeralBalance, TransparentChangePolicy},
-        },
-        ::transparent::{
-            address::TransparentAddress,
-            builder::PqInputInfo,
-            bundle::{OutPoint, pq},
-        },
+        crate::{data_api::TransparentChangeKind, fees::TransparentChangePolicy},
+        ::transparent::{builder::PqInputInfo, bundle::pq},
         zcash_primitives::transaction::fees::zip317::MINIMUM_FEE,
-        zcash_protocol::memo::MemoBytes,
     };
 
     #[cfg(feature = "orchard")]
     use {
         crate::{
             data_api::wallet::{TargetHeight, input_selection::OrchardPayment},
-            fees::{canonical_crossing_fee, orchard as orchard_fees, tests::TestOrchardInput},
+            fees::{
+                canonical_crossing_fee, orchard as orchard_fees,
+                tests::{LOCAL_ACTIVATION, TestOrchardInput, network_through},
+            },
         },
-        zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
+        proptest::{collection::vec, option, prelude::*, sample::select},
+        zcash_primitives::transaction::{
+            builder::{ActionBundleForm, BundleContents, BundleForms, ShieldedContents},
+            fees::{
+                FeeRule as _,
+                transparent::{InputView as _, OutputView as _},
+                zip317::P2PKH_STANDARD_OUTPUT_SIZE,
+            },
+        },
+        zcash_protocol::{
+            consensus::BranchId,
+            value::COIN,
+            zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE, is_canonical_denomination},
+        },
     };
 
     #[cfg(feature = "transparent-inputs")]
@@ -606,7 +608,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -660,7 +661,6 @@ mod tests {
                     &[] as &[TestTransparentInput],
                     &[] as &[TxOut<Zatoshis>],
                     &(
-                        sapling::builder::BundleType::DEFAULT,
                         &[TestSaplingInput {
                             note_id: 0,
                             value: Zatoshis::const_from_u64(750_0000),
@@ -724,7 +724,6 @@ mod tests {
                 &[] as &[TestTransparentInput],
                 &[] as &[TxOut<Zatoshis>],
                 &(
-                    sapling::builder::BundleType::DEFAULT,
                     &[TestSaplingInput {
                         note_id: 0,
                         value: Zatoshis::const_from_u64(600_0000),
@@ -775,7 +774,6 @@ mod tests {
                 &[] as &[TestTransparentInput],
                 &[] as &[TxOut<Zatoshis>],
                 &(
-                    sapling::builder::BundleType::DEFAULT,
                     &[TestSaplingInput {
                         note_id: 0,
                         value: Zatoshis::const_from_u64(50000),
@@ -821,7 +819,6 @@ mod tests {
                 &[] as &[TestTransparentInput],
                 &[] as &[TxOut<Zatoshis>],
                 &(
-                    sapling::builder::BundleType::DEFAULT,
                     &[TestSaplingInput {
                         note_id: 0,
                         value: Zatoshis::const_from_u64(50000),
@@ -872,7 +869,6 @@ mod tests {
                 &[] as &[TestTransparentInput],
                 &[] as &[TxOut<Zatoshis>],
                 &(
-                    sapling::builder::BundleType::DEFAULT,
                     &[TestSaplingInput {
                         note_id: 0,
                         value: Zatoshis::const_from_u64(50000),
@@ -917,11 +913,8 @@ mod tests {
 
         // spend a single Sapling note that is sufficient to pay the fee
         let result = change_strategy.compute_balance(
-            &Network::TestNetwork,
-            Network::TestNetwork
-                .activation_height(NetworkUpgrade::Nu5)
-                .unwrap()
-                .into(),
+            &network_through(NetworkUpgrade::Nu6_2),
+            LOCAL_ACTIVATION.into(),
             TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
@@ -931,7 +924,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -939,7 +931,6 @@ mod tests {
                 &[] as &[Infallible],
             ),
             &(
-                ::orchard::bundle::BundleVersion::orchard_v2(),
                 &[] as &[Infallible],
                 &[OrchardPayment::new(Zatoshis::const_from_u64(30000))][..],
             ),
@@ -986,7 +977,6 @@ mod tests {
             &[] as &[TxOut<Zatoshis>],
             &sapling_fees::EmptyBundleView,
             &(
-                ::orchard::bundle::BundleVersion::orchard_v3(),
                 &[TestOrchardInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(80000),
@@ -1041,11 +1031,8 @@ mod tests {
         // The shielded views are empty: the transaction has no shielded flows, so the change
         // output the strategy proposes is the only thing that will populate one of them.
         let sapling_view = sapling_fees::EmptyBundleView;
-        let ironwood_view = (
-            ::orchard::bundle::BundleVersion::ironwood_v3(),
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
+        let orchard_view = orchard_fees::EmptyBundleView;
+        let ironwood_view = orchard_fees::EmptyBundleView;
 
         // This transaction is not one half of a ZIP 320 pair, so it has no ephemeral balance.
         let ephemeral_balance = None;
@@ -1054,34 +1041,16 @@ mod tests {
         // change output: the assertions below are about the pool it lands in, not the split.
         let wallet_meta = AccountMeta::new(None, None, None, all_change_receivers());
 
-        // The Orchard bundle version whose action-count policy applies at each height. The
-        // Orchard view is empty in both cases and so contributes no actions, but the version
-        // is what the transaction builder will be configured with.
-        let pre_nu6_3_orchard_view = (
-            ::orchard::bundle::BundleVersion::orchard_v2(),
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
-        let post_nu6_3_orchard_view = (
-            ::orchard::bundle::BundleVersion::orchard_v3(),
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
-
-        let pre_nu6_3_height: TargetHeight = Network::TestNetwork
-            .activation_height(NetworkUpgrade::Nu5)
-            .unwrap()
-            .into();
-        let post_nu6_3_height: TargetHeight = Network::TestNetwork
-            .activation_height(NetworkUpgrade::Nu6_3)
-            .unwrap()
-            .into();
+        // The consensus branches before and after NU6.3.
+        let pre_nu6_3_network = network_through(NetworkUpgrade::Nu6_2);
+        let post_nu6_3_network = network_through(NetworkUpgrade::Nu6_3);
+        let target_height = TargetHeight::from(LOCAL_ACTIVATION);
 
         // Before NU6.3, value may freely enter the Orchard pool, so the fallback is honoured
         // as given and the change is returned to Orchard.
         let pre_nu6_3_balance = change_strategy.compute_balance::<_, Infallible>(
-            &Network::TestNetwork,
-            pre_nu6_3_height,
+            &pre_nu6_3_network,
+            target_height,
             TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
@@ -1091,7 +1060,7 @@ mod tests {
             &transparent_inputs,
             &transparent_outputs,
             &sapling_view,
-            &pre_nu6_3_orchard_view,
+            &orchard_view,
             &ironwood_view,
             ephemeral_balance,
             &wallet_meta,
@@ -1111,8 +1080,8 @@ mod tests {
         // output is charged to the Ironwood bundle instead of the Orchard one, and each pads
         // to the same two-action floor.
         let post_nu6_3_balance = change_strategy.compute_balance::<_, Infallible>(
-            &Network::TestNetwork,
-            post_nu6_3_height,
+            &post_nu6_3_network,
+            target_height,
             TxVersion::V6,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
@@ -1122,7 +1091,7 @@ mod tests {
             &transparent_inputs,
             &transparent_outputs,
             &sapling_view,
-            &post_nu6_3_orchard_view,
+            &orchard_view,
             &ironwood_view,
             ephemeral_balance,
             &wallet_meta,
@@ -1136,12 +1105,12 @@ mod tests {
         );
     }
 
-    /// The change strategy records the exact dummy outputs it charged the fee against, so the
-    /// builder can reproduce that action count. A canonical crossing has no Ironwood dummy output;
-    /// a payment one zatoshi off the denomination grid has one.
+    /// The change strategy records the forms it charged the fee against, so the builder can
+    /// reproduce that action count. The Ironwood bundle of a canonical crossing has no padding;
+    /// that of a payment one zatoshi off the denomination grid has.
     #[test]
     #[cfg(feature = "orchard")]
-    fn the_change_strategy_records_the_dummy_outputs_it_costed() {
+    fn the_change_strategy_records_the_forms_it_costed() {
         let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
             Zip317FeeRule::standard(),
             None,
@@ -1153,6 +1122,7 @@ mod tests {
             AnchorRetentionInterval::ZIP_318,
         );
         let interval = AnchorBucketInterval::ZIP_318;
+        let network = network_through(NetworkUpgrade::Nu6_3);
 
         // An anchor ON the grid, as a canonical crossing requires.
         let anchor = zcash_protocol::zip318::AnchorGrid::new(
@@ -1168,32 +1138,17 @@ mod tests {
             note_id: 0,
             value: Zatoshis::const_from_u64(10_000_000),
         }];
-        let orchard_view = (
-            ::orchard::bundle::BundleVersion::orchard_v3(),
-            &orchard_inputs[..],
-            &[] as &[Infallible],
-        );
-        let sapling_view = (
-            sapling::builder::BundleType::DEFAULT,
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
+        let orchard_view = (&orchard_inputs[..], &[] as &[Infallible]);
+        let sapling_view = (&[] as &[Infallible], &[] as &[Infallible]);
 
         let recorded_for = |value: Zatoshis| {
             let ironwood_outputs = [OrchardPayment::new(value)];
-            let ironwood_view = (
-                ::orchard::bundle::BundleVersion::ironwood_v3(),
-                &[] as &[Infallible],
-                &ironwood_outputs[..],
-            );
+            let ironwood_view = (&[] as &[Infallible], &ironwood_outputs[..]);
             change_strategy
                 .compute_balance::<_, u32>(
-                    &Network::TestNetwork,
+                    &network,
                     height,
-                    TxVersion::suggested_for_height(
-                        &Network::TestNetwork,
-                        BlockHeight::from(height),
-                    ),
+                    TxVersion::suggested_for_height(&network, BlockHeight::from(height)),
                     anchor,
                     &zip318,
                     &[] as &[TestTransparentInput],
@@ -1205,16 +1160,614 @@ mod tests {
                     &all_change_receivers(),
                 )
                 .expect("the input covers the payment and its fee")
-                .dummy_outputs()
-                .expect("the change strategy records dummy outputs")
-                .ironwood()
+                .bundle_forms()
         };
 
-        assert_eq!(recorded_for(MAX_RESIDUAL_VALUE), 0);
         assert_eq!(
-            recorded_for((MAX_RESIDUAL_VALUE + Zatoshis::const_from_u64(1)).unwrap()),
-            1
+            recorded_for(MAX_RESIDUAL_VALUE).ironwood(),
+            ActionBundleForm::UNPADDED
         );
+        assert_eq!(
+            recorded_for((MAX_RESIDUAL_VALUE + Zatoshis::const_from_u64(1)).unwrap()).ironwood(),
+            ActionBundleForm::DEFAULT
+        );
+    }
+
+    /// The values that a transaction spends and pays in each pool. The coins and notes that the
+    /// transaction spends are worth more than its payments and its fee.
+    #[cfg(feature = "orchard")]
+    #[derive(Clone, Debug)]
+    struct Flows {
+        sapling_spends: Vec<Zatoshis>,
+        orchard_spends: Vec<Zatoshis>,
+        ironwood_spends: Vec<Zatoshis>,
+        sapling_payments: Vec<Zatoshis>,
+        orchard_payments: Vec<Zatoshis>,
+        ironwood_payments: Vec<Zatoshis>,
+        /// The values of P2PKH coins.
+        transparent_spends: Vec<Zatoshis>,
+        /// The values of payments to P2PKH addresses.
+        transparent_payments: Vec<Zatoshis>,
+        /// The value of the ephemeral output, if the transaction is the first one of a ZIP 320
+        /// pair.
+        ephemeral_output: Option<Zatoshis>,
+        anchor: BlockHeight,
+    }
+
+    #[cfg(feature = "orchard")]
+    impl Flows {
+        /// The flows of a transaction that spends nothing and pays nothing.
+        const NONE: Self = Flows {
+            sapling_spends: vec![],
+            orchard_spends: vec![],
+            ironwood_spends: vec![],
+            sapling_payments: vec![],
+            orchard_payments: vec![],
+            ironwood_payments: vec![],
+            transparent_spends: vec![],
+            transparent_payments: vec![],
+            ephemeral_output: None,
+            anchor: LOCAL_ACTIVATION,
+        };
+
+        /// Computes the balance of a transaction with these flows at [`LOCAL_ACTIVATION`], under
+        /// the strategy that returns a single change output.
+        fn balance(&self, network: &LocalNetwork) -> TransactionBalance {
+            let strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+                Zip317FeeRule::standard(),
+                None,
+                ShieldedPool::Orchard,
+                DustOutputPolicy::default(),
+            );
+            self.balance_under(network, &strategy, &all_change_receivers())
+        }
+
+        /// Returns the transparent inputs.
+        fn transparent_inputs(&self) -> Vec<TestTransparentInput> {
+            let coins = self.transparent_spends.iter();
+            coins
+                .map(|value| TestTransparentInput {
+                    outpoint: OutPoint::fake(),
+                    coin: p2pkh_output(*value),
+                })
+                .collect()
+        }
+
+        /// Returns the outputs that pay the transparent payments.
+        fn transparent_outputs(&self) -> Vec<TxOut<Zatoshis>> {
+            let payments = self.transparent_payments.iter();
+            payments.map(|value| p2pkh_output(*value)).collect()
+        }
+
+        /// Computes the balance of a transaction with these flows at [`LOCAL_ACTIVATION`].
+        fn balance_under<S: ChangeStrategy<Error = Zip317FeeError>>(
+            &self,
+            network: &LocalNetwork,
+            strategy: &S,
+            wallet_meta: &S::AccountMetaT,
+        ) -> TransactionBalance {
+            let sapling_inputs = self
+                .sapling_spends
+                .iter()
+                .map(|value| TestSaplingInput {
+                    note_id: 0,
+                    value: *value,
+                })
+                .collect::<Vec<_>>();
+            let action_inputs = |spends: &[Zatoshis]| {
+                spends
+                    .iter()
+                    .map(|value| TestOrchardInput {
+                        note_id: 0,
+                        value: *value,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let orchard_inputs = action_inputs(&self.orchard_spends);
+            let ironwood_inputs = action_inputs(&self.ironwood_spends);
+            strategy
+                .compute_balance::<_, u32>(
+                    network,
+                    LOCAL_ACTIVATION.into(),
+                    TxVersion::suggested_for_height(network, LOCAL_ACTIVATION),
+                    self.anchor,
+                    &PoolMigrationParams::new(
+                        zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                        AnchorRetentionInterval::ZIP_318,
+                    ),
+                    &self.transparent_inputs(),
+                    &self.transparent_outputs(),
+                    &(&sapling_inputs[..], &self.sapling_payments[..]),
+                    &(&orchard_inputs[..], &self.orchard_payments[..]),
+                    &(&ironwood_inputs[..], &self.ironwood_payments[..]),
+                    self.ephemeral_output.map(EphemeralBalance::Output),
+                    wallet_meta,
+                )
+                .expect("the spends cover the payments and the fee")
+        }
+
+        /// Returns the ZIP 317 fee of a transaction that has these flows and the outputs of
+        /// `balance`, and whose shielded bundles have the forms of `balance`.
+        fn fee_of_forms(&self, network: &LocalNetwork, balance: &TransactionBalance) -> Zatoshis {
+            let contents = |spends: &[Zatoshis], payments: &[Zatoshis], pool| {
+                let change = balance
+                    .proposed_change()
+                    .iter()
+                    .filter(|change| change.output_pool() == pool)
+                    .count();
+                BundleContents::new(spends.len(), payments.len() + change)
+            };
+            let sapling = contents(
+                &self.sapling_spends,
+                &self.sapling_payments,
+                PoolType::SAPLING,
+            );
+            let orchard = contents(
+                &self.orchard_spends,
+                &self.orchard_payments,
+                PoolType::ORCHARD,
+            );
+            let ironwood = contents(
+                &self.ironwood_spends,
+                &self.ironwood_payments,
+                PoolType::IRONWOOD,
+            );
+            let contents = ShieldedContents::EMPTY
+                .with_sapling(sapling)
+                .with_orchard(orchard)
+                .with_ironwood(ironwood);
+            let branch_id = BranchId::for_height(network, LOCAL_ACTIVATION);
+            let counts = balance
+                .bundle_forms()
+                .shielded_counts(branch_id, &contents)
+                .expect("the consensus branch supports the pools of the flows");
+            let version = TxVersion::suggested_for_height(network, LOCAL_ACTIVATION);
+            let transparent_inputs = self.transparent_inputs();
+            let input_sizes = transparent_inputs
+                .iter()
+                .map(|input| input.serialized_size(version));
+            // The ephemeral output and the transparent change pay P2PKH addresses.
+            let change_sizes = balance
+                .proposed_change()
+                .iter()
+                .filter(|change| change.output_pool() == PoolType::LEGACY_TRANSPARENT)
+                .map(|_| P2PKH_STANDARD_OUTPUT_SIZE);
+            let transparent_outputs = self.transparent_outputs();
+            let output_sizes = transparent_outputs
+                .iter()
+                .map(|output| output.serialized_size())
+                .chain(change_sizes);
+            Zip317FeeRule::standard()
+                .fee_required(
+                    network,
+                    LOCAL_ACTIVATION,
+                    input_sizes,
+                    output_sizes,
+                    counts.sapling_spends(),
+                    counts.sapling_outputs(),
+                    counts.orchard_actions(),
+                    counts.ironwood_actions(),
+                )
+                .expect("the fee of a few notes is a valid amount")
+        }
+
+        /// Returns whether the flows have the shape of a ZIP 318 migration transfer, for some
+        /// change.
+        fn can_be_canonical_crossing(&self) -> bool {
+            self.orchard_spends.len() == 1
+                && self.ironwood_spends.is_empty()
+                && matches!(self.ironwood_payments[..], [v] if is_canonical_denomination(v))
+                && self.ephemeral_output.is_none()
+                && anchor_grid().is_boundary(self.anchor)
+        }
+    }
+
+    /// Returns an output of the given value to a P2PKH address.
+    #[cfg(feature = "orchard")]
+    fn p2pkh_output(value: Zatoshis) -> TxOut<Zatoshis> {
+        let address = TransparentAddress::PublicKeyHash([0; 20]);
+        TxOut::new(value, address.script().into())
+    }
+
+    /// Returns the grid of anchors of ZIP 318 migration transfers.
+    #[cfg(feature = "orchard")]
+    fn anchor_grid() -> zcash_protocol::zip318::AnchorGrid {
+        zcash_protocol::zip318::AnchorGrid::new(
+            AnchorBucketInterval::ZIP_318,
+            zcash_protocol::zip318::BlockSpacing::UNIFORM,
+        )
+    }
+
+    /// Generates an anchor height, often on the grid of ZIP 318.
+    #[cfg(feature = "orchard")]
+    fn arb_anchor() -> impl Strategy<Value = BlockHeight> {
+        const MAX_ANCHOR: u32 = 1_000_000;
+        let arb_height = (1_000..MAX_ANCHOR).prop_map(BlockHeight::from_u32);
+        (arb_height, any::<bool>()).prop_map(|(height, on_grid)| {
+            if on_grid {
+                anchor_grid().boundary_at_or_below(height)
+            } else {
+                height
+            }
+        })
+    }
+
+    /// Generates payments of a pool, often of one canonical denomination of ZIP 318.
+    #[cfg(feature = "orchard")]
+    fn arb_payments() -> impl Strategy<Value = Vec<Zatoshis>> {
+        let canonical = select(vec![
+            MAX_RESIDUAL_VALUE,
+            (MAX_RESIDUAL_VALUE * 2u64).unwrap(),
+        ]);
+        let arb_value = (1..=COIN / 10).prop_map(Zatoshis::const_from_u64);
+        prop_oneof![
+            canonical.prop_map(|value| vec![value]),
+            vec(arb_value, 0..3),
+        ]
+    }
+
+    /// Generates a value below the marginal fee before NU7, which is the default dust threshold.
+    #[cfg(feature = "orchard")]
+    fn arb_dust() -> impl Strategy<Value = Zatoshis> {
+        let network = network_through(NetworkUpgrade::Nu6_3);
+        let threshold = marginal_fee(&network, LOCAL_ACTIVATION);
+        (1..u64::from(threshold)).prop_map(Zatoshis::const_from_u64)
+    }
+
+    /// Generates the value of an ephemeral output, if there is one.
+    #[cfg(feature = "orchard")]
+    fn arb_ephemeral_output() -> impl Strategy<Value = Option<Zatoshis>> {
+        let arb_value = (1..=COIN / 10).prop_map(Zatoshis::const_from_u64);
+        // Without the feature, a transaction cannot have an ephemeral output.
+        option::of(arb_value)
+            .prop_map(|value| value.filter(|_| cfg!(feature = "transparent-inputs")))
+    }
+
+    /// Generates the spends of a pool. One coin or note is worth more than all payments and the
+    /// fee.
+    #[cfg(feature = "orchard")]
+    fn arb_spends() -> impl Strategy<Value = Vec<Zatoshis>> {
+        let arb_value = (COIN..10 * COIN).prop_map(Zatoshis::const_from_u64);
+        vec(arb_value, 0..3)
+    }
+
+    /// Generates flows for [`network_through`] the given upgrade, NU6.2 or NU6.3. A payment to an
+    /// Orchard receiver is in the Ironwood pool from NU6.3, and in the Orchard pool before.
+    #[cfg(feature = "orchard")]
+    fn arb_flows(upgrade: NetworkUpgrade) -> impl Strategy<Value = Flows> {
+        let ironwood_active = upgrade == NetworkUpgrade::Nu6_3;
+        (
+            [arb_spends(), arb_spends(), arb_spends()],
+            [arb_payments(), arb_payments()],
+            (arb_spends(), arb_payments(), arb_ephemeral_output()),
+            arb_anchor(),
+        )
+            .prop_filter("the transaction has an input", move |flows| {
+                let ([sapling, orchard, ironwood], _, (transparent, _, _), _) = flows;
+                !sapling.is_empty()
+                    || !orchard.is_empty()
+                    || !transparent.is_empty()
+                    || (ironwood_active && !ironwood.is_empty())
+            })
+            .prop_map(move |(spends, payments, transparent, anchor)| {
+                let (transparent_spends, transparent_payments, ephemeral_output) = transparent;
+                let [sapling_spends, orchard_spends, ironwood_spends] = spends;
+                let [sapling_payments, action_payments] = payments;
+                let (orchard_payments, ironwood_payments) = if ironwood_active {
+                    (vec![], action_payments)
+                } else {
+                    (action_payments, vec![])
+                };
+                Flows {
+                    sapling_spends,
+                    orchard_spends,
+                    ironwood_spends: if ironwood_active {
+                        ironwood_spends
+                    } else {
+                        vec![]
+                    },
+                    sapling_payments,
+                    orchard_payments,
+                    ironwood_payments,
+                    transparent_spends,
+                    transparent_payments,
+                    ephemeral_output,
+                    anchor,
+                }
+            })
+    }
+
+    /// Generates the flows of a canonical crossing.
+    #[cfg(feature = "orchard")]
+    fn arb_canonical_crossing() -> impl Strategy<Value = Flows> {
+        let arb_denomination = (1..=3u64, 0..=2u32).prop_map(|(significand, exponent)| {
+            // The significands of the denominations are 1, 2 and 5.
+            let significand = if significand == 3 { 5 } else { significand };
+            (MAX_RESIDUAL_VALUE * (significand * 10u64.pow(exponent))).unwrap()
+        });
+        // The note is worth more than the largest payment and the fee.
+        let arb_note_value = (6 * COIN..100 * COIN).prop_map(Zatoshis::const_from_u64);
+        (arb_note_value, arb_denomination, arb_anchor()).prop_map(|(note, payment, height)| Flows {
+            orchard_spends: vec![note],
+            ironwood_payments: vec![payment],
+            anchor: anchor_grid().boundary_at_or_below(height),
+            ..Flows::NONE
+        })
+    }
+
+    /// Generates the flows of a canonical crossing, and an ephemeral output beside them.
+    #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+    fn arb_crossing_with_ephemeral_output() -> impl Strategy<Value = Flows> {
+        let arb_value = (1..=COIN / 10).prop_map(Zatoshis::const_from_u64);
+        (arb_canonical_crossing(), arb_value).prop_map(|(crossing, value)| Flows {
+            ephemeral_output: Some(value),
+            ..crossing
+        })
+    }
+
+    /// Generates a network before or from NU6.3, and flows at [`LOCAL_ACTIVATION`] on it. The flows
+    /// are often those of a canonical crossing, or those of a canonical crossing and an ephemeral
+    /// output.
+    #[cfg(feature = "orchard")]
+    fn arb_network_and_flows() -> impl Strategy<Value = (LocalNetwork, Flows)> {
+        let nu6_2 = network_through(NetworkUpgrade::Nu6_2);
+        let nu6_3 = network_through(NetworkUpgrade::Nu6_3);
+        let arb_nu6_3_flows = prop_oneof![
+            2 => arb_flows(NetworkUpgrade::Nu6_3),
+            1 => arb_canonical_crossing(),
+        ];
+        #[cfg(feature = "transparent-inputs")]
+        let arb_nu6_3_flows = prop_oneof![
+            3 => arb_nu6_3_flows,
+            1 => arb_crossing_with_ephemeral_output(),
+        ];
+        prop_oneof![
+            (Just(nu6_2), arb_flows(NetworkUpgrade::Nu6_2)),
+            (Just(nu6_3), arb_nu6_3_flows),
+        ]
+    }
+
+    #[cfg(feature = "orchard")]
+    proptest! {
+        #[test]
+        fn the_fee_is_the_fee_of_the_recorded_forms(
+            (network, flows) in arb_network_and_flows(),
+        ) {
+            let balance = flows.balance(&network);
+            let exp_fee = flows.fee_of_forms(&network, &balance);
+
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+        }
+
+        /// The change is above the dust threshold, and the strategy splits it into at most the
+        /// target number of outputs.
+        #[test]
+        fn the_fee_of_split_change_is_the_fee_of_the_recorded_forms(
+            (network, flows) in arb_network_and_flows(),
+            target_count in 1..6usize,
+            min_output_value in (1..10 * COIN).prop_map(Zatoshis::const_from_u64),
+            note_count in option::of(0..6usize),
+            has_memo in any::<bool>(),
+            returns_transparent_change in any::<bool>(),
+        ) {
+            let strategy = MultiOutputChangeStrategy::<_, MockWalletDb>::new(
+                Zip317FeeRule::standard(),
+                has_memo.then(MemoBytes::empty),
+                ShieldedPool::Orchard,
+                DustOutputPolicy::default(),
+                SplitPolicy::with_min_output_value(
+                    NonZeroUsize::new(target_count).unwrap(),
+                    min_output_value,
+                ),
+            );
+            #[cfg(feature = "transparent-inputs")]
+            let strategy = if returns_transparent_change {
+                let policy = TransparentChangePolicy::TransparentChangeFromTransparentInputs;
+                strategy.with_transparent_change_policy(policy)
+            } else {
+                strategy
+            };
+            #[cfg(not(feature = "transparent-inputs"))]
+            let _ = returns_transparent_change;
+            let notes = note_count.map(|count| PoolMeta::new(count, Zatoshis::ZERO));
+            let wallet_meta = AccountMeta::new(notes, None, None, all_change_receivers());
+
+            let balance = flows.balance_under(&network, &strategy, &wallet_meta);
+            let exp_fee = flows.fee_of_forms(&network, &balance);
+
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+        }
+
+        /// The change is zero, or dust.
+        #[test]
+        fn the_fee_with_dust_change_is_the_fee_of_the_recorded_forms(
+            payment in (1..=COIN).prop_map(Zatoshis::const_from_u64),
+            change in prop_oneof![Just(Zatoshis::ZERO), arb_dust()],
+        ) {
+            let network = network_through(NetworkUpgrade::Nu6_3);
+            // One Sapling spend, and the outputs of the payment and of the change.
+            let exp_fee = minimum_fee(&network, LOCAL_ACTIVATION);
+            let note_value = (payment + exp_fee).and_then(|value| value + change).unwrap();
+            let flows = Flows {
+                sapling_spends: vec![note_value],
+                sapling_payments: vec![payment],
+                ..Flows::NONE
+            };
+            let strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+                Zip317FeeRule::standard(),
+                None,
+                ShieldedPool::Orchard,
+                DustOutputPolicy::new(DustAction::AllowDustChange, None),
+            );
+
+            let balance = flows.balance_under(&network, &strategy, &all_change_receivers());
+
+            prop_assert_eq!(balance.proposed_change(), [ChangeValue::sapling(change, None)]);
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+            prop_assert_eq!(flows.fee_of_forms(&network, &balance), exp_fee);
+        }
+
+        #[cfg(feature = "transparent-inputs")]
+        #[test]
+        fn the_fee_without_change_is_the_fee_of_the_recorded_forms(
+            payment in (1..=COIN).prop_map(Zatoshis::const_from_u64),
+        ) {
+            let network = network_through(NetworkUpgrade::Nu6_3);
+            // One transparent input, and the output of the payment.
+            let exp_fee = minimum_fee(&network, LOCAL_ACTIVATION);
+            let flows = Flows {
+                transparent_spends: vec![(payment + exp_fee).unwrap()],
+                transparent_payments: vec![payment],
+                ..Flows::NONE
+            };
+
+            let balance = flows.balance(&network);
+
+            prop_assert!(balance.proposed_change().is_empty());
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+            prop_assert_eq!(flows.fee_of_forms(&network, &balance), exp_fee);
+        }
+
+        /// A ZIP 318 migration transfer has no transparent output.
+        #[cfg(feature = "transparent-inputs")]
+        #[test]
+        fn a_canonical_crossing_with_an_ephemeral_output_pays_for_the_default_forms(
+            flows in arb_crossing_with_ephemeral_output(),
+        ) {
+            let network = network_through(NetworkUpgrade::Nu6_3);
+            // The bundles of the Orchard spend and its change, and of the Ironwood payment.
+            let exp_counts = BundleForms::DEFAULT
+                .shielded_counts(
+                    BranchId::Nu6_3,
+                    &ShieldedContents::EMPTY
+                        .with_orchard(BundleContents::new(1, 1))
+                        .with_ironwood(BundleContents::new(0, 1)),
+                )
+                .unwrap();
+            let exp_fee = Zip317FeeRule::standard()
+                .fee_required(
+                    &network,
+                    LOCAL_ACTIVATION,
+                    [],
+                    [P2PKH_STANDARD_OUTPUT_SIZE],
+                    exp_counts.sapling_spends(),
+                    exp_counts.sapling_outputs(),
+                    exp_counts.orchard_actions(),
+                    exp_counts.ironwood_actions(),
+                )
+                .unwrap();
+
+            let balance = flows.balance(&network);
+
+            prop_assert_eq!(balance.bundle_forms(), BundleForms::DEFAULT);
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+        }
+
+        #[test]
+        fn a_transaction_that_is_not_a_canonical_crossing_records_the_default_forms(
+            (network, flows) in arb_network_and_flows()
+                .prop_filter("the flows are not those of a canonical crossing", |(_, flows)| {
+                    !flows.can_be_canonical_crossing()
+                }),
+        ) {
+            let balance = flows.balance(&network);
+
+            prop_assert_eq!(balance.bundle_forms(), BundleForms::DEFAULT);
+        }
+
+        #[test]
+        fn a_canonical_crossing_records_an_ironwood_bundle_without_padding(
+            flows in arb_canonical_crossing(),
+        ) {
+            let network = network_through(NetworkUpgrade::Nu6_3);
+            let exp_forms = BundleForms::new(
+                BundleForms::DEFAULT.sapling(),
+                ActionBundleForm::DEFAULT,
+                ActionBundleForm::UNPADDED,
+            );
+            let exp_fee = canonical_crossing_fee(&network, LOCAL_ACTIVATION).unwrap();
+
+            let balance = flows.balance(&network);
+
+            prop_assert_eq!(balance.bundle_forms(), exp_forms);
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+            prop_assert_eq!(flows.fee_of_forms(&network, &balance), exp_fee);
+        }
+    }
+
+    /// If the strategy drops its change outputs as dust and adds their value to the fee, the balance
+    /// records the forms that the fee was computed from: those of the transaction with the change
+    /// outputs. Without these outputs, the flows of this test are those of a canonical crossing. With
+    /// them, they are not, and the forms are the default forms.
+    ///
+    /// A proposal with this balance cannot be built, because the transaction builder accepts no fee
+    /// above the fee of the fee rule. The test is only about the pairing of the fee and the forms.
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn change_dropped_as_dust_leaves_the_forms_that_the_fee_was_computed_from() {
+        /// The value of the payment, a canonical denomination of ZIP 318.
+        const PAYMENT: Zatoshis = MAX_RESIDUAL_VALUE;
+        /// The value of the spent note above the payment: enough for the fee with the change
+        /// outputs, and for change below the dust threshold.
+        const SURPLUS: Zatoshis = Zatoshis::const_from_u64(27_000);
+        /// The number of change outputs that the split policy asks for.
+        const TARGET_CHANGE_OUTPUTS: usize = 2;
+        /// The least value of a change output that the split policy allows, below the dust.
+        const MIN_SPLIT_VALUE: Zatoshis = Zatoshis::const_from_u64(100);
+        /// The height from which the test takes an anchor on the grid of ZIP 318.
+        const ANCHOR_REFERENCE: BlockHeight = BlockHeight::from_u32(500_000);
+
+        let network = network_through(NetworkUpgrade::Nu6_3);
+        let flows = Flows {
+            orchard_spends: vec![(PAYMENT + SURPLUS).unwrap()],
+            ironwood_payments: vec![PAYMENT],
+            anchor: anchor_grid().boundary_at_or_below(ANCHOR_REFERENCE),
+            ..Flows::NONE
+        };
+        assert!(flows.can_be_canonical_crossing());
+        let strategy = MultiOutputChangeStrategy::<_, MockWalletDb>::new(
+            Zip317FeeRule::standard(),
+            None,
+            ShieldedPool::Orchard,
+            DustOutputPolicy::new(DustAction::AddDustToFee, None),
+            SplitPolicy::with_min_output_value(
+                NonZeroUsize::new(TARGET_CHANGE_OUTPUTS).unwrap(),
+                MIN_SPLIT_VALUE,
+            ),
+        );
+        let no_notes = || Some(PoolMeta::new(0, Zatoshis::ZERO));
+        let wallet_meta =
+            AccountMeta::new(no_notes(), no_notes(), no_notes(), all_change_receivers());
+        // The bundles of the transaction with the change outputs, in the default forms.
+        let orchard = BundleContents::new(flows.orchard_spends.len(), TARGET_CHANGE_OUTPUTS);
+        let ironwood = BundleContents::new(0, flows.ironwood_payments.len());
+        let contents = ShieldedContents::EMPTY
+            .with_orchard(orchard)
+            .with_ironwood(ironwood);
+        let counts = BundleForms::DEFAULT
+            .shielded_counts(BranchId::Nu6_3, &contents)
+            .unwrap();
+        let fee_with_change = Zip317FeeRule::standard()
+            .fee_required(
+                &network,
+                LOCAL_ACTIVATION,
+                [],
+                [],
+                counts.sapling_spends(),
+                counts.sapling_outputs(),
+                counts.orchard_actions(),
+                counts.ironwood_actions(),
+            )
+            .unwrap();
+        let dust = (SURPLUS - fee_with_change).unwrap();
+        assert!(dust.is_positive() && dust < marginal_fee(&network, LOCAL_ACTIVATION));
+        let exp_fee = (fee_with_change + dust).unwrap();
+
+        let balance = flows.balance_under(&network, &strategy, &wallet_meta);
+
+        assert!(balance.proposed_change().is_empty());
+        assert_eq!(balance.bundle_forms(), BundleForms::DEFAULT);
+        assert_eq!(balance.fee_required(), exp_fee);
     }
 
     /// A canonical crossing whose note leaves dust over the canonical fee in effect at the target
@@ -1232,17 +1785,9 @@ mod tests {
             zcash_protocol::zip318::BlockSpacing::UNIFORM,
             AnchorRetentionInterval::ZIP_318,
         );
-        let sapling_view = (
-            sapling::builder::BundleType::DEFAULT,
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
+        let sapling_view = (&[] as &[Infallible], &[] as &[Infallible]);
         let ironwood_outputs = [OrchardPayment::new(MAX_RESIDUAL_VALUE)];
-        let ironwood_view = (
-            ::orchard::bundle::BundleVersion::ironwood_v3(),
-            &[] as &[Infallible],
-            &ironwood_outputs[..],
-        );
+        let ironwood_view = (&[] as &[Infallible], &ironwood_outputs[..]);
         let strategy = |dust_output_policy| {
             SingleOutputChangeStrategy::<_, MockWalletDb>::new(
                 Zip317FeeRule::standard(),
@@ -1267,11 +1812,7 @@ mod tests {
                     .and_then(|v| v + DUST_CHANGE)
                     .unwrap(),
             }];
-            let orchard_view = (
-                ::orchard::bundle::BundleVersion::orchard_v3(),
-                &orchard_inputs[..],
-                &[] as &[Infallible],
-            );
+            let orchard_view = (&orchard_inputs[..], &[] as &[Infallible]);
             let balance_under = |dust_output_policy| {
                 strategy(dust_output_policy).compute_balance::<_, u32>(
                     &net,
@@ -1299,7 +1840,7 @@ mod tests {
                 Ok(balance) if
                     balance.proposed_change() == [ChangeValue::orchard(DUST_CHANGE, None)] &&
                     balance.fee_required() == canonical_fee &&
-                    balance.dummy_outputs().is_some_and(|d| d.ironwood() == 0),
+                    balance.bundle_forms().ironwood() == ActionBundleForm::UNPADDED,
                 "at {target_height:?} the crossing should stay canonical with dust change",
             );
         }
@@ -1311,7 +1852,8 @@ mod tests {
         // V6 transactions carry a separate Ironwood bundle, so a populated
         // Ironwood view must contribute its own actions to the fee rather than
         // being treated as zero. Compare two otherwise-identical balances that
-        // differ only by the presence of an Ironwood output.
+        // differ only by the presence of an Ironwood output. Each spends more Orchard value than
+        // its change, so the change stays in the Orchard pool.
         let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
             Zip317FeeRule::standard(),
             None,
@@ -1319,31 +1861,25 @@ mod tests {
             DustOutputPolicy::default(),
         );
 
-        let height = Network::TestNetwork
-            .activation_height(NetworkUpgrade::Nu5)
-            .unwrap()
-            .into();
+        let network = network_through(NetworkUpgrade::Nu6_3);
+        let height = TargetHeight::from(LOCAL_ACTIVATION);
         let sapling_inputs = [TestSaplingInput {
             note_id: 0,
+            value: Zatoshis::const_from_u64(10000),
+        }];
+        let orchard_inputs = [TestOrchardInput {
+            note_id: 1,
             value: Zatoshis::const_from_u64(100000),
         }];
-        let orchard_outputs = [OrchardPayment::new(Zatoshis::const_from_u64(30000))];
-        let sapling_view = (
-            sapling::builder::BundleType::DEFAULT,
-            &sapling_inputs[..],
-            &[] as &[Infallible],
-        );
-        let orchard_view = (
-            ::orchard::bundle::BundleVersion::orchard_v2(),
-            &[] as &[Infallible],
-            &orchard_outputs[..],
-        );
+        let ironwood_outputs = [OrchardPayment::new(Zatoshis::const_from_u64(30000))];
+        let sapling_view = (&sapling_inputs[..], &[] as &[Infallible]);
+        let orchard_view = (&orchard_inputs[..], &[] as &[Infallible]);
 
         let without_ironwood = change_strategy
             .compute_balance(
-                &Network::TestNetwork,
+                &network,
                 height,
-                TxVersion::suggested_for_height(&Network::TestNetwork, BlockHeight::from(height)),
+                TxVersion::suggested_for_height(&network, BlockHeight::from(height)),
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1361,9 +1897,9 @@ mod tests {
 
         let with_ironwood = change_strategy
             .compute_balance(
-                &Network::TestNetwork,
+                &network,
                 height,
-                TxVersion::suggested_for_height(&Network::TestNetwork, BlockHeight::from(height)),
+                TxVersion::suggested_for_height(&network, BlockHeight::from(height)),
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1373,18 +1909,26 @@ mod tests {
                 &[] as &[TxOut<Zatoshis>],
                 &sapling_view,
                 &orchard_view,
-                &(
-                    ::orchard::bundle::BundleVersion::ironwood_v3(),
-                    &[] as &[Infallible],
-                    &orchard_outputs[..],
-                ),
+                &(&[] as &[Infallible], &ironwood_outputs[..]),
                 None,
                 &all_change_receivers(),
             )
             .unwrap();
 
-        // ZIP 317 floors each shielded bundle that is used at 2 actions. Without
-        // an Ironwood bundle: sapling (2) + orchard (2 outputs) = 4 actions; with
+        // The change of both balances is one Orchard output, so the numbers of actions of the two
+        // transactions differ only in the Ironwood bundle.
+        let change_pools = |balance: &TransactionBalance| {
+            balance
+                .proposed_change()
+                .iter()
+                .map(|change| change.output_pool())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(change_pools(&without_ironwood), [PoolType::ORCHARD]);
+        assert_eq!(change_pools(&with_ironwood), [PoolType::ORCHARD]);
+
+        // With default padding, each shielded bundle in use has at least 2 logical actions.
+        // Without an Ironwood bundle: sapling (2) + orchard (spend + change) = 4 actions; with
         // an Ironwood output: + ironwood (2) = 6 actions. At 5000 zat/action that
         // is 20000 vs 30000.
         assert_eq!(
@@ -1437,7 +1981,6 @@ mod tests {
                 Script::default(),
             )],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -1655,11 +2198,7 @@ mod tests {
                     ),
                 }],
                 &[] as &[TxOut<Zatoshis>],
-                &(
-                    sapling::builder::BundleType::DEFAULT,
-                    sapling_inputs,
-                    &[SaplingPayment::new(payment_value)][..],
-                ),
+                &(sapling_inputs, &[SaplingPayment::new(payment_value)][..]),
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
@@ -1835,7 +2374,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -2127,7 +2665,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[
                     TestSaplingInput {
                         note_id: 0,
@@ -2182,7 +2719,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[
                     TestSaplingInput {
                         note_id: 0,
@@ -2255,11 +2791,7 @@ mod tests {
             ),
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
-            &(
-                sapling::builder::BundleType::DEFAULT,
-                &inputs[..],
-                &[SaplingPayment::new(payment)][..],
-            ),
+            &(&inputs[..], &[SaplingPayment::new(payment)][..]),
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
@@ -2468,11 +3000,8 @@ mod tests {
         // The account has no Orchard key, so the change from paying an Orchard recipient
         // goes to the Sapling pool that the transaction spends from.
         let result = change_strategy.compute_balance(
-            &Network::TestNetwork,
-            Network::TestNetwork
-                .activation_height(NetworkUpgrade::Nu5)
-                .unwrap()
-                .into(),
+            &network_through(NetworkUpgrade::Nu6_2),
+            LOCAL_ACTIVATION.into(),
             TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
@@ -2482,7 +3011,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -2490,7 +3018,6 @@ mod tests {
                 &[] as &[Infallible],
             ),
             &(
-                ::orchard::bundle::BundleVersion::orchard_v2(),
                 &[] as &[Infallible],
                 &[OrchardPayment::new(Zatoshis::const_from_u64(30000))][..],
             ),
@@ -2537,7 +3064,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),

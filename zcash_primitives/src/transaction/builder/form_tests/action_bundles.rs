@@ -92,7 +92,7 @@ proptest! {
     fn a_builder_builds_a_withdrawal_with_outputs_disabled(
         wallet in arb_wallet(),
         spends in 1..=MAX_SPENDS,
-        padding in arb_action_padding(MAX_PADDING),
+        padding in arb_bundle_padding(MAX_PADDING),
         recipient in arb_transparent_addr(),
     ) {
         let before_nu6_3 = (activation(NetworkUpgrade::Nu6_3) - 1, &[TxVersion::V5][..]);

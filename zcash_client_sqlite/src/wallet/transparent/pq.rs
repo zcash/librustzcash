@@ -1512,6 +1512,7 @@ mod tests {
             data_api::wallet::extract_and_store_transaction_from_pczt,
             fees::{ChangeValue, TransactionBalance},
         },
+        zcash_primitives::transaction::builder::BundleForms,
         zcash_protocol::constants::V7_TX_VERSION,
     };
 
@@ -6338,9 +6339,12 @@ mod tests {
         let target = next_height(state);
         let fee = zip317::minimum_fee(state.network(), target.into());
         let exp_change = (value - fee).unwrap();
-        let balance =
-            TransactionBalance::new(vec![ChangeValue::zip273_pq_transparent(exp_change)], fee)
-                .unwrap();
+        let balance = TransactionBalance::new(
+            vec![ChangeValue::zip273_pq_transparent(exp_change)],
+            fee,
+            BundleForms::DEFAULT,
+        )
+        .unwrap();
         let proposal = Proposal::single_step(
             TransactionRequest::empty(),
             Default::default(),
