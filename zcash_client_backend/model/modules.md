@@ -79,18 +79,18 @@ The root module, which imports the model modules:
 `RequestCheckOrder`, `AttemptsSearch`, `RequestSearch`, `SearchOrder`, `SearchRecord`, `Request`,
 `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`,
 `FailureValues`, `ReasonChoice`, `Proposal`, `ProposalOutcome`, `FailureReport`, `ReportEntries`,
-`ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`,
-`ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`,
-`FurtherInputs`, `ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`,
-`FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`,
-`SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`,
-`TransparentOutputs`, `NoChangeProposal`, `StrategyReport`, `WholeSurplus`, `ResidualOutput`,
-`AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`,
-`ChoiceOrder`, `ChoiceWork`, `AllFundsLists`, `AllFundsSelection`, `AllFundsFirstGreatest`,
-`AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`,
-`EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`,
-`AllFundsEverythingFacts`, `AllFundsSplit`, `AllFundsFreeInputs`, `AllFundsFinal`,
-`EphemeralRequest` and `AllFundsWork`.
+`ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `FurtherAttemptFacts`,
+`FurtherAttemptSearch`, `RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`,
+`UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherInputs`, `ClassInputs`,
+`FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputSound`, `FreeInputFee`,
+`FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`,
+`StrategyRequest`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs`, `NoChangeProposal`,
+`StrategyReport`, `WholeSurplus`, `ResidualOutput`, `AllFundsRequest`, `AllFundsPaths`,
+`AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`, `ChoiceOrder`, `ChoiceWork`,
+`AllFundsLists`, `AllFundsSelection`, `AllFundsFirstGreatest`, `AllFundsView`, `AllFundsRange`,
+`AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`, `EverythingReports`, `AllFundsReasons`,
+`AllFundsMaxSpendable`, `AllFundsEverything`, `AllFundsEverythingFacts`, `AllFundsSplit`,
+`AllFundsFreeInputs`, `AllFundsFinal`, `EphemeralRequest` and `AllFundsWork`.
 
 </details>
 
@@ -2085,7 +2085,8 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
   (`SearchContext.searchFrom`, `SearchContext.searchedFrom`); their value for each first attempt
   (`SearchContext.searchFrom_nil` and the lemmas after it) and for a list whose first attempts have
   no result (`SearchContext.searchFrom_append_of_noResult`,
-  `SearchContext.searchedFrom_append_of_noResult`).
+  `SearchContext.searchedFrom_append_of_noResult`) or have one
+  (`SearchContext.searchFrom_append_of_ne`).
 - The three outcomes (`SearchContext.searchFrom_outcome_cases`,
   `SearchContext.searchFrom_outcome_eq_result_iff`, `SearchContext.searchFrom_outcome_eq_error_iff`,
   `SearchContext.searchFrom_outcome_eq_noResult_iff`, `SearchContext.searchFrom_result`,
@@ -2447,6 +2448,30 @@ the conditions for a value of the search and for each error of a request
   `SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls`).
 - The report "closed value pool", for lists that agree with the view and a valid size estimate
   (`SearchContext.ClosedReportFacts`, `SearchContext.runRequestReport_closedValuePool_facts`).
+
+### [`InputSelection/FurtherAttemptFacts.lean`](InputSelection/FurtherAttemptFacts.lean)
+
+- No value in the other input classes for a selection of the notes of one value pool alone
+  (`Selection.sumClassesExcept_totals_eq_zero`).
+- When an ordinary attempt has the notes of one value pool alone
+  (`SearchContext.exists_ordinaryAttempt_single_iff`), and the attempt with them in the list of the
+  search (`SearchContext.further_mem_attempts`).
+- A note in each selection that passes rule V3 with its change in a value pool in the first stage of
+  closure (`SearchContext.notes_ne_nil_of_ruleV3`).
+- Rule V2 for a selection of these notes with the change in their value pool
+  (`SearchContext.ruleV2Holds_further_iff`), and the error "closed pool deposit" in a call for them
+  (`SearchContext.total_add_modeFee_eq_zero_of_closedPoolDeposit`).
+- The third condition of a further attempt for the lists of a change strategy
+  (`SearchContext.exists_mem_listedModes_withStrategy_iff`).
+
+### [`InputSelection/FurtherAttemptSearch.lean`](InputSelection/FurtherAttemptSearch.lean)
+
+- The search of a request that ends within the ordinary attempts of a group
+  (`SearchContext.search_eq_searchFrom_ordinaryAttempts`).
+- Completeness for the notes of one value pool in the first stage of closure
+  (`SearchContext.further_mem_attempts_of_sufficient`,
+  `SearchContext.runRequest_ne_noResult_of_further`), and the preferred lock class alone in the
+  attempt of a result (`SearchContext.both_eq_false_of_further`).
 
 ### [`InputSelection/ReportDust.lean`](InputSelection/ReportDust.lean)
 
@@ -4592,6 +4617,15 @@ sufficient count of the family by value with the outputs and without them.
   pool order (`orchardChangeNotes`, `threePoolView`).
 - A further attempt of the first group before an attempt of the second group that would pay
   (`twoGroups`).
+
+#### [`InputSelection/Examples/FurtherAttemptFactCases.lean`](InputSelection/Examples/FurtherAttemptFactCases.lean)
+
+- A set of transparent outputs that pays before the further attempt of its group
+  (`postQuantumPayment`), and the search over the ordinary attempts of the first group.
+- A group whose ordinary attempt has the notes of one value pool alone (`notesAlone`).
+- The third and the fourth condition of a further attempt, from the theorems.
+- Rule V2 and the error "closed pool deposit" in a further attempt.
+- Completeness for the notes of one value pool alone, and the preferred lock class alone.
 
 #### [`InputSelection/Examples/OutputReportCases.lean`](InputSelection/Examples/OutputReportCases.lean)
 

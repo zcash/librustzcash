@@ -226,6 +226,8 @@ explains the hypotheses that many of these theorems have.
 | The rule of the closure state of every value pool holds for the transaction of a result, under the guarantees and for lists that agree with the view. | `SearchContext.runRequest_result_closureRules` | [`RequestSound.lean`](InputSelection/RequestSound.lean) |
 | Let some attempt of the request have a selection with a note in each source value pool, sufficient and within the limits in a change mode that is not a split. The change mode must be a lower-bound mode when the attempt has two or more source value pools. Then the function for a request returns a result or an error that ends the search. The request must pass its checks, and the first three shared hypotheses and the guarantees must hold. | `SearchContext.runRequest_ne_noResult` | [`RequestComplete.lean`](InputSelection/RequestComplete.lean) |
 | Under the same hypotheses, the function returns a result when the checked mode fee is also present at the caps, for every attempt of the request and every change mode that the change strategy lists for it (`SearchContext.FeeAtCaps`). | `SearchContext.runRequest_result` | [`RequestComplete.lean`](InputSelection/RequestComplete.lean) |
+| Let some selection of the eligible notes of one value pool in the first stage of closure, with the lock classes of a group of the policy, be sufficient and within the limits in a change mode that is not a split. Let the change of that change mode go to the value pool, so that the selection is not empty. Then the function for a request returns a result or an error that ends the search. The value pool must have queries, the request must pass its checks, and the first three shared hypotheses and the guarantees must hold. The theorem has no attempt as a hypothesis: the wallet makes an attempt with these notes alone. | `SearchContext.runRequest_ne_noResult_of_further` | [`FurtherAttemptSearch.lean`](InputSelection/FurtherAttemptSearch.lean) |
+| Let the selection of the preceding row have the preferred lock class alone. When the search of the request (`SearchContext.search`) returns a result, its attempt has the preferred lock class alone. The theorem does not need the checks of the request. | `SearchContext.both_eq_false_of_further` | [`FurtherAttemptSearch.lean`](InputSelection/FurtherAttemptSearch.lean) |
 | The only error that can end the search is the error of the fee rule, for lists that agree with the view. | `SearchContext.runRequest_error` | [`RequestErrors.lean`](InputSelection/RequestErrors.lean) |
 | A failure always has a reason, for lists that agree with the view and a valid size estimate. | `SearchContext.runRequestReport_ne_failure_none` | [`ReportReasons.lean`](InputSelection/ReportReasons.lean) |
 | The reason "limit exceeded": the wallet reads the first all-notes call that [covers the payouts](glossary.md#covers-the-payouts) and breaks a limit, and reports the first limit that its layout breaks. Every all-notes call with a change output that covers the payouts breaks a limit. | `SearchContext.runRequestReport_limitExceeded_facts` | [`ReportLimit.lean`](InputSelection/ReportLimit.lean) |
@@ -608,6 +610,13 @@ pool in the pool order:
 3. for its notes alone, the change strategy lists a change mode whose change goes to it,
 4. and no ordinary attempt of the group has its notes as the only source class.
 
+Let the third condition hold, and let the request have no payment in `x`. Then the fourth condition
+fails exactly when `x` is the first value pool of the group and the last first set of transparent
+outputs is empty (`SearchContext.exists_ordinaryAttempt_single_iff`). Let `x` be in the first stage
+of closure. For the lists of a change strategy of the wallet, the third condition then holds exactly
+when the account can receive change in `x` and in no open value pool, and the policy is not
+`requireTransparentChange` (`SearchContext.exists_mem_listedModes_withStrategy_iff`).
+
 These facts hold for the list of the attempts:
 
 - The list has no two equal attempts.
@@ -804,6 +813,9 @@ The claims about a sound result and about closure states are for lists that agre
 - A result comes from the first attempt whose search does not return "no result". So the search
   within every attempt with the preferred lock class alone returns no result when the result comes
   from an attempt with both lock classes.
+- When the search over the earlier groups and the ordinary attempts of a group has a result or ends
+  with an error, it is the search of the request. So the further attempts change no result of the
+  attempts before them.
 
 The model proves that the function returns a result or an error under these hypotheses:
 
@@ -894,6 +906,10 @@ never the byte budget.
 For the reason "closed value pool", under the guarantees, the change of the entry that the wallet
 reads goes to the reported value pool. Let that value pool be the only source value pool. Then rule
 V2 fails there for every selection with a note in each source value pool that passes rule V0.
+
+Under the guarantees, such a call for the notes of one value pool alone, as in a further attempt, is
+possible only when the payouts with the ZIP 233 amount plus the mode fee are 0
+(`SearchContext.total_add_modeFee_eq_zero_of_closedPoolDeposit`).
 
 ### The reason "insufficient funds"
 

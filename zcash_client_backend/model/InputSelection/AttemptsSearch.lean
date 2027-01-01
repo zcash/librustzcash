@@ -268,6 +268,19 @@ theorem searchFrom_append_of_noResult {pre : List Attempt}
     rw [List.cons_append, searchFrom_cons_of_noResult (hpre a List.mem_cons_self)]
     exact ih fun a' ha' => hpre a' (List.mem_cons_of_mem a ha')
 
+/-- The search over `pre ++ l`, when the search over `pre` has a result or ends with an error, is
+the search over `pre`, with the same outcome and the same records. -/
+theorem searchFrom_append_of_ne {pre : List Attempt}
+    (h : (sc.searchFrom lists pre).outcome ≠ .noResult) (l : List Attempt) :
+    sc.searchFrom lists (pre ++ l) = sc.searchFrom lists pre := by
+  induction pre with
+  | nil => exact absurd rfl h
+  | cons a pre ih =>
+    by_cases ho : sc.attemptOutcome lists a = .noResult
+    · rw [searchFrom_cons_of_noResult ho] at h
+      rw [List.cons_append, searchFrom_cons_of_noResult ho, searchFrom_cons_of_noResult ho, ih h]
+    · rw [List.cons_append, searchFrom_cons_of_ne ho, searchFrom_cons_of_ne ho]
+
 /-- The attempts that the wallet searches in the search over `pre ++ l`, when the search within
 every attempt of `pre` returns no result, are the attempts of `pre` followed by those of the search
 over `l`. -/

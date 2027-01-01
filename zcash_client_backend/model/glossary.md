@@ -2241,6 +2241,15 @@ The wallet makes one for each value pool `x` that satisfies four conditions
 group; for the notes of `x` alone, the change strategy lists a change mode whose change goes to `x`;
 and no ordinary attempt of the group has the notes of `x` as its only source class.
 
+The ordinary attempts of the group come first: a result or an error of one of them ends the search
+before the further attempts (`SearchContext.search_eq_searchFrom_ordinaryAttempts`).
+
+Take a selection of the notes of a further attempt that is not empty, and a change mode whose change
+goes to their value pool, which is in the first stage of closure. Let rules V0 and V3 hold for the
+selection in this change mode. Then, under the guarantees, rule V2 holds exactly when the payouts
+with the ZIP 233 amount plus the mode fee are more than 0 (`SearchContext.ruleV2Holds_further_iff`).
+So in this change mode rule V2 puts no bound on the value of the notes.
+
 A further attempt is unrelated to the further inputs of a proposal, which the wallet adds to a
 result (see "[Sound proposal with further inputs](#sound-proposal-with-further-inputs)").
 

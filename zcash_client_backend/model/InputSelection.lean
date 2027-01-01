@@ -148,6 +148,8 @@ import InputSelection.ReportLimit
 import InputSelection.ReportReasons
 import InputSelection.ReportFunds
 import InputSelection.ReportClosed
+import InputSelection.FurtherAttemptFacts
+import InputSelection.FurtherAttemptSearch
 import InputSelection.RecordFacts
 import InputSelection.ReportDust
 import InputSelection.ListWithSplits
