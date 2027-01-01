@@ -973,9 +973,20 @@ state of the value pool and from the inputs of the transaction:
   no payment and no change output in Sapling. A Sapling note can therefore be a source
   beside other sources, and the change of such a transaction is not in Sapling.
 - **An Orchard or an Ironwood bundle in the first stage, beside an input from outside.**
-  ZIP 219 states its requirement for Sapling outputs alone, and the bundle keeps the
-  default form. The outputs of all its actions are then dummy notes. Section 14.2 has the
-  reasons and the alternative.
+  The bundle keeps the default form: its `enableOutputs` flag is 1. By rule V2 the
+  transaction has no payment and no change output in the value pool, so the output of each
+  action of the bundle is a dummy note. The reasons for the default form:
+  - ZIP 219 states its requirement on wallets for Sapling outputs alone.
+  - ZIP 2006, which puts Orchard in the first stage, has no such requirement in its section
+    "Requirements on wallets".
+  - Every action has an output, also in a bundle with `enableOutputs` 0. The number of
+    outputs of the bundle is the same with both values of the flag.
+  - The flag is a public field of the transaction, and the released builder gives it the
+    value 1 in every transaction. A bundle with the value 0 would set the transactions of
+    this wallet apart from the transactions of other wallets that use the released builder.
+
+  With `enableOutputs` 0, the proof of the bundle would show that each of its outputs is
+  worth zero. This design does not require that proof in the first stage.
 - **The second stage.** The two forms follow from the draft ZIP below.
 
 The form changes the layout, the mode fee and the numbers that the limits bound
@@ -3894,21 +3905,6 @@ costs.
   with a change memo, the selector therefore refuses some transactions that satisfy the
   consensus rules. The alternative is a test of the actual outputs, which makes rule V2
   depend on the dust action.
-- **The form of an Orchard or an Ironwood bundle in the first stage, beside an input from
-  outside the value pool** (section 6.6). The bundle keeps the default form: its
-  `enableOutputs` flag is 1, and the output of each of its actions is a dummy note. The
-  reasons:
-  - ZIP 219 states its requirement on wallets for Sapling outputs alone.
-  - ZIP 2006, which puts Orchard in the first stage, has no such requirement in its section
-    "Requirements on wallets".
-  - Every action has an output, also in a bundle with `enableOutputs` 0. The number of
-    outputs of the bundle is the same with both values of the flag.
-  - The flag is a public field of the transaction, and the released builder gives it the
-    value 1 in every transaction. A bundle with the value 0 would set the transactions of
-    this wallet apart from the transactions of other wallets that use the released builder.
-
-  The alternative is `enableOutputs` 0 for such a bundle. The proof of the bundle then shows
-  that each of its outputs is worth zero.
 
 **Section 8**
 
