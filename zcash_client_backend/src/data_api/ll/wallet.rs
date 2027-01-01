@@ -342,15 +342,14 @@ pub struct PutBlocksRows {
 ///
 /// When a batch extends the wallet's contiguous fully-scanned frontier (i.e.
 /// [`LowLevelWalletRead::block_fully_scanned_height`] equals the `from_state` height, so
-/// every block from the wallet birthday through the previous block has been scanned),
-/// spend-map insertion is skipped for blocks more than
-/// [`SPEND_MAP_RETENTION_BLOCKS`] below the end of the batch. Under that precondition
-/// the skipped entries are provably unobservable: the spend maps exist to detect
-/// spends observed before the corresponding output's block has been scanned, which cannot
-/// occur below a contiguous frontier — any wallet output spendable in a skipped block was
-/// either received in an already-scanned block (so its spend is detected directly against
-/// the wallet's own nullifiers and outpoints rather than the map) or is received later in
-/// this same ascending batch (so the spend is linked when the receiving transaction is
+/// no block through the previous one is still to be scanned), spend-map insertion is
+/// skipped for blocks more than [`SPEND_MAP_RETENTION_BLOCKS`] below the end of the batch.
+/// Under that precondition the skipped entries are provably unobservable: the spend maps
+/// exist to detect spends observed before the corresponding output's block has been scanned,
+/// which cannot occur below a contiguous frontier — any wallet output spendable in a skipped
+/// block was either received in an already-scanned block (so its spend is detected directly
+/// against the wallet's own nullifiers and outpoints rather than the map) or is received later
+/// in this same ascending batch (so the spend is linked when the receiving transaction is
 /// processed). For every out-of-order range — scanning after a gap, recent-first, or
 /// chain-tip pre-scans — every block's spends are tracked.
 ///
