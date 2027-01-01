@@ -140,8 +140,7 @@ pub struct AccountPubKey {
 /// [`Self::key_info_expression`], not in an `Ord` impl.
 impl PartialEq for AccountPubKey {
     fn eq(&self, other: &Self) -> bool {
-        self.key.attrs().chain_code == other.key.attrs().chain_code
-            && self.key.public_key() == other.key.public_key()
+        self.to_p2sh_key() == other.to_p2sh_key()
     }
 }
 
