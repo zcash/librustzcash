@@ -2232,6 +2232,40 @@ pub trait InputSource {
         lock_filter: LockFilter<'_>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error>;
 
+    /// Returns the notes of one account, in the Orchard or the Ironwood pool, that were unspent
+    /// at the end of the block at a past height.
+    ///
+    /// A note is returned if all of these conditions hold:
+    /// - the note belongs to `account` and is in `pool`;
+    /// - the transaction that created the note was mined at or below `height`;
+    /// - the wallet knows no transaction that spends the note and was mined at or below `height`;
+    /// - the wallet knows the note's nullifier and its position in the note commitment tree; and
+    /// - the note was received at the external or the internal key scope of the account, and the
+    ///   wallet holds a full viewing key for the account.
+    ///
+    /// Unlike [`InputSource::select_unspent_notes`], this method takes no account of
+    /// confirmations, of the value of a note, of locks, or of transactions that have not been
+    /// mined.
+    ///
+    /// # Preconditions
+    ///
+    /// The wallet has scanned every block from the account's birthday through `height`. This
+    /// method does not check that condition. If it does not hold, the result can omit notes, and
+    /// can contain notes that were spent at or below `height`.
+    ///
+    /// # Returns
+    ///
+    /// The notes, in ascending order of their position in the note commitment tree. The list is
+    /// empty if no note meets the conditions, or if the wallet does not know `account`. The wallet
+    /// is not guaranteed to have a Merkle witness for each note.
+    #[cfg(feature = "orchard")]
+    fn get_unspent_orchard_notes_at_historical_height(
+        &self,
+        account: Self::AccountId,
+        pool: orchard::ValuePool,
+        height: BlockHeight,
+    ) -> Result<Vec<ReceivedNote<Self::NoteRef, orchard::note::Note>>, Self::Error>;
+
     /// Returns the outputs in which the specified account can receive change.
     ///
     /// Returns an error if the account is not known to the wallet.

@@ -3479,6 +3479,16 @@ impl InputSource for MockWalletDb {
         Ok(ReceivedNotes::empty())
     }
 
+    #[cfg(feature = "orchard")]
+    fn get_unspent_orchard_notes_at_historical_height(
+        &self,
+        _account: Self::AccountId,
+        _pool: ::orchard::ValuePool,
+        _height: BlockHeight,
+    ) -> Result<Vec<ReceivedNote<Self::NoteRef, ::orchard::note::Note>>, Self::Error> {
+        Ok(vec![])
+    }
+
     fn select_unspent_notes(
         &self,
         _account: Self::AccountId,
@@ -4762,6 +4772,16 @@ impl InputSource for FixedNotes {
             exclude.iter().chain(&self.locked).copied().collect()
         };
         Ok(self.select(sources, &exclude, target))
+    }
+
+    #[cfg(feature = "orchard")]
+    fn get_unspent_orchard_notes_at_historical_height(
+        &self,
+        _account: Self::AccountId,
+        _pool: ::orchard::ValuePool,
+        _height: BlockHeight,
+    ) -> Result<Vec<ReceivedNote<Self::NoteRef, ::orchard::note::Note>>, Self::Error> {
+        Err(FixedNotesError::Unsupported)
     }
 
     fn select_unspent_notes(

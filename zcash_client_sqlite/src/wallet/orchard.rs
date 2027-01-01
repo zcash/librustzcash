@@ -295,12 +295,7 @@ pub(crate) fn select_single_spendable_ironwood_note<P: consensus::Parameters>(
     )
 }
 
-/// Return all Orchard notes that were received at or before `height`
-/// and unspent as of `height`, for the given account.
-///
-/// Unlike `select_spendable_notes` (which applies confirmation, dust, and
-/// expiry filters for transaction construction), this returns every note
-/// that existed and was unspent at the given height.
+/// Implements [`InputSource::get_unspent_orchard_notes_at_historical_height`].
 ///
 /// Height filtering uses `transactions.mined_height`, not `transactions.block`.
 /// A transaction is considered to have occurred at its mined height as soon
@@ -311,48 +306,13 @@ pub(crate) fn select_single_spendable_ironwood_note<P: consensus::Parameters>(
 /// `commitment_tree_position IS NOT NULL` already require a scan of the
 /// block that contains the receiving transaction.
 ///
-/// This function does not verify that a Merkle witness can be constructed
-/// for each returned note at `height`. Witness construction is a separate
-/// concern intended to be handled by the callers. As an example, a companion
-/// `WalletDb::generate_orchard_witnesses_at_historical_height` returns an
-/// actionable error for any position the wallet cannot witness at `height`
-/// (for example, because the wallet has not synced through `height`, the checkpoint was pruned,
-/// or the position does not belong to the wallet).
-pub(crate) fn get_unspent_orchard_notes_at_historical_height<P: consensus::Parameters>(
+/// [`InputSource::get_unspent_orchard_notes_at_historical_height`]:
+/// zcash_client_backend::data_api::InputSource::get_unspent_orchard_notes_at_historical_height
+pub(crate) fn get_unspent_notes_at_historical_height<P: consensus::Parameters>(
     conn: &Connection,
     params: &P,
     account: AccountUuid,
-    height: BlockHeight,
-) -> Result<Vec<ReceivedNote<ReceivedNoteId, Note>>, SqliteClientError> {
-    get_unspent_orchard_shaped_notes_at_historical_height(
-        conn,
-        params,
-        ValuePool::Orchard,
-        account,
-        height,
-    )
-}
-
-pub(crate) fn get_unspent_ironwood_notes_at_historical_height<P: consensus::Parameters>(
-    conn: &Connection,
-    params: &P,
-    account: AccountUuid,
-    height: BlockHeight,
-) -> Result<Vec<ReceivedNote<ReceivedNoteId, Note>>, SqliteClientError> {
-    get_unspent_orchard_shaped_notes_at_historical_height(
-        conn,
-        params,
-        ValuePool::Ironwood,
-        account,
-        height,
-    )
-}
-
-fn get_unspent_orchard_shaped_notes_at_historical_height<P: consensus::Parameters>(
-    conn: &Connection,
-    params: &P,
     pool: ValuePool,
-    account: AccountUuid,
     height: BlockHeight,
 ) -> Result<Vec<ReceivedNote<ReceivedNoteId, Note>>, SqliteClientError> {
     let shielded_pool = match pool {
@@ -749,22 +709,31 @@ pub(crate) mod tests {
 
     use zcash_client_backend::{
         DecryptedOutput, TransferType,
-        data_api::testing::{TestBuilder, orchard::OrchardPoolTester, sapling::SaplingPoolTester},
+        data_api::{
+            InputSource,
+            testing::{
+                TestBuilder, TestState, orchard::OrchardPoolTester, sapling::SaplingPoolTester,
+            },
+        },
+        wallet::ReceivedNote,
     };
 
     use crate::{
-        TxRef,
-        testing::{self, db::TestDbFactory},
+        AccountUuid, ReceivedNoteId, TxRef,
+        testing::{
+            self,
+            db::{TestDb, TestDbFactory},
+        },
     };
     use orchard::{
         ValuePool,
         keys::{FullViewingKey, SpendingKey},
-        note::{Note, NoteVersion, RandomSeed, Rho},
+        note::{Note, NoteVersion, Nullifier, RandomSeed, Rho},
         value::NoteValue,
     };
-    #[cfg(feature = "transparent-inputs")]
-    use proptest::test_runner::Config as ProptestConfig;
+    use proptest::prelude::*;
     use rusqlite::named_params;
+    use uuid::Uuid;
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::{ShieldedPool, memo::MemoBytes};
     #[cfg(feature = "orchard")]
@@ -786,8 +755,9 @@ pub(crate) mod tests {
         },
         zcash_keys::address::Address,
         zcash_protocol::{
-            consensus::{BlockHeight, NetworkUpgrade},
-            value::Zatoshis,
+            consensus::{BlockHeight, NetworkUpgrade, Parameters},
+            local_consensus::LocalNetwork,
+            value::{MAX_MONEY, Zatoshis},
         },
         zip321::{Payment, TransactionRequest},
     };
@@ -2048,20 +2018,24 @@ pub(crate) mod tests {
 
         // Before any notes: nothing (h1 - 1 is before the note was mined)
         let notes = db
-            .get_unspent_orchard_notes_at_historical_height(account.id(), h1 - 1)
+            .get_unspent_orchard_notes_at_historical_height(
+                account.id(),
+                ValuePool::Orchard,
+                h1 - 1,
+            )
             .unwrap();
         assert_eq!(notes.len(), 0);
 
         // At h1: original note received and unspent
         let notes = db
-            .get_unspent_orchard_notes_at_historical_height(account.id(), h1)
+            .get_unspent_orchard_notes_at_historical_height(account.id(), ValuePool::Orchard, h1)
             .unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].note_value().unwrap(), value);
 
         // At h2: original spent, only change note remains
         let notes = db
-            .get_unspent_orchard_notes_at_historical_height(account.id(), h2)
+            .get_unspent_orchard_notes_at_historical_height(account.id(), ValuePool::Orchard, h2)
             .unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(
@@ -2071,7 +2045,7 @@ pub(crate) mod tests {
 
         // At h3: change note + new note
         let notes = db
-            .get_unspent_orchard_notes_at_historical_height(account.id(), h3)
+            .get_unspent_orchard_notes_at_historical_height(account.id(), ValuePool::Orchard, h3)
             .unwrap();
         assert_eq!(notes.len(), 2);
         let total: Zatoshis = notes
@@ -2119,12 +2093,16 @@ pub(crate) mod tests {
         let db = st.wallet().db();
 
         let notes = db
-            .get_unspent_ironwood_notes_at_historical_height(account.id(), h1 - 1)
+            .get_unspent_orchard_notes_at_historical_height(
+                account.id(),
+                ValuePool::Ironwood,
+                h1 - 1,
+            )
             .unwrap();
         assert!(notes.is_empty());
 
         let notes = db
-            .get_unspent_ironwood_notes_at_historical_height(account.id(), h1)
+            .get_unspent_orchard_notes_at_historical_height(account.id(), ValuePool::Ironwood, h1)
             .unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].note_value().unwrap(), value);
@@ -2132,7 +2110,7 @@ pub(crate) mod tests {
         assert_eq!(notes[0].note().version(), NoteVersion::V3);
 
         let notes = db
-            .get_unspent_ironwood_notes_at_historical_height(account.id(), h2)
+            .get_unspent_orchard_notes_at_historical_height(account.id(), ValuePool::Ironwood, h2)
             .unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(
@@ -2141,7 +2119,7 @@ pub(crate) mod tests {
         );
 
         let notes = db
-            .get_unspent_ironwood_notes_at_historical_height(account.id(), h3)
+            .get_unspent_orchard_notes_at_historical_height(account.id(), ValuePool::Ironwood, h3)
             .unwrap();
         assert_eq!(notes.len(), 2);
         let total: Zatoshis = notes
@@ -2156,10 +2134,149 @@ pub(crate) mod tests {
         }));
 
         assert!(
-            db.get_unspent_orchard_notes_at_historical_height(account.id(), h3)
+            db.get_unspent_orchard_notes_at_historical_height(account.id(), ValuePool::Orchard, h3)
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// The number of cases for the tests that build a wallet with notes in two pools. Each case
+    /// creates a wallet database.
+    const TWO_POOL_WALLET_CASES: u32 = 8;
+
+    /// An amount small enough that a sum of three such amounts is in the monetary range.
+    fn arb_third_of_supply() -> impl Strategy<Value = Zatoshis> {
+        (1..=MAX_MONEY / 3).prop_map(Zatoshis::const_from_u64)
+    }
+
+    /// A wallet that received one Orchard note, and one Ironwood note in the next block.
+    struct TwoPoolWallet {
+        st: TestState<BlockCache, TestDb, LocalNetwork>,
+        orchard_nf: Nullifier,
+        ironwood_nf: Nullifier,
+        /// The height of the block that contains the Ironwood note.
+        ironwood_height: BlockHeight,
+    }
+
+    fn two_pool_wallet(orchard_value: Zatoshis, ironwood_value: Zatoshis) -> TwoPoolWallet {
+        let orchard_height = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activation_height(NetworkUpgrade::Sapling)
+            .expect("the default test network activates Sapling");
+        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, orchard_height + 1)
+            .expect("the activation heights are in activation order");
+        let mut st = TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let orchard_fvk = OrchardPoolTester::test_account_fvk(&st);
+        let ironwood_fvk = IronwoodFvk(orchard_fvk.clone());
+
+        let (height, _, orchard_nf) =
+            st.generate_next_block(&orchard_fvk, AddressType::DefaultExternal, orchard_value);
+        assert_eq!(height, orchard_height);
+        let (ironwood_height, _, ironwood_nf) =
+            st.generate_next_block(&ironwood_fvk, AddressType::DefaultExternal, ironwood_value);
+        st.scan_cached_blocks(orchard_height, 2);
+
+        TwoPoolWallet {
+            st,
+            orchard_nf,
+            ironwood_nf,
+            ironwood_height,
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(TWO_POOL_WALLET_CASES))]
+
+        #[test]
+        fn historical_unspent_notes_keep_pools_separate(
+            orchard_value in arb_third_of_supply(),
+            payment_value in arb_third_of_supply(),
+            change_value in arb_third_of_supply(),
+            payee_seed in any::<[u8; 32]>(),
+        ) {
+            let ironwood_value = (payment_value + change_value).unwrap();
+            let TwoPoolWallet { mut st, orchard_nf, ironwood_nf, ironwood_height } =
+                two_pool_wallet(orchard_value, ironwood_value);
+            let account_id = st.test_account().unwrap().id();
+            let fvk = OrchardPoolTester::test_account_fvk(&st);
+            // The payee has a Sapling address, so the only Ironwood output is the change.
+            let payee_fvk = SaplingPoolTester::sk_to_fvk(&SaplingPoolTester::sk(&payee_seed));
+            let payee = SaplingPoolTester::fvk_default_address(&payee_fvk);
+            let (spend_height, _) = st.generate_next_block_spending(
+                &IronwoodFvk(fvk.clone()),
+                (ironwood_nf, ironwood_value),
+                payee,
+                payment_value,
+            );
+            st.scan_cached_blocks(spend_height, 1);
+
+            let notes_at = |pool, height| {
+                st.wallet()
+                    .db()
+                    .get_unspent_orchard_notes_at_historical_height(account_id, pool, height)
+                    .unwrap()
+            };
+            let describe = |notes: Vec<ReceivedNote<ReceivedNoteId, Note>>| {
+                notes
+                    .iter()
+                    .map(|note| {
+                        let value = note.note_value().unwrap();
+                        let nf = note.note().nullifier(&fvk);
+                        (note.internal_note_id().0, note.note().version(), value, nf)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let orchard_before = describe(notes_at(ValuePool::Orchard, ironwood_height));
+            let ironwood_before = describe(notes_at(ValuePool::Ironwood, ironwood_height));
+            let orchard_after = describe(notes_at(ValuePool::Orchard, spend_height));
+            let ironwood_after = describe(notes_at(ValuePool::Ironwood, spend_height));
+
+            let exp_orchard =
+                vec![(ShieldedPool::Orchard, NoteVersion::V2, orchard_value, orchard_nf)];
+            let exp_ironwood =
+                vec![(ShieldedPool::Ironwood, NoteVersion::V3, ironwood_value, ironwood_nf)];
+            prop_assert_eq!(&orchard_before, &exp_orchard);
+            prop_assert_eq!(ironwood_before, exp_ironwood);
+            prop_assert_eq!(orchard_after, exp_orchard);
+            let ironwood_values_after = ironwood_after
+                .iter()
+                .map(|(pool, _, value, _)| (*pool, *value))
+                .collect::<Vec<_>>();
+            prop_assert_eq!(
+                ironwood_values_after,
+                vec![(ShieldedPool::Ironwood, change_value)]
+            );
+        }
+
+        #[test]
+        fn historical_unspent_notes_of_unknown_account_are_empty(
+            orchard_value in arb_third_of_supply(),
+            ironwood_value in arb_third_of_supply(),
+            unknown_account in any::<u128>().prop_map(|n| AccountUuid::from_uuid(Uuid::from_u128(n))),
+        ) {
+            let TwoPoolWallet { st, ironwood_height, .. } =
+                two_pool_wallet(orchard_value, ironwood_value);
+            prop_assume!(unknown_account != st.test_account().unwrap().id());
+
+            let [orchard, ironwood] = [ValuePool::Orchard, ValuePool::Ironwood].map(|pool| {
+                st.wallet()
+                    .db()
+                    .get_unspent_orchard_notes_at_historical_height(
+                        unknown_account,
+                        pool,
+                        ironwood_height,
+                    )
+                    .unwrap()
+            });
+
+            prop_assert!(orchard.is_empty());
+            prop_assert!(ironwood.is_empty());
+        }
     }
 
     /// Property tests for the Orchard-turnstile behavior of input selection and transaction

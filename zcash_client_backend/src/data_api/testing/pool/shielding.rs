@@ -121,6 +121,17 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
         )
     }
 
+    #[cfg(feature = "orchard")]
+    fn get_unspent_orchard_notes_at_historical_height(
+        &self,
+        account: Self::AccountId,
+        pool: ::orchard::ValuePool,
+        height: BlockHeight,
+    ) -> Result<Vec<ReceivedNote<Self::NoteRef, ::orchard::note::Note>>, Self::Error> {
+        self.wallet
+            .get_unspent_orchard_notes_at_historical_height(account, pool, height)
+    }
+
     fn select_unspent_notes(
         &self,
         account: Self::AccountId,
