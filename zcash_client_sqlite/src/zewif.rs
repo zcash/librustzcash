@@ -1563,26 +1563,49 @@ struct ProcessedAccount<'a> {
     /// account. An account that the wallet had before the import can have another
     /// source.
     source: AccountSource,
-    /// The seed in the document that derives the account, and the ZIP 32 account index.
+    /// The keys of the account that the document contains.
+    keys: DocumentKeys<'a>,
+}
+
+/// The keys of an account that a document contains.
+enum DocumentKeys<'a> {
+    /// The seed that derives every key of the account, and the ZIP 32 account index.
     #[cfg_attr(not(feature = "pq-transparent"), allow(dead_code))]
-    seed: Option<(&'a SecretVec<u8>, zip32::AccountId)>,
+    Seed(&'a SecretVec<u8>, zip32::AccountId),
+    /// The viewing key. If the source of the account is a spending source, the
+    /// application has the spending key of each item of this viewing key, and of no
+    /// other item.
+    ViewingKey(Box<UnifiedFullViewingKey>),
 }
 
 /// Gives an account the spend capability that an import of its document into an
-/// empty wallet would give it.
+/// empty wallet would give it, unless the document has spending keys for only a part
+/// of the account.
+///
+/// An application must have the spending keys of all outputs that an account can
+/// detect, or of none of them ([`data_api::Account`]). The wallet can have items of
+/// the viewing key that the document lacks. A spending key in the document then
+/// does not make the account a spending account.
+///
+/// [`data_api::Account`]: zcash_client_backend::data_api::Account
 ///
 /// Preconditions: [`import_account`] returned `account` in the open transaction of
 /// `wdb`.
 ///
 /// Inputs: `wdb` is the wallet database, and `account` is the account.
 ///
-/// Outputs: `Ok(())`, or the errors of [`make_account_spending`] and of
-/// `provision_new_account`.
+/// Outputs: `Ok(())`, the errors of [`make_account_spending`] and of
+/// `provision_new_account`, or an error if the wallet database cannot be read.
 ///
-/// Side effects: those of [`make_account_spending`] for the source in `account`. With the `pq-transparent` feature, and if the
-/// document contains the seed of the account, also stores the post-quantum
-/// receivers that the account lacks, and registers their public keys. Changes
-/// nothing if the account already has all of this.
+/// Side effects:
+/// - None if the document does not contain the seed of the account, and its viewing
+///   key lacks an item of the viewing key that the wallet has for the account.
+/// - Otherwise, those of [`make_account_spending`] for the source in `account`.
+/// - With the `pq-transparent` feature, and if the document contains the seed of the
+///   account, also stores the post-quantum receivers that the account lacks, and
+///   registers their public keys.
+///
+/// Changes nothing if the account already has all of this.
 fn add_spend_capability<P, CL, R>(
     wdb: &mut WalletDb<SqlTransaction<'_>, P, CL, R>,
     account: &ProcessedAccount<'_>,
@@ -1590,12 +1613,20 @@ fn add_spend_capability<P, CL, R>(
 where
     P: consensus::Parameters,
 {
-    if !make_account_spending(wdb.conn.0, account.account_uuid, &account.source)? {
+    let covers_account = match &account.keys {
+        DocumentKeys::Seed(..) => true,
+        DocumentKeys::ViewingKey(ufvk) => {
+            crate::wallet::get_account(wdb.conn.0, &wdb.params, account.account_uuid)?
+                .is_some_and(|held| held.ufvk().is_some_and(|held| ufvk.subsumes_ufvk(held)))
+        }
+    };
+    if !covers_account || !make_account_spending(wdb.conn.0, account.account_uuid, &account.source)?
+    {
         return Ok(());
     }
 
     #[cfg(feature = "pq-transparent")]
-    if let Some((seed, account_index)) = account.seed {
+    if let DocumentKeys::Seed(seed, account_index) = account.keys {
         crate::wallet::transparent::pq::provision_new_account(
             wdb.conn.0,
             &wdb.params,
@@ -1653,7 +1684,7 @@ where
         _ => None,
     };
 
-    let (account_in_wallet, source, seed) = if let Some((seed, key_record)) = hd_derivation {
+    let (account_in_wallet, source, keys) = if let Some((seed, key_record)) = hd_derivation {
         // Re-derive the account from its seed, preserving the recorded ZIP 32
         // account index.
         let account_index = derived_account_index(account.name(), key_record)?;
@@ -1689,7 +1720,11 @@ where
             ),
             key_source: key_source.map(String::from),
         };
-        (account_in_wallet, source, Some((seed, account_index)))
+        (
+            account_in_wallet,
+            source,
+            DocumentKeys::Seed(seed, account_index),
+        )
     } else {
         match account.viewing_key() {
             ::zewif::AccountViewingKey::Ufvk(ufvk) => {
@@ -1724,7 +1759,8 @@ where
                     purpose,
                     key_source: key_source.map(String::from),
                 };
-                (account_in_wallet, source, None)
+                let keys = DocumentKeys::ViewingKey(Box::new(decoded));
+                (account_in_wallet, source, keys)
             }
             ::zewif::AccountViewingKey::SaplingExtFvk(efvk) => {
                 let decoded = zcash_keys::encoding::decode_extended_full_viewing_key(
@@ -1765,7 +1801,8 @@ where
                     purpose,
                     key_source: key_source.map(String::from),
                 };
-                (account_in_wallet, source, None)
+                let keys = DocumentKeys::ViewingKey(Box::new(ufvk));
+                (account_in_wallet, source, keys)
             }
             ::zewif::AccountViewingKey::SproutViewingKey(_) => {
                 report.skipped_accounts.push(SkippedAccount {
@@ -1832,7 +1869,7 @@ where
     Ok(Some(ProcessedAccount {
         account_uuid,
         source,
-        seed,
+        keys,
     }))
 }
 
@@ -3696,6 +3733,74 @@ mod tests {
             // A document without the key does not make the account view-only again.
             import_wallet(&mut wdb, &without_key, &mut DiscardSecrets).unwrap();
             assert_eq!(purpose_of(&wdb, account), exp_purpose, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_key_for_a_part_of_an_account_keeps_it_view_only() {
+        let ts = test_seed(0);
+        let empty = ::zewif::SecretStore::new();
+        let spending = |mut account: ::zewif::Account| {
+            account.set_purpose(::zewif::AccountPurpose::Spending);
+            account
+        };
+
+        let usk = UnifiedSpendingKey::from_seed(
+            &TEST_NETWORK,
+            &test_seed_bytes(&ts),
+            zip32::AccountId::ZERO,
+        )
+        .unwrap();
+        let (sapling, sapling_entry) = sapling_account("sapling", usk.sapling().unwrap());
+        let mut with_sapling_key = empty.clone();
+        with_sapling_key.add_sapling_key(sapling_entry);
+
+        #[allow(deprecated)]
+        let sapling_ufvk = UnifiedFullViewingKey::from_sapling_extended_full_viewing_key(
+            usk.sapling().unwrap().to_extended_full_viewing_key(),
+        )
+        .unwrap();
+        let mut part_with_derivation = ufvk_account("part", &sapling_ufvk);
+        part_with_derivation.set_key_source(
+            hd_account(&ts, ts.fingerprint_encoding.clone(), 0)
+                .key_source()
+                .unwrap()
+                .clone(),
+        );
+
+        for (case, part, store) in [
+            ("Sapling key", sapling, with_sapling_key),
+            (
+                "recorded purpose",
+                spending(part_with_derivation),
+                empty.clone(),
+            ),
+        ] {
+            let (_file, mut wdb) = test_wallet_db();
+            let whole = ufvk_account("whole", &ts.ufvk);
+            let doc = document_with(vec![whole.clone()], empty.clone(), vec![]);
+            let first = import_wallet(&mut wdb, &doc, &mut DiscardSecrets).unwrap();
+            let account = first.imported_accounts[0].account_uuid;
+            let exp_contents = database_contents(&wdb.conn);
+
+            let doc = document_with(vec![part], store, vec![]);
+            let second = import_wallet(&mut wdb, &doc, &mut DiscardSecrets).unwrap();
+            assert_eq!(second.known_accounts[0].account_uuid, account, "{case}");
+            assert_eq!(
+                purpose_of(&wdb, account),
+                AccountPurpose::ViewOnly,
+                "{case}"
+            );
+            assert_eq!(database_contents(&wdb.conn), exp_contents, "{case}");
+
+            // The key for the whole account makes it a spending account.
+            let doc = document_with(vec![spending(whole)], empty.clone(), vec![]);
+            import_wallet(&mut wdb, &doc, &mut DiscardSecrets).unwrap();
+            assert_eq!(
+                purpose_of(&wdb, account),
+                AccountPurpose::Spending { derivation: None },
+                "{case}"
+            );
         }
     }
 
