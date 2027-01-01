@@ -19,9 +19,12 @@ use {
         sapling::Sapling,
         sealed::Internal,
     },
-    ::sapling::builder::Padding as SaplingPadding,
+    ::sapling::builder::Padding,
     zcash_primitives::transaction::{
-        builder::{BundlePadding, DeferredPcztBuilder, Error as BuilderError},
+        builder::{
+            ActionBundleForm, ActionOutputs, BundleForms, BundlePadding, DeferredPcztBuilder,
+            Error as BuilderError,
+        },
         fees::zip317::FeeError as Zip317FeeError,
     },
     zcash_protocol::consensus::{BlockHeight, Parameters},
@@ -142,12 +145,7 @@ impl CrossingOps for OrchardToIronwood {
     where
         P: Parameters,
     {
-        DeferredPcztBuilder::new(
-            params,
-            target_height,
-            BundlePadding::DEFAULT,
-            IRONWOOD_TRANSFER_PADDING,
-        )
+        DeferredPcztBuilder::new_with_forms(params, target_height, TRANSFER_FORMS)
     }
 }
 
@@ -163,12 +161,8 @@ impl PreparableOps for OrchardToIronwood {
     where
         P: Parameters,
     {
-        DeferredPcztBuilder::new(
-            params,
-            target_height,
-            ORCHARD_PREPARATION_PADDING,
-            BundlePadding::DEFAULT,
-        )
+        let forms = const { orchard_preparation_forms(Self::PREPARATION_SHAPE) };
+        DeferredPcztBuilder::new_with_forms(params, target_height, forms)
     }
 }
 
@@ -250,12 +244,7 @@ impl CrossingOps for SaplingToIronwood {
     where
         P: Parameters,
     {
-        DeferredPcztBuilder::new(
-            params,
-            target_height,
-            BundlePadding::DEFAULT,
-            IRONWOOD_TRANSFER_PADDING,
-        )
+        DeferredPcztBuilder::new_with_forms(params, target_height, TRANSFER_FORMS)
     }
 }
 
@@ -280,59 +269,39 @@ impl PreparableOps for SaplingToIronwood {
     where
         P: Parameters,
     {
-        sapling_preparation_builder(params, target_height, SAPLING_PREPARATION_PADDING)
+        let forms = const { sapling_preparation_forms(Self::PREPARATION_SHAPE) };
+        DeferredPcztBuilder::new_with_forms(params, target_height, forms)
     }
 }
 
-/// An empty builder whose Sapling bundle is padded with dummies to the spends and outputs of
-/// `padding`. A send-to-self adds nothing to the Ironwood pool, so no Ironwood bundle is emitted.
+/// The bundle forms of a preparation transaction out of Sapling. The Sapling bundle has the spends
+/// and outputs of `shape`. A send-to-self adds nothing to the Ironwood pool, so no Ironwood bundle is
+/// emitted.
 #[cfg(feature = "orchard")]
-pub(super) fn sapling_preparation_builder<P>(
-    params: P,
-    target_height: BlockHeight,
-    padding: SaplingPadding,
-) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
-where
-    P: Parameters,
-{
-    let builder = DeferredPcztBuilder::new(
-        params,
-        target_height,
-        BundlePadding::DEFAULT,
-        BundlePadding::DEFAULT,
-    )?;
-    Ok(builder.with_sapling_padding(padding))
-}
-
-/// The Sapling -> Ironwood preparation transaction's Sapling bundle padding: exactly the spends and
-/// outputs of [`SaplingToIronwood::PREPARATION_SHAPE`].
-#[cfg(feature = "orchard")]
-const SAPLING_PREPARATION_PADDING: SaplingPadding =
-    sapling_preparation_padding(SaplingToIronwood::PREPARATION_SHAPE);
-
-/// The padding that gives the Sapling bundle of a preparation transaction the spends and outputs of
-/// `shape`.
-#[cfg(feature = "orchard")]
-pub(super) const fn sapling_preparation_padding(shape: BundleShape) -> SaplingPadding {
-    SaplingPadding::new(
-        const_padding(shape.sapling_spends()),
-        const_padding(shape.sapling_outputs()),
+pub(super) const fn sapling_preparation_forms(shape: BundleShape) -> BundleForms {
+    BundleForms::new(
+        Padding::new(
+            const_padding(shape.sapling_spends()),
+            const_padding(shape.sapling_outputs()),
+        ),
+        ActionBundleForm::DEFAULT,
+        ActionBundleForm::DEFAULT,
     )
 }
 
-/// The Orchard -> Ironwood preparation transaction's Orchard bundle padding: exactly the
-/// actions of [`OrchardToIronwood::PREPARATION_SHAPE`].
+/// The bundle forms of a preparation transaction out of Orchard. The Orchard bundle has the actions
+/// of `shape`. A send-to-self adds nothing to the Ironwood pool, so no Ironwood bundle is emitted.
 #[cfg(feature = "orchard")]
-const ORCHARD_PREPARATION_PADDING: BundlePadding =
-    orchard_preparation_padding(OrchardToIronwood::PREPARATION_SHAPE);
-
-/// The padding that gives the Orchard bundle of a preparation transaction the actions of `shape`.
-#[cfg(feature = "orchard")]
-pub(super) const fn orchard_preparation_padding(shape: BundleShape) -> BundlePadding {
-    BundlePadding {
+pub(super) const fn orchard_preparation_forms(shape: BundleShape) -> BundleForms {
+    let padding = BundlePadding {
         bundle_required: false,
         pad_to_minimum: Some(const_padding(shape.orchard_actions())),
-    }
+    };
+    BundleForms::new(
+        Padding::DEFAULT,
+        ActionBundleForm::new(padding, ActionOutputs::Enabled),
+        ActionBundleForm::DEFAULT,
+    )
 }
 
 /// Narrows a count of a bundle's actions, spends or outputs to a builder padding target. Evaluated in
@@ -343,14 +312,15 @@ const fn const_padding(count: u32) -> u8 {
     count as u8
 }
 
-/// The Ironwood bundle padding of a transfer: a SINGLE unpadded action. Every migration transfer
-/// carries exactly one Ironwood output, so the one-action bundle reveals nothing extra, while
-/// saving proving bandwidth on hardware signers. The source side uses the default padding.
+/// The bundle forms of a transfer. The Ironwood bundle is a SINGLE unpadded action. Every migration
+/// transfer carries exactly one Ironwood output, so the one-action bundle reveals nothing extra,
+/// while saving proving bandwidth on hardware signers. The source side has its default form.
 #[cfg(feature = "orchard")]
-const IRONWOOD_TRANSFER_PADDING: BundlePadding = BundlePadding {
-    bundle_required: false,
-    pad_to_minimum: Some(1),
-};
+const TRANSFER_FORMS: BundleForms = BundleForms::new(
+    Padding::DEFAULT,
+    ActionBundleForm::DEFAULT,
+    ActionBundleForm::UNPADDED,
+);
 
 #[cfg(test)]
 mod tests {
