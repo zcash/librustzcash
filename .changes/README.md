@@ -21,7 +21,8 @@ scripts/changelog.py new zcash_primitives Added -m '`zcash_primitives::foo::Bar`
 
 `new` writes `.changes/log/<crate>/<Kind>/<id>.md` and opens it in `$EDITOR`,
 unless `-m` gives the text. The kinds are `Added`, `Changed`, `Deprecated`,
-`Removed`, `Fixed`, and `Security`.
+`Removed`, `Fixed`, and `Security`. Each fragment of a crate needs its own file
+name, even across kinds; `check` enforces this.
 
 A fragment holds the text of one entry, in Markdown, without the leading
 `- `. Continuation lines and nested lists are written unindented; the release
