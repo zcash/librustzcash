@@ -73,7 +73,7 @@ use std::{
     ops::Range,
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -196,7 +196,10 @@ use crate::wallet::encoding::KeyScope;
 #[cfg(any(test, feature = "test-dependencies", not(feature = "orchard")))]
 use zcash_protocol::PoolType;
 
-use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::{
+    TransactionBehavior,
+    hooks::{AuthAction, AuthContext, Authorization},
+};
 #[cfg(feature = "unstable")]
 use {
     crate::chain::{BlockMeta, fsblockdb_with_blocks},
@@ -481,6 +484,77 @@ impl<'a> Borrow<rusqlite::Transaction<'a>> for SqlTransaction<'a> {
 /// by the wallet.
 const EXTENSION_SCHEMA_PREFIX: &str = "ext_";
 
+/// The views that make up the public surface of the `zcash_client_sqlite` schema.
+///
+/// Every other table and view in the schema is an implementation detail, and may change
+/// without a semver-breaking release.
+const PUBLIC_VIEWS: &[&str] = &[
+    "v_transactions",
+    "v_tx_outputs",
+    "v_migration_transactions",
+    "v_transactions_with_pending_migrations",
+];
+
+/// The table-valued functions that an [`ExtensionReader`] may read, so that a statement can
+/// filter by a list of values. Each of them reads only its arguments.
+const VALUE_LIST_FUNCTIONS: &[&str] = &["rarray", "json_each", "json_tree"];
+
+/// The column name that SQLite reports for a read of a table that a statement references
+/// without using any of its columns.
+const NO_COLUMN: &str = "";
+
+/// A read that a view or common table expression makes: the table read, the column read,
+/// and the innermost view or common table expression that reads it.
+type AccessedRead = (String, String, String);
+
+/// Returns the reads that the wallet's public views make.
+///
+/// Each of [`PUBLIC_VIEWS`] is compiled under an authorizer that allows every action and
+/// collects the reads that carry an accessor. The statements are compiled only; none of
+/// them is run. The authorizer replaces any authorizer that `conn` has, and is removed
+/// again before this returns.
+fn public_view_reads(
+    conn: &mut rusqlite::Connection,
+) -> Result<HashSet<AccessedRead>, rusqlite::Error> {
+    let recorded = Arc::new(Mutex::new(HashSet::new()));
+
+    {
+        let recorded = Arc::clone(&recorded);
+        let guard = AuthorizerGuard::install(conn, move |ctx| {
+            if let (
+                AuthAction::Read {
+                    table_name,
+                    column_name,
+                },
+                Some(accessor),
+            ) = (ctx.action, ctx.accessor)
+            {
+                // The lock is held across an insertion that cannot panic, so the mutex is
+                // never poisoned; recover the set unconditionally.
+                recorded
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert((
+                        table_name.to_owned(),
+                        column_name.to_owned(),
+                        accessor.to_owned(),
+                    ));
+            }
+            Authorization::Allow
+        })?;
+        let _restriction = Restriction::impose(&guard.restricted);
+        for view in PUBLIC_VIEWS {
+            guard.conn.prepare(&format!("SELECT * FROM {view}"))?;
+        }
+    }
+
+    let reads = recorded
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    Ok(reads)
+}
+
 /// A restricted statement executor for writing to application-owned extension tables
 /// within a wallet database transaction.
 ///
@@ -518,8 +592,8 @@ pub struct ExtensionTransaction<'conn> {
     restricted: &'conn AtomicBool,
 }
 
-/// A connection with an authorizer that applies [`extension_authorizer`] while `restricted` is
-/// set, and allows every statement otherwise.
+/// A connection with an authorizer that applies a policy while `restricted` is set, and allows
+/// every statement otherwise.
 ///
 /// Dropping this value removes the authorizer from the connection.
 struct AuthorizerGuard<'conn> {
@@ -528,16 +602,19 @@ struct AuthorizerGuard<'conn> {
 }
 
 impl<'conn> AuthorizerGuard<'conn> {
-    /// Installs the authorizer on `conn`, with `restricted` not set.
+    /// Installs an authorizer that applies `policy` on `conn`, with `restricted` not set.
     ///
     /// Replaces any authorizer that `conn` has. Returns an error if SQLite refuses the
     /// authorizer.
-    fn install(conn: &'conn mut rusqlite::Connection) -> Result<Self, rusqlite::Error> {
+    fn install(
+        conn: &'conn mut rusqlite::Connection,
+        mut policy: impl FnMut(AuthContext<'_>) -> Authorization + Send + 'static,
+    ) -> Result<Self, rusqlite::Error> {
         let restricted = Arc::new(AtomicBool::new(false));
         let authorizer_restricted = Arc::clone(&restricted);
         conn.authorizer(Some(move |ctx: AuthContext<'_>| {
             if authorizer_restricted.load(Ordering::Relaxed) {
-                extension_authorizer(ctx)
+                policy(ctx)
             } else {
                 Authorization::Allow
             }
@@ -559,6 +636,14 @@ impl Drop for AuthorizerGuard<'_> {
 /// statements are never subject to it (including when an extension statement fails).
 struct Restriction<'conn> {
     restricted: &'conn AtomicBool,
+}
+
+impl<'conn> Restriction<'conn> {
+    /// Sets `restricted`, until the returned value is dropped.
+    fn impose(restricted: &'conn AtomicBool) -> Self {
+        restricted.store(true, Ordering::Relaxed);
+        Self { restricted }
+    }
 }
 
 impl Drop for Restriction<'_> {
@@ -603,10 +688,7 @@ impl<'conn> ExtensionTransaction<'conn> {
         &self,
         f: impl FnOnce() -> Result<T, rusqlite::Error>,
     ) -> Result<T, rusqlite::Error> {
-        self.restricted.store(true, Ordering::Relaxed);
-        let _restriction = Restriction {
-            restricted: self.restricted,
-        };
+        let _restriction = Restriction::impose(self.restricted);
         f()
     }
 
@@ -640,6 +722,129 @@ impl<'conn> ExtensionTransaction<'conn> {
         F: FnOnce(&rusqlite::Row<'_>) -> Result<T, rusqlite::Error>,
     {
         self.with_authorizer(|| self.conn.query_row(sql, params, f))
+    }
+}
+
+/// A restricted statement executor for reading a wallet database on behalf of an
+/// application, without holding the connection.
+///
+/// A handle of this type is provided by [`WalletDb::with_extension_reader`]. It is the
+/// read-side counterpart of [`ExtensionTransaction`]: an application writes its own
+/// `ext_`-prefixed tables through that type, and reads those tables and the wallet's public
+/// views through this one.
+///
+/// # Authorization policy
+///
+/// A SQLite authorizer restricts every statement that is compiled while the closure given to
+/// [`WalletDb::with_extension_reader`] runs. The authorizer:
+///
+/// - **allows** reads of the wallet's public views (`v_transactions`, `v_tx_outputs`,
+///   `v_migration_transactions` and `v_transactions_with_pending_migrations`), and of
+///   objects whose names begin with the `ext_` prefix reserved for external migrations (see
+///   [`WalletMigrator::with_external_migrations`]);
+/// - **allows** a read of any other wallet object only when a public view makes that same
+///   read: the same table, the same column, and the same name of the innermost view or common
+///   table expression that reads it;
+/// - **allows** a reference to any table that uses none of the table's columns, as in
+///   `SELECT COUNT(*) FROM accounts`;
+/// - **allows** the table-valued functions `rarray`, `json_each` and `json_tree`, with which a
+///   statement can filter by a list of values (see [`rusqlite::vtab::array`] for `rarray`); and
+/// - **denies** everything else: every other read; `INSERT`, `UPDATE` and `DELETE` against
+///   any table; all schema changes (DDL); `PRAGMA`; `ATTACH`/`DETACH`; and transaction
+///   control.
+///
+/// An `ext_` view that reads the wallet's internal schema is therefore refused, but an `ext_`
+/// view that reads a public view is allowed.
+///
+/// The policy prevents accidental dependence on the wallet's internal schema, which may
+/// change without a semver-breaking release. It is not a security boundary. SQLite identifies
+/// the reader of a column only by name, so a statement can read some internal columns through
+/// a common table expression that has the name of a public view, or of a view or common table
+/// expression that a public view uses. A statement can also count the rows of an internal
+/// table, because SQLite reports such a reference in the same way as one that a public view
+/// makes. An application must not rely on either.
+///
+/// Authorization is decided as a statement is compiled, so a statement the policy denies
+/// fails at [`ExtensionReader::prepare`]. SQLite compiles a prepared statement again if the
+/// database schema changed before the statement runs, and the policy applies again then.
+///
+/// [`WalletMigrator::with_external_migrations`]: crate::wallet::init::WalletMigrator::with_external_migrations
+pub struct ExtensionReader<'conn> {
+    conn: &'conn rusqlite::Connection,
+}
+
+/// Builds the authorizer callback enforcing the [`ExtensionReader`] policy, given the
+/// reads that the public views make.
+fn extension_reader_authorizer(
+    view_reads: HashSet<AccessedRead>,
+) -> impl FnMut(AuthContext<'_>) -> Authorization + Send + 'static {
+    move |ctx: AuthContext<'_>| match ctx.action {
+        // Reads alone. `Function` and `Recursive` accompany read-only expression and CTE
+        // evaluation.
+        AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => {
+            Authorization::Allow
+        }
+        // A statement may name the wallet's public views and application-owned extension
+        // objects. It may read a column of any other wallet object only in the way a public
+        // view reads it. A read that carries no accessor matches no recorded read.
+        AuthAction::Read {
+            table_name,
+            column_name,
+        } => {
+            let names_public_object = PUBLIC_VIEWS.contains(&table_name)
+                || VALUE_LIST_FUNCTIONS.contains(&table_name)
+                || table_name.starts_with(EXTENSION_SCHEMA_PREFIX);
+            // Whether SQLite reports such a read for a table that a public view uses, and the
+            // accessor that it reports, depend on the columns that the statement selects from
+            // the view. The recorded reads therefore cannot identify these reads.
+            let uses_no_column = column_name == NO_COLUMN;
+            let is_a_public_view_read = ctx.accessor.is_some_and(|accessor| {
+                view_reads.contains(&(
+                    table_name.to_owned(),
+                    column_name.to_owned(),
+                    accessor.to_owned(),
+                ))
+            });
+
+            if names_public_object || uses_no_column || is_a_public_view_read {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
+        }
+        // Everything else is denied: every write, all DDL, `PRAGMA`, `ATTACH`/`DETACH` and
+        // transaction control.
+        _ => Authorization::Deny,
+    }
+}
+
+impl<'conn> ExtensionReader<'conn> {
+    /// Prepares a read-only SQL statement.
+    ///
+    /// The statement is subject to the authorization policy documented on
+    /// [`ExtensionReader`]; one that would write, or that names a denied action, fails
+    /// here. If another connection changes the database schema before the returned statement
+    /// first runs, the statement can instead fail with an authorization error when it runs.
+    pub fn prepare(&self, sql: &str) -> Result<rusqlite::Statement<'conn>, rusqlite::Error> {
+        self.conn.prepare(sql)
+    }
+
+    /// Executes a read-only SQL query that is expected to return a single row, and applies
+    /// `f` to that row to produce a result.
+    ///
+    /// The statement is subject to the authorization policy documented on
+    /// [`ExtensionReader`]. As with [`rusqlite::Connection::query_row`], this returns
+    /// [`rusqlite::Error::QueryReturnedNoRows`] if the query selects no rows.
+    pub fn query_row<T, F>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        f: F,
+    ) -> Result<T, rusqlite::Error>
+    where
+        F: FnOnce(&rusqlite::Row<'_>) -> Result<T, rusqlite::Error>,
+    {
+        self.conn.query_row(sql, params, f)
     }
 }
 
@@ -879,7 +1084,7 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
             &ExtensionTransaction<'_>,
         ) -> Result<A, E>,
     {
-        let guard = AuthorizerGuard::install(self.conn.borrow_mut())?;
+        let guard = AuthorizerGuard::install(self.conn.borrow_mut(), extension_authorizer)?;
         let tx = guard.conn.transaction()?;
         let mut wdb = WalletDb {
             conn: SqlTransaction(&tx),
@@ -897,6 +1102,61 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
         };
         let result = f(&mut wdb, &ext)?;
         tx.commit()?;
+        Ok(result)
+    }
+
+    /// Runs `f` with read-only access to the database, for an application that keeps its
+    /// own state beside the wallet's.
+    ///
+    /// The read-side counterpart of [`WalletDb::transactionally_with_extension`]: where
+    /// that method lets an application write its `ext_`-prefixed tables atomically with a
+    /// wallet operation, this method lets an application read those tables and the wallet's
+    /// public views without holding the connection. See [`ExtensionReader`] for the
+    /// statements that it allows.
+    ///
+    /// `f` runs inside a deferred transaction that is rolled back when it returns, so
+    /// every statement it prepares sees one consistent state of the database.
+    ///
+    /// This method replaces any SQLite authorizer that the application installed on the
+    /// connection, and does not restore that authorizer when it returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that `f` returns, if any. Returns an error converted from
+    /// [`rusqlite::Error`] if the wallet's public views cannot be compiled (for example,
+    /// because the database has not been migrated), or if SQLite refuses the authorizer or
+    /// the transaction.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let labels = db_data.with_extension_reader(|reader| {
+    ///     let mut stmt = reader.prepare("SELECT label FROM ext_myapp_accounts")?;
+    ///     let labels = stmt
+    ///         .query_map([], |row| row.get::<_, String>(0))?
+    ///         .collect::<Result<Vec<_>, _>>()?;
+    ///     Ok::<_, rusqlite::Error>(labels)
+    /// })?;
+    /// ```
+    pub fn with_extension_reader<F, A, E: From<rusqlite::Error>>(&mut self, f: F) -> Result<A, E>
+    where
+        F: FnOnce(&ExtensionReader<'_>) -> Result<A, E>,
+    {
+        let conn = self.conn.borrow_mut();
+        let view_reads = public_view_reads(conn)?;
+        let guard = AuthorizerGuard::install(conn, extension_reader_authorizer(view_reads))?;
+        let tx = guard
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let reader = ExtensionReader { conn: &tx };
+        // SQLite can compile a statement again when the statement runs, so the restriction
+        // stays in force until `f` returns. The policy denies `ROLLBACK`, so the restriction
+        // ends before the transaction does.
+        let restriction = Restriction::impose(&guard.restricted);
+        let result = f(&reader)?;
+        drop(restriction);
+        // Nothing to commit: the transaction exists only to give the reads one snapshot.
+        tx.rollback()?;
         Ok(result)
     }
 
@@ -4845,8 +5105,15 @@ extern crate assert_matches;
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, SystemTime};
+    use std::{
+        rc::Rc,
+        sync::Arc,
+        time::{Duration, SystemTime},
+    };
 
+    use rusqlite::{
+        ToSql, TransactionBehavior, TransactionState, hooks::Authorization, types::Value,
+    };
     use secrecy::{ExposeSecret, Secret, SecretVec};
     use uuid::Uuid;
     #[cfg(feature = "orchard")]
@@ -4881,13 +5148,13 @@ mod tests {
     };
 
     use crate::{
-        AccountUuid,
+        AccountUuid, AuthorizerGuard, PUBLIC_VIEWS, WalletDb,
         error::SqliteClientError,
         testing::{
             BlockCache,
             db::{TestDb, TestDbFactory},
         },
-        util::Clock as _,
+        util::{Clock as _, SystemClock},
         wallet::MIN_SHIELDED_DIVERSIFIER_OFFSET,
     };
 
@@ -5373,6 +5640,404 @@ mod tests {
 
         // The wallet handle remains usable afterwards.
         assert!(!st.wallet().get_account_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn with_extension_reader_reads_public_views_and_extension_tables() {
+        let mut st = ext_test_state();
+        let account = st.test_account().unwrap().id();
+        st.wallet_mut()
+            .conn_mut()
+            .execute(
+                "INSERT INTO ext_test_notes (account_uuid, note) VALUES (?1, ?2)",
+                (account.expose_uuid(), "hello"),
+            )
+            .unwrap();
+
+        let (transactions, outputs, notes) = st
+            .wallet_mut()
+            .db_mut()
+            .with_extension_reader::<_, _, rusqlite::Error>(|reader| {
+                // Both public views read wallet-owned tables to produce their rows; those
+                // reads are the views' own, not the caller's.
+                let transactions: i64 =
+                    reader
+                        .query_row("SELECT COUNT(*) FROM v_transactions", [], |row| row.get(0))?;
+                let outputs: i64 =
+                    reader.query_row("SELECT COUNT(*) FROM v_tx_outputs", [], |row| row.get(0))?;
+                let mut stmt = reader.prepare("SELECT note FROM ext_test_notes ORDER BY note")?;
+                let notes = stmt
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((transactions, outputs, notes))
+            })
+            .unwrap();
+        assert_eq!(transactions, 0);
+        assert_eq!(outputs, 0);
+        assert_eq!(notes, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn with_extension_reader_denies_reads_of_internal_schema() {
+        let mut st = ext_test_state();
+
+        for sql in [
+            "SELECT uuid FROM accounts",
+            "SELECT raw FROM transactions",
+            "SELECT hash FROM blocks",
+            "SELECT value FROM v_received_outputs",
+            "SELECT name FROM sqlite_master",
+            "SELECT name FROM pragma_table_info('accounts')",
+        ] {
+            let result: Result<(), rusqlite::Error> =
+                st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                    reader.prepare(sql)?;
+                    Ok(())
+                });
+            assert_matches!(
+                result,
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied,
+                "{sql} was not denied"
+            );
+        }
+
+        // The wallet handle remains usable afterwards.
+        assert!(!st.wallet_mut().get_account_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn with_extension_reader_checks_a_statements_own_ctes() {
+        let mut st = ext_test_state();
+
+        // A common table expression reports its own name as the accessor of the reads it
+        // makes. The public views do not make these reads under these names, so they are
+        // denied.
+        for sql in [
+            "WITH x AS (SELECT uuid FROM accounts) SELECT * FROM x",
+            "WITH unioned AS (SELECT hash FROM blocks) SELECT * FROM unioned",
+        ] {
+            let result: Result<(), rusqlite::Error> =
+                st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                    reader.prepare(sql)?;
+                    Ok(())
+                });
+            assert_matches!(
+                result,
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied,
+                "{sql} was not denied"
+            );
+        }
+
+        // A common table expression over a public view or an extension table is permitted,
+        // including one that SQLite does not flatten into the statement that uses it.
+        for sql in [
+            "WITH x AS (SELECT txid FROM v_transactions) SELECT COUNT(*) FROM x",
+            "WITH x AS (SELECT DISTINCT txid FROM v_transactions) SELECT COUNT(*) FROM x",
+            "WITH x AS (SELECT note FROM ext_test_notes LIMIT 5) SELECT COUNT(*) FROM x",
+        ] {
+            let result: Result<(), rusqlite::Error> =
+                st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                    reader.prepare(sql)?;
+                    Ok(())
+                });
+            assert_matches!(result, Ok(()), "{sql} was denied");
+        }
+
+        // The wallet handle remains usable afterwards.
+        assert!(!st.wallet_mut().get_account_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn with_extension_reader_reads_every_column_of_each_public_view() {
+        let mut st = ext_test_state();
+
+        for view in PUBLIC_VIEWS {
+            let columns = st
+                .wallet_mut()
+                .db_mut()
+                .with_extension_reader::<_, _, rusqlite::Error>(|reader| {
+                    let stmt = reader.prepare(&format!("SELECT * FROM {view}"))?;
+                    Ok(stmt.column_names().map(String::from).collect::<Vec<_>>())
+                })
+                .unwrap();
+            assert!(!columns.is_empty());
+
+            // The reads that SQLite reports for a view depend on the columns that the
+            // statement selects from it, so each column is also selected alone.
+            for selection in columns.iter().map(String::as_str).chain(["COUNT(*)"]) {
+                let result: Result<(), rusqlite::Error> =
+                    st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                        reader.prepare(&format!("SELECT {selection} FROM {view}"))?;
+                        Ok(())
+                    });
+                assert_matches!(result, Ok(()), "{selection} of {view} was not readable");
+            }
+        }
+    }
+
+    #[test]
+    fn with_extension_reader_filters_by_a_list_of_values() {
+        let mut st = ext_test_state();
+        for note in ["a", "b", "c"] {
+            st.wallet_mut()
+                .conn_mut()
+                .execute(
+                    "INSERT INTO ext_test_notes (account_uuid, note) VALUES (x'00', ?1)",
+                    [note],
+                )
+                .unwrap();
+        }
+        let exp_notes = vec!["a".to_string(), "c".to_string()];
+
+        let array = Rc::new(
+            exp_notes
+                .iter()
+                .cloned()
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+        );
+        let (from_array, from_json_each, from_json_tree) = st
+            .wallet_mut()
+            .db_mut()
+            .with_extension_reader::<_, _, rusqlite::Error>(|reader| {
+                let notes = |sql: &str, list: &dyn ToSql| {
+                    reader
+                        .prepare(sql)?
+                        .query_map([list], |row| row.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                };
+                Ok((
+                    notes(
+                        "SELECT note FROM ext_test_notes WHERE note IN rarray(?1) ORDER BY note",
+                        &array,
+                    )?,
+                    notes(
+                        "SELECT note FROM ext_test_notes
+                         WHERE note IN (SELECT value FROM json_each(?1)) ORDER BY note",
+                        &r#"["a", "c"]"#,
+                    )?,
+                    notes(
+                        "SELECT note FROM ext_test_notes
+                         WHERE note IN (SELECT atom FROM json_tree(?1)) ORDER BY note",
+                        &r#"{"x": ["a", {"y": "c"}]}"#,
+                    )?,
+                ))
+            })
+            .unwrap();
+
+        assert_eq!(from_array, exp_notes);
+        assert_eq!(from_json_each, exp_notes);
+        assert_eq!(from_json_tree, exp_notes);
+    }
+
+    /// Records a documented limit of the [`ExtensionReader`] policy: a statement can count the
+    /// rows of a table that it reads no column of. The same allowance must not run a `PRAGMA`
+    /// through the table-valued function that SQLite provides for it.
+    #[test]
+    fn with_extension_reader_allows_only_row_counts_of_internal_tables() {
+        let mut st = ext_test_state();
+
+        let accounts: Result<i64, rusqlite::Error> =
+            st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                reader.query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0))
+            });
+        assert_matches!(accounts, Ok(1));
+
+        let pragma: Result<i64, rusqlite::Error> =
+            st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                reader.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('accounts')",
+                    [],
+                    |row| row.get(0),
+                )
+            });
+        assert_matches!(pragma, Err(rusqlite::Error::SqliteFailure(_, _)));
+    }
+
+    /// Records a documented limit of the [`ExtensionReader`] policy: SQLite reports only the
+    /// name of a common table expression, so the authorizer cannot tell one that has the name
+    /// of a public view from the view itself.
+    #[test]
+    fn with_extension_reader_allows_a_cte_that_has_the_name_of_a_public_view() {
+        let mut st = ext_test_state();
+
+        let result: Result<(), rusqlite::Error> =
+            st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                reader.prepare(
+                    "WITH v_transactions AS (SELECT raw FROM transactions)
+                     SELECT raw FROM v_transactions",
+                )?;
+                Ok(())
+            });
+        assert_matches!(result, Ok(()));
+
+        // A column that no public view reads is denied under the same name.
+        let result: Result<(), rusqlite::Error> =
+            st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                reader.prepare(
+                    "WITH v_transactions AS (SELECT ufvk FROM accounts)
+                     SELECT ufvk FROM v_transactions",
+                )?;
+                Ok(())
+            });
+        assert_matches!(
+            result,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied
+        );
+    }
+
+    #[test]
+    fn with_extension_reader_takes_no_write_lock_on_an_immediate_connection() {
+        let mut st = ext_test_state();
+        st.wallet_mut()
+            .conn_mut()
+            .set_transaction_behavior(TransactionBehavior::Immediate);
+
+        let state = st
+            .wallet_mut()
+            .db_mut()
+            .with_extension_reader::<_, _, rusqlite::Error>(|reader| {
+                reader.query_row("SELECT COUNT(*) FROM v_transactions", [], |_| Ok(()))?;
+                reader.conn.transaction_state(Some("main"))
+            })
+            .unwrap();
+        assert_eq!(state, TransactionState::Read);
+    }
+
+    #[test]
+    fn with_extension_reader_refuses_an_extension_view_over_internal_schema() {
+        let mut st = ext_test_state();
+        st.wallet_mut()
+            .conn_mut()
+            .execute_batch("CREATE VIEW ext_test_accounts AS SELECT uuid FROM accounts;")
+            .unwrap();
+
+        // The view is named by the `ext_` prefix, but it reads `accounts` in a way no
+        // public view does.
+        let result: Result<(), rusqlite::Error> =
+            st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                reader.prepare("SELECT uuid FROM ext_test_accounts")?;
+                Ok(())
+            });
+        assert_matches!(
+            result,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied
+        );
+
+        // The wallet handle remains usable afterwards.
+        assert!(!st.wallet_mut().get_account_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn with_extension_reader_denies_every_write() {
+        let mut st = ext_test_state();
+
+        for sql in [
+            "INSERT INTO ext_test_notes (account_uuid, note) VALUES (x'00', 'no')",
+            "DELETE FROM ext_test_notes",
+            "DELETE FROM accounts",
+            "CREATE TABLE ext_other (x INTEGER)",
+            "PRAGMA user_version = 7",
+            "COMMIT",
+        ] {
+            let result: Result<(), rusqlite::Error> =
+                st.wallet_mut().db_mut().with_extension_reader(|reader| {
+                    reader.prepare(sql)?;
+                    Ok(())
+                });
+            assert_matches!(
+                result,
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied,
+                "{sql} was not denied"
+            );
+        }
+
+        // The denied statements had no effect, and the handle remains usable afterwards.
+        let notes: i64 = st
+            .wallet()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM ext_test_notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(notes, 0);
+        assert!(!st.wallet_mut().get_account_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn with_extension_reader_applies_its_policy_when_a_statement_is_recompiled() {
+        let st = ext_test_state();
+        st.wallet()
+            .conn()
+            .execute_batch("CREATE VIEW ext_test_summary AS SELECT 1 AS id;")
+            .unwrap();
+
+        // A second connection can only open a wallet database that is stored in a file.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.sqlite");
+        st.wallet()
+            .conn()
+            .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
+        let mut db = WalletDb::for_path(&path, *st.network(), SystemClock, rand::rng()).unwrap();
+
+        let result: Result<i64, rusqlite::Error> = db.with_extension_reader(|reader| {
+            let mut stmt = reader.prepare("SELECT id FROM ext_test_summary")?;
+            rusqlite::Connection::open(&path)?.execute_batch(
+                "DROP VIEW ext_test_summary;
+                 CREATE VIEW ext_test_summary AS SELECT COUNT(uuid) AS id FROM accounts;",
+            )?;
+            stmt.query_row([], |row| row.get(0))
+        });
+        assert_matches!(
+            result,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::AuthorizationForStatementDenied
+        );
+    }
+
+    #[test]
+    fn with_extension_reader_does_not_restrict_later_writes() {
+        let mut st = ext_test_state();
+
+        // The restriction ends when the closure succeeds, and when it returns an error.
+        for (sql, exp_success) in [("SELECT 1", true), ("SELECT uuid FROM accounts", false)] {
+            let result: Result<(), rusqlite::Error> = st
+                .wallet_mut()
+                .db_mut()
+                .with_extension_reader(|reader| reader.query_row(sql, [], |_| Ok(())));
+            assert_eq!(result.is_ok(), exp_success);
+
+            assert!(st.wallet().conn().is_autocommit());
+            st.wallet_mut()
+                .conn_mut()
+                .execute(
+                    "INSERT INTO ext_test_notes (account_uuid, note) VALUES (x'00', 'after')",
+                    [],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn authorizer_guard_removes_its_authorizer_when_dropped() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        // The authorizer owns `owned`, so `owned` lives as long as the authorizer is installed.
+        let owned = Arc::new(());
+        let observer = Arc::downgrade(&owned);
+
+        let guard = AuthorizerGuard::install(&mut conn, move |_| {
+            let _owned = &owned;
+            Authorization::Allow
+        })
+        .unwrap();
+        assert!(observer.upgrade().is_some());
+
+        drop(guard);
+        assert!(observer.upgrade().is_none());
     }
 
     #[test]
