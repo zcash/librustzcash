@@ -5,11 +5,14 @@ use std::{
 };
 
 use ::transparent::bundle::OutPoint;
-use zcash_primitives::transaction::TxVersion;
-use zcash_primitives::transaction::fees::{
-    FeeRule,
-    transparent::{self, InputSize},
-    zip317 as prim_zip317,
+use zcash_primitives::transaction::{
+    TxVersion,
+    builder::UnsatisfiableForm,
+    fees::{
+        FeeRule,
+        transparent::{self, InputSize},
+        zip317 as prim_zip317,
+    },
 };
 use zcash_protocol::{
     PoolType, ShieldedPool,
@@ -439,8 +442,9 @@ pub enum ChangeError<E, NoteRefT> {
     UnsupportedChangePool(PoolType),
     /// An error occurred that was specific to the change selection strategy in use.
     StrategyError(E),
-    /// The proposed bundle structure would violate bundle type construction rules.
-    BundleError(&'static str),
+    /// No bundle of the form that the fee is computed for can have the spends and outputs of the
+    /// transaction in the value pool that the wrapped error names.
+    UnsatisfiableForm(UnsatisfiableForm),
 }
 
 impl<CE: fmt::Display, N: fmt::Display> fmt::Display for ChangeError<CE, N> {
@@ -482,12 +486,7 @@ impl<CE: fmt::Display, N: fmt::Display> fmt::Display for ChangeError<CE, N> {
             ChangeError::StrategyError(err) => {
                 write!(f, "{err}")
             }
-            ChangeError::BundleError(err) => {
-                write!(
-                    f,
-                    "The proposed transaction structure violates bundle type constraints: {err}"
-                )
-            }
+            ChangeError::UnsatisfiableForm(err) => write!(f, "{err}"),
         }
     }
 }
@@ -500,6 +499,7 @@ where
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self {
             ChangeError::StrategyError(e) => Some(e),
+            ChangeError::UnsatisfiableForm(e) => Some(e),
             _ => None,
         }
     }

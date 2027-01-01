@@ -3,10 +3,10 @@
 
 use std::convert::Infallible;
 
-use sapling::builder::{BundleType, OutputInfo, SpendInfo};
+use sapling::builder::{OutputInfo, SpendInfo};
 use zcash_protocol::value::Zatoshis;
 
-/// A trait that provides a minimized view of Sapling bundle configuration
+/// A trait that provides a minimized view of the spends and outputs of a Sapling bundle,
 /// suitable for use in fee and change calculation.
 pub trait BundleView<NoteRef> {
     /// The type of inputs to the bundle.
@@ -14,8 +14,6 @@ pub trait BundleView<NoteRef> {
     /// The type of inputs of the bundle.
     type Out: OutputView;
 
-    /// Returns the type of the bundle
-    fn bundle_type(&self) -> BundleType;
     /// Returns the inputs to the bundle.
     fn inputs(&self) -> &[Self::In];
     /// Returns the outputs of the bundle.
@@ -23,34 +21,26 @@ pub trait BundleView<NoteRef> {
 }
 
 impl<'a, NoteRef, In: InputView<NoteRef>, Out: OutputView> BundleView<NoteRef>
-    for (BundleType, &'a [In], &'a [Out])
+    for (&'a [In], &'a [Out])
 {
     type In = In;
     type Out = Out;
 
-    fn bundle_type(&self) -> BundleType {
+    fn inputs(&self) -> &[In] {
         self.0
     }
 
-    fn inputs(&self) -> &[In] {
-        self.1
-    }
-
     fn outputs(&self) -> &[Out] {
-        self.2
+        self.1
     }
 }
 
-/// A [`BundleView`] for the empty bundle with [`BundleType::DEFAULT`] bundle type.
+/// A [`BundleView`] for a bundle without spends and outputs.
 pub struct EmptyBundleView;
 
 impl<NoteRef> BundleView<NoteRef> for EmptyBundleView {
     type In = Infallible;
     type Out = Infallible;
-
-    fn bundle_type(&self) -> BundleType {
-        BundleType::DEFAULT
-    }
 
     fn inputs(&self) -> &[Self::In] {
         &[]

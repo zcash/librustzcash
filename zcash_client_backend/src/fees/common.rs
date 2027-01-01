@@ -5,12 +5,13 @@ use core::{
 };
 use std::num::{NonZeroU64, NonZeroUsize};
 
-use zcash_primitives::transaction::TxVersion;
-#[cfg(feature = "orchard")]
-use zcash_primitives::transaction::builder::BundlePadding;
-use zcash_primitives::transaction::fees::{
-    FeeRule, transparent,
-    zip317::{P2PKH_STANDARD_OUTPUT_SIZE, minimum_fee},
+use zcash_primitives::transaction::{
+    TxVersion,
+    builder::{ActionBundleForm, BundleContents, BundleForms, ShieldedContents},
+    fees::{
+        FeeRule, transparent,
+        zip317::{P2PKH_STANDARD_OUTPUT_SIZE, minimum_fee},
+    },
 };
 #[cfg(feature = "orchard")]
 use zcash_protocol::zip318::PoolMigrationConstants;
@@ -18,9 +19,10 @@ use zcash_protocol::zip318::PoolMigrationConstants;
 use crate::data_api::anchor_retention::PoolMigrationParams;
 use zcash_protocol::{
     PoolType, ShieldedPool, TransparentPool,
-    consensus::{self, BlockHeight, NetworkUpgrade},
+    consensus::{self, BlockHeight, BranchId, NetworkUpgrade},
     memo::MemoBytes,
     value::{BalanceError, Zatoshis},
+    zip218::ShieldedCounts,
 };
 
 use crate::data_api::{AccountMeta, ChangeReceivers, wallet::TargetHeight};
@@ -39,6 +41,68 @@ use {super::TransparentChangePolicy, crate::data_api::TransparentChangeKind};
 /// minimum fee in effect at the target height; change above this cap is kept as a change output
 /// so that a mis-set dust threshold cannot burn more than this as fee.
 pub(crate) const DUST_TO_FEE_CAP_MINIMUM_FEES: u64 = 10;
+
+/// The forms of the shielded bundles of a transaction that has the shape of a [ZIP 318] migration
+/// transfer: the Ironwood bundle has no padding, and the other bundles have their default forms.
+///
+/// [ZIP 318]: https://zips.z.cash/zip-0318
+pub(crate) const CANONICAL_CROSSING_FORMS: BundleForms = BundleForms::new(
+    BundleForms::DEFAULT.sapling(),
+    BundleForms::DEFAULT.orchard(),
+    ActionBundleForm::UNPADDED,
+);
+
+/// Returns the forms of the shielded bundles that the fee of a transaction is computed for.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `is_canonical_crossing`: whether the transaction has the shape of a [ZIP 318] migration
+///   transfer.
+///
+/// Outputs: [`CANONICAL_CROSSING_FORMS`] for a canonical crossing, and [`BundleForms::DEFAULT`]
+/// for any other transaction.
+///
+/// Side effects: None.
+///
+/// [ZIP 318]: https://zips.z.cash/zip-0318
+fn forms_for_fee(is_canonical_crossing: bool) -> BundleForms {
+    if is_canonical_crossing {
+        CANONICAL_CROSSING_FORMS
+    } else {
+        BundleForms::DEFAULT
+    }
+}
+
+/// Returns the numbers of spends and outputs that the views of the shielded bundles request.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `sapling`, `orchard`, `ironwood`: the views of the bundles.
+///
+/// Outputs: the numbers of spends and outputs of each view. Without the `orchard` feature, the
+/// Orchard and the Ironwood bundles are empty.
+///
+/// Side effects: None.
+fn requested_contents<NoteRefT>(
+    sapling: &impl sapling_fees::BundleView<NoteRefT>,
+    #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
+    #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+) -> ShieldedContents {
+    let sapling_contents = BundleContents::new(sapling.inputs().len(), sapling.outputs().len());
+    let contents = ShieldedContents::EMPTY.with_sapling(sapling_contents);
+    #[cfg(feature = "orchard")]
+    let contents = {
+        let orchard_contents = BundleContents::new(orchard.inputs().len(), orchard.outputs().len());
+        let ironwood_contents =
+            BundleContents::new(ironwood.inputs().len(), ironwood.outputs().len());
+        contents
+            .with_orchard(orchard_contents)
+            .with_ironwood(ironwood_contents)
+    };
+    contents
+}
 
 pub(crate) struct NetFlows {
     t_in: Zatoshis,
@@ -360,18 +424,6 @@ pub(crate) fn single_pool_output_balance<P: consensus::Parameters, NoteRefT: Clo
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
     #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
     #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
-    // The transactional bundle padding the transaction builder will use for the Orchard and
-    // Ironwood bundles respectively; the action counts computed here must match them so the
-    // builder's exact-balance check succeeds (see `orchard_fees::transactional_action_count`).
-    //
-    // This is `BundlePadding` rather than `BundleType` deliberately: coinbase construction is a
-    // property of the whole transaction, never of one pool, and a fee is never computed for a
-    // coinbase transaction at all. Carrying padding keeps a per-pool coinbase unrepresentable, as
-    // `BuildConfig::Standard` does for the builder.
-    //
-    // There is no matching Ironwood parameter. That bundle's padding is DERIVED from the
-    // transaction's shape (see `ironwood_is_canonical_crossing` below), not chosen by the caller.
-    #[cfg(feature = "orchard")] orchard_padding: BundlePadding,
     // The anchor the shielded bundles will be proved against, and the ZIP 318 parameters in force
     // for the wallet proposing the transaction. A canonical crossing must be anchored to a
     // boundary of the bucket grid, so the padding decision depends on both. The grid comes from
@@ -462,46 +514,6 @@ where
         .total_out()
         .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
 
-    let sapling_input_count = |change_count| {
-        sapling
-            .bundle_type()
-            .num_spends(
-                sapling.inputs().len(),
-                sapling.outputs().len() + change_count,
-            )
-            .map_err(ChangeError::BundleError)
-    };
-    let sapling_output_count = |change_count| {
-        sapling
-            .bundle_type()
-            .num_outputs(
-                sapling.inputs().len(),
-                sapling.outputs().len() + change_count,
-            )
-            .map_err(ChangeError::BundleError)
-    };
-
-    #[cfg(feature = "orchard")]
-    let orchard_action_count = |change_count| {
-        orchard_fees::transactional_action_count(
-            orchard_padding.bundle_type(),
-            orchard.bundle_version(),
-            orchard.inputs().len(),
-            orchard.outputs().len() + change_count,
-        )
-        .map_err(ChangeError::BundleError)
-    };
-    #[cfg(not(feature = "orchard"))]
-    let orchard_action_count = |change_count: usize| -> Result<usize, ChangeError<E, NoteRefT>> {
-        if change_count != 0 {
-            Err(ChangeError::BundleError(
-                "Nonzero Orchard change requested but the `orchard` feature is not enabled.",
-            ))
-        } else {
-            Ok(0)
-        }
-    };
-
     // The Ironwood bundle is accounted separately from Orchard: a V6 transaction
     // carries distinct Orchard and Ironwood bundles, each padded to its own
     // action floor. Callers route Ironwood inputs/outputs into the `ironwood`
@@ -540,33 +552,32 @@ where
             && constants
                 .anchor_grid().is_boundary(_anchor_height)
     };
-    #[cfg(feature = "orchard")]
-    let ironwood_action_count = |change: OutputManifest| {
-        // The Ironwood bundle drops its padding exactly when doing so makes the transaction look
-        // like a migration transfer, and is padded otherwise. This is not the caller's to choose.
-        let padding = if ironwood_is_canonical_crossing(change) {
-            BundlePadding::UNPADDED
-        } else {
-            BundlePadding::DEFAULT
-        };
-        orchard_fees::transactional_action_count(
-            padding.bundle_type(),
-            ironwood.bundle_version(),
-            ironwood.inputs().len(),
-            ironwood.outputs().len() + change.ironwood(),
-        )
-        .map_err(ChangeError::BundleError)
-    };
     #[cfg(not(feature = "orchard"))]
-    let ironwood_action_count =
-        |change: OutputManifest| -> Result<usize, ChangeError<E, NoteRefT>> {
-            if change.ironwood() != 0 {
-                Err(ChangeError::BundleError(
-                    "Nonzero Ironwood change requested but the `orchard` feature is not enabled.",
-                ))
-            } else {
-                Ok(0)
-            }
+    let ironwood_is_canonical_crossing = |_: OutputManifest| false;
+
+    // The numbers of spends, outputs and actions of the bundles that the transaction builder will
+    // construct for the requested spends and outputs and the given change. The builder's
+    // exact-balance check succeeds only for the fee of these numbers.
+    let consensus_branch_id = BranchId::for_height(cfg.params, BlockHeight::from(target_height));
+    let requested = requested_contents(
+        sapling,
+        #[cfg(feature = "orchard")]
+        orchard,
+        #[cfg(feature = "orchard")]
+        ironwood,
+    );
+    let shielded_counts =
+        |change: OutputManifest| -> Result<ShieldedCounts, ChangeError<E, NoteRefT>> {
+            let with_change = |bundle: BundleContents, change_count| {
+                BundleContents::new(bundle.spends(), bundle.outputs() + change_count)
+            };
+            let contents = ShieldedContents::EMPTY
+                .with_sapling(with_change(requested.sapling(), change.sapling()))
+                .with_orchard(with_change(requested.orchard(), change.orchard()))
+                .with_ironwood(with_change(requested.ironwood(), change.ironwood()));
+            forms_for_fee(ironwood_is_canonical_crossing(change))
+                .shielded_counts(consensus_branch_id, &contents)
+                .map_err(ChangeError::UnsatisfiableForm)
         };
 
     let transparent_input_sizes = transparent_inputs
@@ -610,6 +621,7 @@ where
     // Note that using the `DustAction::AddDustToFee` policy inherently leaks
     // more information.
 
+    let min_counts = shielded_counts(OutputManifest::ZERO)?;
     let min_fee = cfg
         .fee_rule
         .fee_required(
@@ -617,10 +629,10 @@ where
             BlockHeight::from(target_height),
             transparent_input_sizes.clone(),
             transparent_output_sizes.clone(),
-            sapling_input_count(0)?,
-            sapling_output_count(0)?,
-            orchard_action_count(0)?,
-            ironwood_action_count(OutputManifest::ZERO)?,
+            min_counts.sapling_spends(),
+            min_counts.sapling_outputs(),
+            min_counts.orchard_actions(),
+            min_counts.ironwood_actions(),
         )
         .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?;
 
@@ -712,8 +724,6 @@ where
             #[cfg(feature = "orchard")]
             ironwood,
             #[cfg(feature = "orchard")]
-            orchard_padding,
-            #[cfg(feature = "orchard")]
             _anchor_height,
             #[cfg(feature = "orchard")]
             _zip318,
@@ -742,6 +752,7 @@ where
             (vec![], min_fee)
         }
         _ => {
+            let target_counts = shielded_counts(target_change_counts)?;
             let max_fee = max(
                 min_fee,
                 cfg.fee_rule
@@ -754,10 +765,10 @@ where
                             // Count the change output when change is to be returned to the
                             // transparent pool.
                             .chain(transparent_change_size),
-                        sapling_input_count(target_change_counts.sapling())?,
-                        sapling_output_count(target_change_counts.sapling())?,
-                        orchard_action_count(target_change_counts.orchard())?,
-                        ironwood_action_count(target_change_counts)?,
+                        target_counts.sapling_spends(),
+                        target_counts.sapling_outputs(),
+                        target_counts.orchard_actions(),
+                        target_counts.ironwood_actions(),
                     )
                     .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?,
             );
@@ -785,25 +796,18 @@ where
 
             // If we don't have as many change outputs as we expected, recompute the fee.
             let total_fee = if split_count < target_change_count {
-                let sapling_change_count = if change_pool == ShieldedPool::Sapling {
-                    split_count
-                } else {
-                    0
-                };
+                let split_change = OutputManifest::for_pool(change_pool, split_count);
+                let split_counts = shielded_counts(split_change)?;
                 cfg.fee_rule
                     .fee_required(
                         cfg.params,
                         BlockHeight::from(target_height),
                         transparent_input_sizes,
                         transparent_output_sizes,
-                        sapling_input_count(sapling_change_count)?,
-                        sapling_output_count(sapling_change_count)?,
-                        orchard_action_count(if change_pool == ShieldedPool::Orchard {
-                            split_count
-                        } else {
-                            0
-                        })?,
-                        ironwood_action_count(OutputManifest::for_pool(change_pool, split_count))?,
+                        split_counts.sapling_spends(),
+                        split_counts.sapling_outputs(),
+                        split_counts.orchard_actions(),
+                        split_counts.ironwood_actions(),
                     )
                     .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?
             } else {
@@ -958,16 +962,20 @@ where
             .filter(|c| c.output_pool() == PoolType::IRONWOOD)
             .count(),
     };
+    let final_counts = shielded_counts(final_change)?;
     let sapling_real_outputs = sapling.outputs().len() + final_change.sapling();
-    let sapling_dummy_outputs = sapling_output_count(final_change.sapling())?
+    let sapling_dummy_outputs = final_counts
+        .sapling_outputs()
         .checked_sub(sapling_real_outputs)
         .expect("the Sapling action count includes every real output");
     #[cfg(feature = "orchard")]
-    let orchard_dummy_outputs = orchard_action_count(final_change.orchard())?
+    let orchard_dummy_outputs = final_counts
+        .orchard_actions()
         .checked_sub(orchard.outputs().len() + final_change.orchard())
         .expect("the Orchard action count includes every real output");
     #[cfg(feature = "orchard")]
-    let ironwood_dummy_outputs = ironwood_action_count(final_change)?
+    let ironwood_dummy_outputs = final_counts
+        .ironwood_actions()
         .checked_sub(ironwood.outputs().len() + final_change.ironwood())
         .expect("the Ironwood action count includes every real output");
 
@@ -1162,9 +1170,6 @@ pub(crate) fn check_for_uneconomic_inputs<
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
     #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
     #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
-    // The Orchard-pool bundle type the builder will use; the action counts computed
-    // for the grace-input check must match it (see `single_pool_output_balance`).
-    #[cfg(feature = "orchard")] orchard_padding: BundlePadding,
     #[cfg(feature = "orchard")] anchor_height: BlockHeight,
     #[cfg(feature = "orchard")] zip318: &PoolMigrationParams,
     marginal_fee: Zatoshis,
@@ -1265,15 +1270,17 @@ where
         return Ok(());
     }
 
-    let (s_inputs_len, s_outputs_len) = (sapling.inputs().len(), sapling.outputs().len());
-    #[cfg(feature = "orchard")]
-    let (o_inputs_len, o_outputs_len) = (orchard.inputs().len(), orchard.outputs().len());
-    #[cfg(not(feature = "orchard"))]
-    let (o_inputs_len, o_outputs_len) = (0usize, 0usize);
-    #[cfg(feature = "orchard")]
-    let (i_inputs_len, i_outputs_len) = (ironwood.inputs().len(), ironwood.outputs().len());
-    #[cfg(not(feature = "orchard"))]
-    let (i_inputs_len, i_outputs_len) = (0usize, 0usize);
+    let consensus_branch_id = BranchId::for_height(params, target_height);
+    let requested = requested_contents(
+        sapling,
+        #[cfg(feature = "orchard")]
+        orchard,
+        #[cfg(feature = "orchard")]
+        ironwood,
+    );
+    let s_outputs_len = requested.sapling().outputs();
+    let o_outputs_len = requested.orchard().outputs();
+    let i_outputs_len = requested.ironwood().outputs();
 
     // The total input sizes with the first `n` dust inputs included, for each `n`.
     let t_input_bytes = iter::once(t_non_dust_bytes)
@@ -1294,9 +1301,15 @@ where
             t_output_bytes + change.transparent * P2PKH_STANDARD_OUTPUT_SIZE,
         )
     };
-    let s_non_dust = s_inputs_len.checked_sub(s_dust.len()).unwrap();
-    let o_non_dust = o_inputs_len.checked_sub(o_dust.len()).unwrap();
-    let i_non_dust = i_inputs_len.checked_sub(i_dust.len()).unwrap();
+    let non_dust_spends = |bundle: BundleContents, dust: &[NoteRefT]| {
+        bundle
+            .spends()
+            .checked_sub(dust.len())
+            .expect("the dust spends are some of the spends")
+    };
+    let s_non_dust = non_dust_spends(requested.sapling(), &s_dust);
+    let o_non_dust = non_dust_spends(requested.orchard(), &o_dust);
+    let i_non_dust = non_dust_spends(requested.ironwood(), &i_dust);
 
     // Return the number of allowed dust inputs from each pool.
     let allowed_dust = |change: &OutputManifest| {
@@ -1332,9 +1345,7 @@ where
 
         // We'll be spending the non-dust and allowed dust in each pool.
         let s_req_inputs = s_non_dust + s_allowed;
-        #[cfg(feature = "orchard")]
         let o_req_inputs = o_non_dust + o_allowed;
-        #[cfg(feature = "orchard")]
         let i_req_inputs = i_non_dust + i_allowed;
 
         // This calculates the hypothetical number of actions with given extra inputs,
@@ -1344,63 +1355,40 @@ where
         // whether we can freely add an extra input from a given pool, we need to call
         // them both with and without that input; if the number of actions does not
         // increase, then the input is free to add.
-        let hypothetical_actions = |t_extra, s_extra, _o_extra, _i_extra| {
-            let s_spend_count = sapling
-                .bundle_type()
-                .num_spends(s_req_inputs + s_extra, s_outputs_len + change.sapling)
-                .map_err(ChangeError::BundleError)?;
+        let hypothetical_actions = |t_extra, s_extra, o_extra, i_extra| {
+            let sapling_contents =
+                BundleContents::new(s_req_inputs + s_extra, s_outputs_len + change.sapling);
+            let orchard_contents =
+                BundleContents::new(o_req_inputs + o_extra, o_outputs_len + change.orchard);
+            let ironwood_contents =
+                BundleContents::new(i_req_inputs + i_extra, i_outputs_len + change.ironwood);
+            let contents = ShieldedContents::EMPTY
+                .with_sapling(sapling_contents)
+                .with_orchard(orchard_contents)
+                .with_ironwood(ironwood_contents);
 
-            let s_output_count = sapling
-                .bundle_type()
-                .num_outputs(s_req_inputs + s_extra, s_outputs_len + change.sapling)
-                .map_err(ChangeError::BundleError)?;
-
-            #[cfg(feature = "orchard")]
-            let o_action_count = orchard_fees::transactional_action_count(
-                orchard_padding.bundle_type(),
-                orchard.bundle_version(),
-                o_req_inputs + _o_extra,
-                o_outputs_len + change.orchard,
-            )
-            .map_err(ChangeError::BundleError)?;
-            #[cfg(not(feature = "orchard"))]
-            let o_action_count = 0;
-
-            // The Ironwood padding is derived here on the same rule as in
+            // The form of the Ironwood bundle is derived here on the same rule as in
             // `single_pool_output_balance`, over this hypothetical change manifest rather than the
             // chosen one, so that the two agree about what each candidate would cost.
             #[cfg(feature = "orchard")]
-            let i_padding = {
-                let constants = zip318;
-                let canonical = o_req_inputs + _o_extra == 1
-                    && i_req_inputs + _i_extra == 0
-                    && change.ironwood == 0
-                    && match ironwood.outputs() {
-                        [output] => constants.is_canonical_denomination(output.value()),
-                        _ => false,
-                    }
-                    && constants.anchor_grid().is_boundary(anchor_height);
-                if canonical {
-                    BundlePadding::UNPADDED
-                } else {
-                    BundlePadding::DEFAULT
+            let is_canonical_crossing = orchard_contents.spends() == 1
+                && ironwood_contents.spends() == 0
+                && change.ironwood == 0
+                && match ironwood.outputs() {
+                    [output] => zip318.is_canonical_denomination(output.value()),
+                    _ => false,
                 }
-            };
-            #[cfg(feature = "orchard")]
-            let i_action_count = orchard_fees::transactional_action_count(
-                i_padding.bundle_type(),
-                ironwood.bundle_version(),
-                i_req_inputs + _i_extra,
-                i_outputs_len + change.ironwood,
-            )
-            .map_err(ChangeError::BundleError)?;
+                && zip318.anchor_grid().is_boundary(anchor_height);
             #[cfg(not(feature = "orchard"))]
-            let i_action_count = 0;
+            let is_canonical_crossing = false;
+            let counts = forms_for_fee(is_canonical_crossing)
+                .shielded_counts(consensus_branch_id, &contents)
+                .map_err(ChangeError::UnsatisfiableForm)?;
 
             Ok(t_actions(t_allowed + t_extra, change)?
-                + max(s_spend_count, s_output_count)
-                + o_action_count
-                + i_action_count)
+                + max(counts.sapling_spends(), counts.sapling_outputs())
+                + counts.orchard_actions()
+                + counts.ironwood_actions())
         };
 
         // First calculate the baseline number of logical actions with only the definitely
@@ -1515,7 +1503,6 @@ mod transparent_dust_tests {
             data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
             fees::orchard::EmptyBundleView as EmptyOrchardBundle,
         },
-        zcash_primitives::transaction::builder::BundlePadding,
         zcash_protocol::zip318::BlockSpacing,
     };
     #[cfg(feature = "transparent-inputs")]
@@ -1644,8 +1631,6 @@ mod transparent_dust_tests {
             &EmptyOrchardBundle,
             #[cfg(feature = "orchard")]
             &EmptyOrchardBundle,
-            #[cfg(feature = "orchard")]
-            BundlePadding::DEFAULT,
             #[cfg(feature = "orchard")]
             anchor_height,
             #[cfg(feature = "orchard")]

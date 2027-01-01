@@ -27,8 +27,6 @@ use super::{
 use super::TransparentChangePolicy;
 #[cfg(feature = "orchard")]
 use super::orchard as orchard_fees;
-#[cfg(feature = "orchard")]
-use zcash_primitives::transaction::builder::BundlePadding;
 
 /// A change strategy that proposes change as a single output. The output pool is chosen
 /// as the most current pool that avoids unnecessary pool-crossing (with a specified
@@ -149,9 +147,6 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
             orchard,
             #[cfg(feature = "orchard")]
             ironwood,
-            // The fixed-fee strategy has no unpadded opt-in; keep the padded default.
-            #[cfg(feature = "orchard")]
-            BundlePadding::DEFAULT,
             anchor_height,
             zip318,
             self.change_memo.as_ref(),
@@ -217,7 +212,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(60000),
@@ -266,7 +260,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[
                     TestSaplingInput {
                         note_id: 0,

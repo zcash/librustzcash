@@ -39,7 +39,7 @@ use super::{
 #[cfg(feature = "transparent-inputs")]
 use super::TransparentChangePolicy;
 #[cfg(feature = "orchard")]
-use {super::orchard as orchard_fees, zcash_primitives::transaction::builder::BundlePadding};
+use super::orchard as orchard_fees;
 
 /// An extension to the [`FeeRule`] trait that exposes methods required for
 /// ZIP 317 fee calculation.
@@ -209,11 +209,6 @@ where
             orchard,
             #[cfg(feature = "orchard")]
             ironwood,
-            // The Orchard bundle is always padded to the default floor. Only the Ironwood
-            // bundle's padding varies, and it is derived from the transaction's shape rather
-            // than chosen here.
-            #[cfg(feature = "orchard")]
-            BundlePadding::DEFAULT,
             anchor_height,
             zip318,
             self.change_memo.as_ref(),
@@ -370,11 +365,6 @@ where
             orchard,
             #[cfg(feature = "orchard")]
             ironwood,
-            // The Orchard bundle is always padded to the default floor. Only the Ironwood
-            // bundle's padding varies, and it is derived from the transaction's shape rather
-            // than chosen here.
-            #[cfg(feature = "orchard")]
-            BundlePadding::DEFAULT,
             anchor_height,
             zip318,
             self.change_memo.as_ref(),
@@ -449,6 +439,18 @@ mod tests {
     };
 
     use super::SingleOutputChangeStrategy;
+
+    /// The height from which the network of [`network_through`] is in its one consensus branch.
+    #[cfg(feature = "orchard")]
+    const LOCAL_ACTIVATION: BlockHeight = BlockHeight::from_u32(1);
+
+    /// Returns the network on which every network upgrade through `upgrade` activates at
+    /// [`LOCAL_ACTIVATION`], and no later network upgrade activates.
+    #[cfg(feature = "orchard")]
+    fn network_through(upgrade: NetworkUpgrade) -> LocalNetwork {
+        LocalNetwork::new(&[(upgrade, LOCAL_ACTIVATION)])
+            .expect("one activation step is in activation order")
+    }
 
     #[test]
     #[cfg(feature = "transparent-inputs")]
@@ -606,7 +608,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -660,7 +661,6 @@ mod tests {
                     &[] as &[TestTransparentInput],
                     &[] as &[TxOut<Zatoshis>],
                     &(
-                        sapling::builder::BundleType::DEFAULT,
                         &[TestSaplingInput {
                             note_id: 0,
                             value: Zatoshis::const_from_u64(750_0000),
@@ -724,7 +724,6 @@ mod tests {
                 &[] as &[TestTransparentInput],
                 &[] as &[TxOut<Zatoshis>],
                 &(
-                    sapling::builder::BundleType::DEFAULT,
                     &[TestSaplingInput {
                         note_id: 0,
                         value: Zatoshis::const_from_u64(600_0000),
@@ -775,7 +774,6 @@ mod tests {
                 &[] as &[TestTransparentInput],
                 &[] as &[TxOut<Zatoshis>],
                 &(
-                    sapling::builder::BundleType::DEFAULT,
                     &[TestSaplingInput {
                         note_id: 0,
                         value: Zatoshis::const_from_u64(50000),
@@ -821,7 +819,6 @@ mod tests {
                 &[] as &[TestTransparentInput],
                 &[] as &[TxOut<Zatoshis>],
                 &(
-                    sapling::builder::BundleType::DEFAULT,
                     &[TestSaplingInput {
                         note_id: 0,
                         value: Zatoshis::const_from_u64(50000),
@@ -872,7 +869,6 @@ mod tests {
                 &[] as &[TestTransparentInput],
                 &[] as &[TxOut<Zatoshis>],
                 &(
-                    sapling::builder::BundleType::DEFAULT,
                     &[TestSaplingInput {
                         note_id: 0,
                         value: Zatoshis::const_from_u64(50000),
@@ -917,11 +913,8 @@ mod tests {
 
         // spend a single Sapling note that is sufficient to pay the fee
         let result = change_strategy.compute_balance(
-            &Network::TestNetwork,
-            Network::TestNetwork
-                .activation_height(NetworkUpgrade::Nu5)
-                .unwrap()
-                .into(),
+            &network_through(NetworkUpgrade::Nu6_2),
+            LOCAL_ACTIVATION.into(),
             TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
@@ -931,7 +924,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -939,7 +931,6 @@ mod tests {
                 &[] as &[Infallible],
             ),
             &(
-                ::orchard::bundle::BundleVersion::orchard_v2(),
                 &[] as &[Infallible],
                 &[OrchardPayment::new(Zatoshis::const_from_u64(30000))][..],
             ),
@@ -986,7 +977,6 @@ mod tests {
             &[] as &[TxOut<Zatoshis>],
             &sapling_fees::EmptyBundleView,
             &(
-                ::orchard::bundle::BundleVersion::orchard_v3(),
                 &[TestOrchardInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(80000),
@@ -1041,11 +1031,8 @@ mod tests {
         // The shielded views are empty: the transaction has no shielded flows, so the change
         // output the strategy proposes is the only thing that will populate one of them.
         let sapling_view = sapling_fees::EmptyBundleView;
-        let ironwood_view = (
-            ::orchard::bundle::BundleVersion::ironwood_v3(),
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
+        let orchard_view = orchard_fees::EmptyBundleView;
+        let ironwood_view = orchard_fees::EmptyBundleView;
 
         // This transaction is not one half of a ZIP 320 pair, so it has no ephemeral balance.
         let ephemeral_balance = None;
@@ -1054,34 +1041,16 @@ mod tests {
         // change output: the assertions below are about the pool it lands in, not the split.
         let wallet_meta = AccountMeta::new(None, None, None, all_change_receivers());
 
-        // The Orchard bundle version whose action-count policy applies at each height. The
-        // Orchard view is empty in both cases and so contributes no actions, but the version
-        // is what the transaction builder will be configured with.
-        let pre_nu6_3_orchard_view = (
-            ::orchard::bundle::BundleVersion::orchard_v2(),
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
-        let post_nu6_3_orchard_view = (
-            ::orchard::bundle::BundleVersion::orchard_v3(),
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
-
-        let pre_nu6_3_height: TargetHeight = Network::TestNetwork
-            .activation_height(NetworkUpgrade::Nu5)
-            .unwrap()
-            .into();
-        let post_nu6_3_height: TargetHeight = Network::TestNetwork
-            .activation_height(NetworkUpgrade::Nu6_3)
-            .unwrap()
-            .into();
+        // The consensus branches before and after NU6.3.
+        let pre_nu6_3_network = network_through(NetworkUpgrade::Nu6_2);
+        let post_nu6_3_network = network_through(NetworkUpgrade::Nu6_3);
+        let target_height = TargetHeight::from(LOCAL_ACTIVATION);
 
         // Before NU6.3, value may freely enter the Orchard pool, so the fallback is honoured
         // as given and the change is returned to Orchard.
         let pre_nu6_3_balance = change_strategy.compute_balance::<_, Infallible>(
-            &Network::TestNetwork,
-            pre_nu6_3_height,
+            &pre_nu6_3_network,
+            target_height,
             TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
@@ -1091,7 +1060,7 @@ mod tests {
             &transparent_inputs,
             &transparent_outputs,
             &sapling_view,
-            &pre_nu6_3_orchard_view,
+            &orchard_view,
             &ironwood_view,
             ephemeral_balance,
             &wallet_meta,
@@ -1111,8 +1080,8 @@ mod tests {
         // output is charged to the Ironwood bundle instead of the Orchard one, and each pads
         // to the same two-action floor.
         let post_nu6_3_balance = change_strategy.compute_balance::<_, Infallible>(
-            &Network::TestNetwork,
-            post_nu6_3_height,
+            &post_nu6_3_network,
+            target_height,
             TxVersion::V6,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
@@ -1122,7 +1091,7 @@ mod tests {
             &transparent_inputs,
             &transparent_outputs,
             &sapling_view,
-            &post_nu6_3_orchard_view,
+            &orchard_view,
             &ironwood_view,
             ephemeral_balance,
             &wallet_meta,
@@ -1153,6 +1122,7 @@ mod tests {
             AnchorRetentionInterval::ZIP_318,
         );
         let interval = AnchorBucketInterval::ZIP_318;
+        let network = network_through(NetworkUpgrade::Nu6_3);
 
         // An anchor ON the grid, as a canonical crossing requires.
         let anchor = zcash_protocol::zip318::AnchorGrid::new(
@@ -1168,32 +1138,17 @@ mod tests {
             note_id: 0,
             value: Zatoshis::const_from_u64(10_000_000),
         }];
-        let orchard_view = (
-            ::orchard::bundle::BundleVersion::orchard_v3(),
-            &orchard_inputs[..],
-            &[] as &[Infallible],
-        );
-        let sapling_view = (
-            sapling::builder::BundleType::DEFAULT,
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
+        let orchard_view = (&orchard_inputs[..], &[] as &[Infallible]);
+        let sapling_view = (&[] as &[Infallible], &[] as &[Infallible]);
 
         let recorded_for = |value: Zatoshis| {
             let ironwood_outputs = [OrchardPayment::new(value)];
-            let ironwood_view = (
-                ::orchard::bundle::BundleVersion::ironwood_v3(),
-                &[] as &[Infallible],
-                &ironwood_outputs[..],
-            );
+            let ironwood_view = (&[] as &[Infallible], &ironwood_outputs[..]);
             change_strategy
                 .compute_balance::<_, u32>(
-                    &Network::TestNetwork,
+                    &network,
                     height,
-                    TxVersion::suggested_for_height(
-                        &Network::TestNetwork,
-                        BlockHeight::from(height),
-                    ),
+                    TxVersion::suggested_for_height(&network, BlockHeight::from(height)),
                     anchor,
                     &zip318,
                     &[] as &[TestTransparentInput],
@@ -1232,17 +1187,9 @@ mod tests {
             zcash_protocol::zip318::BlockSpacing::UNIFORM,
             AnchorRetentionInterval::ZIP_318,
         );
-        let sapling_view = (
-            sapling::builder::BundleType::DEFAULT,
-            &[] as &[Infallible],
-            &[] as &[Infallible],
-        );
+        let sapling_view = (&[] as &[Infallible], &[] as &[Infallible]);
         let ironwood_outputs = [OrchardPayment::new(MAX_RESIDUAL_VALUE)];
-        let ironwood_view = (
-            ::orchard::bundle::BundleVersion::ironwood_v3(),
-            &[] as &[Infallible],
-            &ironwood_outputs[..],
-        );
+        let ironwood_view = (&[] as &[Infallible], &ironwood_outputs[..]);
         let strategy = |dust_output_policy| {
             SingleOutputChangeStrategy::<_, MockWalletDb>::new(
                 Zip317FeeRule::standard(),
@@ -1267,11 +1214,7 @@ mod tests {
                     .and_then(|v| v + DUST_CHANGE)
                     .unwrap(),
             }];
-            let orchard_view = (
-                ::orchard::bundle::BundleVersion::orchard_v3(),
-                &orchard_inputs[..],
-                &[] as &[Infallible],
-            );
+            let orchard_view = (&orchard_inputs[..], &[] as &[Infallible]);
             let balance_under = |dust_output_policy| {
                 strategy(dust_output_policy).compute_balance::<_, u32>(
                     &net,
@@ -1311,7 +1254,8 @@ mod tests {
         // V6 transactions carry a separate Ironwood bundle, so a populated
         // Ironwood view must contribute its own actions to the fee rather than
         // being treated as zero. Compare two otherwise-identical balances that
-        // differ only by the presence of an Ironwood output.
+        // differ only by the presence of an Ironwood output. Each spends more Orchard value than
+        // its change, so the change stays in the Orchard pool.
         let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
             Zip317FeeRule::standard(),
             None,
@@ -1319,31 +1263,25 @@ mod tests {
             DustOutputPolicy::default(),
         );
 
-        let height = Network::TestNetwork
-            .activation_height(NetworkUpgrade::Nu5)
-            .unwrap()
-            .into();
+        let network = network_through(NetworkUpgrade::Nu6_3);
+        let height = TargetHeight::from(LOCAL_ACTIVATION);
         let sapling_inputs = [TestSaplingInput {
             note_id: 0,
+            value: Zatoshis::const_from_u64(10000),
+        }];
+        let orchard_inputs = [TestOrchardInput {
+            note_id: 1,
             value: Zatoshis::const_from_u64(100000),
         }];
-        let orchard_outputs = [OrchardPayment::new(Zatoshis::const_from_u64(30000))];
-        let sapling_view = (
-            sapling::builder::BundleType::DEFAULT,
-            &sapling_inputs[..],
-            &[] as &[Infallible],
-        );
-        let orchard_view = (
-            ::orchard::bundle::BundleVersion::orchard_v2(),
-            &[] as &[Infallible],
-            &orchard_outputs[..],
-        );
+        let ironwood_outputs = [OrchardPayment::new(Zatoshis::const_from_u64(30000))];
+        let sapling_view = (&sapling_inputs[..], &[] as &[Infallible]);
+        let orchard_view = (&orchard_inputs[..], &[] as &[Infallible]);
 
         let without_ironwood = change_strategy
             .compute_balance(
-                &Network::TestNetwork,
+                &network,
                 height,
-                TxVersion::suggested_for_height(&Network::TestNetwork, BlockHeight::from(height)),
+                TxVersion::suggested_for_height(&network, BlockHeight::from(height)),
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1361,9 +1299,9 @@ mod tests {
 
         let with_ironwood = change_strategy
             .compute_balance(
-                &Network::TestNetwork,
+                &network,
                 height,
-                TxVersion::suggested_for_height(&Network::TestNetwork, BlockHeight::from(height)),
+                TxVersion::suggested_for_height(&network, BlockHeight::from(height)),
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1373,18 +1311,26 @@ mod tests {
                 &[] as &[TxOut<Zatoshis>],
                 &sapling_view,
                 &orchard_view,
-                &(
-                    ::orchard::bundle::BundleVersion::ironwood_v3(),
-                    &[] as &[Infallible],
-                    &orchard_outputs[..],
-                ),
+                &(&[] as &[Infallible], &ironwood_outputs[..]),
                 None,
                 &all_change_receivers(),
             )
             .unwrap();
 
-        // ZIP 317 floors each shielded bundle that is used at 2 actions. Without
-        // an Ironwood bundle: sapling (2) + orchard (2 outputs) = 4 actions; with
+        // The change of both balances is one Orchard output, so the numbers of actions of the two
+        // transactions differ only in the Ironwood bundle.
+        let change_pools = |balance: &TransactionBalance| {
+            balance
+                .proposed_change()
+                .iter()
+                .map(|change| change.output_pool())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(change_pools(&without_ironwood), [PoolType::ORCHARD]);
+        assert_eq!(change_pools(&with_ironwood), [PoolType::ORCHARD]);
+
+        // With default padding, each shielded bundle in use has at least 2 logical actions.
+        // Without an Ironwood bundle: sapling (2) + orchard (spend + change) = 4 actions; with
         // an Ironwood output: + ironwood (2) = 6 actions. At 5000 zat/action that
         // is 20000 vs 30000.
         assert_eq!(
@@ -1437,7 +1383,6 @@ mod tests {
                 Script::default(),
             )],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -1655,11 +1600,7 @@ mod tests {
                     ),
                 }],
                 &[] as &[TxOut<Zatoshis>],
-                &(
-                    sapling::builder::BundleType::DEFAULT,
-                    sapling_inputs,
-                    &[SaplingPayment::new(payment_value)][..],
-                ),
+                &(sapling_inputs, &[SaplingPayment::new(payment_value)][..]),
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
@@ -1835,7 +1776,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -2127,7 +2067,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[
                     TestSaplingInput {
                         note_id: 0,
@@ -2182,7 +2121,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[
                     TestSaplingInput {
                         note_id: 0,
@@ -2255,11 +2193,7 @@ mod tests {
             ),
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
-            &(
-                sapling::builder::BundleType::DEFAULT,
-                &inputs[..],
-                &[SaplingPayment::new(payment)][..],
-            ),
+            &(&inputs[..], &[SaplingPayment::new(payment)][..]),
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
@@ -2468,11 +2402,8 @@ mod tests {
         // The account has no Orchard key, so the change from paying an Orchard recipient
         // goes to the Sapling pool that the transaction spends from.
         let result = change_strategy.compute_balance(
-            &Network::TestNetwork,
-            Network::TestNetwork
-                .activation_height(NetworkUpgrade::Nu5)
-                .unwrap()
-                .into(),
+            &network_through(NetworkUpgrade::Nu6_2),
+            LOCAL_ACTIVATION.into(),
             TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
@@ -2482,7 +2413,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),
@@ -2490,7 +2420,6 @@ mod tests {
                 &[] as &[Infallible],
             ),
             &(
-                ::orchard::bundle::BundleVersion::orchard_v2(),
                 &[] as &[Infallible],
                 &[OrchardPayment::new(Zatoshis::const_from_u64(30000))][..],
             ),
@@ -2537,7 +2466,6 @@ mod tests {
             &[] as &[TestTransparentInput],
             &[] as &[TxOut<Zatoshis>],
             &(
-                sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
                     note_id: 0,
                     value: Zatoshis::const_from_u64(55000),

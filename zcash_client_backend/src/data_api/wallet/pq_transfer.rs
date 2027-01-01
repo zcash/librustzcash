@@ -6,7 +6,6 @@ use std::{
 };
 
 use nonempty::NonEmpty;
-use sapling::builder::BundleType;
 use transparent::bundle::pq;
 use zcash_address::unified::Zip273Receiver;
 use zcash_keys::{
@@ -15,7 +14,7 @@ use zcash_keys::{
 };
 use zcash_primitives::transaction::{
     TxVersion,
-    builder::BundlePadding,
+    builder::BundleForms,
     coinbase::is_coinbase,
     fees::{FeeRule, transparent::InputView},
 };
@@ -38,8 +37,8 @@ use crate::{
         zip317::Zip317FeeRule,
     },
     proposal::{
-        BundleSizeEstimate, MaxTransactionSize, Proposal, ProposalError, ShieldedInputs, Step,
-        TransactionSizeEstimate,
+        BundleSizeEstimate, MaxTransactionSize, Proposal, ProposalError, ShieldedInputs,
+        TransactionSizeEstimate, shielded_contents,
     },
     wallet::{ReceivedNote, WalletTransparentOutput},
 };
@@ -58,12 +57,7 @@ use super::{
 };
 
 #[cfg(feature = "orchard")]
-use {
-    super::input_selection::{
-        ironwood_bundle_version_for_height, orchard_bundle_version_for_height,
-    },
-    crate::fees::ChangeValue,
-};
+use crate::fees::ChangeValue;
 
 const VERSION: TxVersion = TxVersion::V7;
 const FEE_RULE: StandardFeeRule = StandardFeeRule::Zip317;
@@ -352,15 +346,15 @@ where
         // bound. The outer error is a failure to count; the inner one, the limit exceeded.
         let check_counts = |spends: &PoolCounts, has_change| {
             let within_action_limits = if action_limits_apply {
-                Step::<DbT::NoteRef>::shielded_counts_for_shape(
-                    branch_id,
+                let contents = shielded_contents(
                     |pool| spends[pool_index(pool)],
                     |pool| usize::from(has_change && pool == ShieldedPool::Ironwood),
-                    BundlePadding::DEFAULT,
-                    BundlePadding::DEFAULT,
-                )?
-                .check_transaction_limits()
-                .map_err(ProposalError::ShieldedActionLimitExceeded)
+                );
+                BundleForms::DEFAULT
+                    .shielded_counts(branch_id, &contents)
+                    .map_err(ProposalError::UnsatisfiableForm)?
+                    .check_transaction_limits()
+                    .map_err(ProposalError::ShieldedActionLimitExceeded)
             } else {
                 Ok(())
             };
@@ -487,7 +481,7 @@ where
         0,
         usize::from(has_change),
     )
-    .map_err(|e| Error::Change(ChangeError::BundleError(e)))?;
+    .map_err(|e| Error::Change(ChangeError::UnsatisfiableForm(e)))?;
     let input_sizes = transparent
         .iter()
         .map(|input| input.serialized_size(VERSION));
@@ -497,10 +491,10 @@ where
             height,
             input_sizes,
             [pq::OUTPUT_BYTES],
-            shielded.sapling().len(),
-            counts.sapling_outputs,
-            counts.orchard_actions,
-            counts.ironwood_actions,
+            counts.sapling_spends(),
+            counts.sapling_outputs(),
+            counts.orchard_actions(),
+            counts.ironwood_actions(),
         )
         .map_err(|e| Error::Change(ChangeError::StrategyError(e)))?;
     let input_total = transparent
@@ -732,21 +726,11 @@ where
             VERSION,
             &selected,
             &[pq_output],
-            &(BundleType::DEFAULT, shielded.sapling(), &[] as &[Zatoshis]),
+            &(shielded.sapling(), &[] as &[Zatoshis]),
             #[cfg(feature = "orchard")]
-            &(
-                orchard_bundle_version_for_height(params, target_height),
-                shielded.orchard(),
-                &[] as &[Zatoshis],
-            ),
+            &(shielded.orchard(), &[] as &[Zatoshis]),
             #[cfg(feature = "orchard")]
-            &(
-                ironwood_bundle_version_for_height(params, target_height),
-                shielded.ironwood(),
-                &[] as &[Zatoshis],
-            ),
-            #[cfg(feature = "orchard")]
-            BundlePadding::DEFAULT,
+            &(shielded.ironwood(), &[] as &[Zatoshis]),
             #[cfg(feature = "orchard")]
             _anchor_height,
             #[cfg(feature = "orchard")]
