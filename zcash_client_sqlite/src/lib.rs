@@ -7357,6 +7357,14 @@ mod tests {
             derivation,
             key_source: None,
         };
+        #[cfg(feature = "zcashd-compat")]
+        let legacy_sapling = imported(AccountPurpose::Spending {
+            derivation: Some(zcash_client_backend::data_api::Zip32Derivation::new(
+                fingerprint,
+                zip32::AccountId::try_from(0x7FFFFFFF).unwrap(),
+                Some(zcash_keys::keys::zcashd::LegacyAddressIndex::try_from(0).unwrap()),
+            )),
+        });
 
         for (first, second, exp_source) in [
             (&view_only, &view_only, &view_only),
@@ -7366,9 +7374,12 @@ mod tests {
             (&spending, &view_only, &view_only),
             (&spending, &spending, &spending),
             (&spending, &derived, &derived),
-            (&spending_derivation, &view_only, &view_only),
-            // The application has the seed, which gives every spending key.
+            // The seed gives the spending keys of the added items.
+            (&spending_derivation, &view_only, &spending_derivation),
             (&derived, &view_only, &derived),
+            // The derivation is that of a single Sapling key, so it does not give them.
+            #[cfg(feature = "zcashd-compat")]
+            (&legacy_sapling, &view_only, &view_only),
         ] {
             let mut st = TestBuilder::new()
                 .with_data_store_factory(TestDbFactory::default())

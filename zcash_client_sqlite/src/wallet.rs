@@ -2900,12 +2900,20 @@ pub(crate) fn get_account_for_uivk<P: consensus::Parameters>(
 /// - Does not change the source of an account that was [`AccountSource::Derived`]. The
 ///   application has the seed, which gives every spending key of the account.
 /// - Otherwise, if `source` is view-only, makes the account view-only and removes its derivation.
+///   As an exception, does not change a spending account that records its ZIP 32 derivation from
+///   a seed. The derivation of a single legacy Sapling address of `zcashd` does not count,
+///   because its key cannot spend the funds of the added items.
 /// - Otherwise, those of [`make_account_spending`].
 fn set_source_after_upgrade(
     conn: &rusqlite::Transaction,
     existing_account: &Account,
     source: &AccountSource,
 ) -> Result<(), SqliteClientError> {
+    #[cfg(feature = "zcashd-compat")]
+    let gives_every_key = |d: &Zip32Derivation| d.legacy_address_index().is_none();
+    #[cfg(not(feature = "zcashd-compat"))]
+    let gives_every_key = |_: &Zip32Derivation| true;
+
     match (existing_account.source(), source) {
         (AccountSource::Derived { .. }, _) => Ok(()),
         (
@@ -2915,6 +2923,13 @@ fn set_source_after_upgrade(
                 ..
             },
         ) => {
+            if existing_account
+                .source()
+                .key_derivation()
+                .is_some_and(gives_every_key)
+            {
+                return Ok(());
+            }
             conn.execute(
                 "UPDATE accounts
                  SET has_spend_key = 0,
