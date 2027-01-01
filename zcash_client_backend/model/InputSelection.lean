@@ -92,6 +92,7 @@ import InputSelection.ChangeStrategy
 import InputSelection.ChangeStrategyFacts
 import InputSelection.Attempts
 import InputSelection.Rounds
+import InputSelection.FurtherAttempts
 import InputSelection.RequestAttempts
 import InputSelection.RoundOrder
 import InputSelection.AttemptFacts

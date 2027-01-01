@@ -10,9 +10,9 @@ list `SearchContext.attempts` spends:
   (`SearchContext.outputs_eq_nil_of_no_sources`);
 * for lists that agree with the view, no outpoint occurs twice among them
   (`SearchContext.outpoints_nodup_of_mem_attempts`);
-* an attempt with a source value pool has the last first set of its group, or a later set
-  (`SearchContext.outputs_of_source_of_mem_attempts`). So the list has no attempt with notes beside
-  another first set.
+* an attempt with a source value pool has the last first set of its group or a later set, or is a
+  further attempt, which has no output (`SearchContext.outputs_of_source_of_mem_attempts`). So the
+  list has no attempt with notes beside another first set.
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -41,10 +41,11 @@ theorem outpoints_nodup_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
 
 /-- The outputs of an attempt with a source value pool. If an attempt `a` of the list has a source
 value pool, then `a.outputs` is the last first set of its group, `sc.lastFirstSet lists a.locks`, or
-one of the later sets, `sc.laterSets lists a.locks`. -/
+one of the later sets, `sc.laterSets lists a.locks`, or `a` is a further attempt of its group. -/
 theorem outputs_of_source_of_mem_attempts (ha : a ∈ sc.attempts lists)
     (hsome : ∃ x, a.sources x = true) :
-    a.outputs = sc.lastFirstSet lists a.locks ∨ a.outputs ∈ sc.laterSets lists a.locks := by
+    a.outputs = sc.lastFirstSet lists a.locks ∨ a.outputs ∈ sc.laterSets lists a.locks ∨
+      a ∈ sc.furtherAttempts lists a.locks := by
   have hround : ∀ r ∈ sc.rounds lists, r.withNotes = true →
       r.outputs = sc.lastFirstSet lists r.locks ∨ r.outputs ∈ sc.laterSets lists r.locks := by
     intro r hr hnotes
@@ -53,12 +54,15 @@ theorem outputs_of_source_of_mem_attempts (ha : a ∈ sc.attempts lists)
     · rw [hnotes] at hno
       nomatch hno
     · exact h
-  cases (sc.mem_attempts_iff lists a).mp ha with
-  | outputsAlone _ _ _ =>
-    obtain ⟨_, hx⟩ := hsome
-    exact absurd hx Bool.false_ne_true
-  | @paymentPool _ r hr hnotes houtputs _ _ _ => exact houtputs ▸ hround r hr hnotes
-  | @general _ r hr hnotes _ _ _ => exact hround r hr hnotes
+  rcases (sc.mem_attempts_iff lists a).mp ha with h | ⟨_, _, hfur⟩
+  · refine or_assoc.mp (.inl ?_)
+    cases h with
+    | outputsAlone _ _ _ =>
+      obtain ⟨_, hx⟩ := hsome
+      exact absurd hx Bool.false_ne_true
+    | @paymentPool _ r hr hnotes houtputs _ _ _ => exact houtputs ▸ hround r hr hnotes
+    | @general _ r hr hnotes _ _ _ => exact hround r hr hnotes
+  · exact .inr (.inr ((of_mem_furtherAttempts hfur).1.symm ▸ hfur))
 
 end SearchContext
 

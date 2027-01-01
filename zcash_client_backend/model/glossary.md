@@ -104,6 +104,7 @@ context with the residual output at a value](#fixed-context-with-the-residual-ou
 [Function for a request with its report](#function-for-a-request-with-its-report) · [Function for
 the inputs that one transaction can
 spend](#function-for-the-inputs-that-one-transaction-can-spend) ·
+[Further attempt](#further-attempt) ·
 [Further notes of a proposal](#further-notes-of-a-proposal) ·
 [Further transparent inputs of a proposal](#further-transparent-inputs-of-a-proposal)
 
@@ -2219,12 +2220,29 @@ attempt, holds exactly when the change strategy lists that change mode for the a
 
 ### Attempts of a search
 
-The attempts of the rounds of the request, in their order (`SearchContext.attempts`), computed from
-the lists and the fixed context alone. The list has no two equal attempts. Every attempt has a
-source value pool, or a transparent output that every candidate of the attempt spends. For a request
+For each group of lock classes, in the order of the groups, the ordinary attempts of the group and
+then its further attempts (`SearchContext.attempts`), computed from the lists and the fixed context
+alone. The ordinary attempts are those of the rounds of the group
+(`SearchContext.ordinaryAttempts`). The list has no two equal attempts. Every attempt has a source
+value pool, or a transparent output that every candidate of the attempt spends. For a request
 without a transparent source class, the attempts are those of
 `SearchContext.attempts_of_no_sources`, and their candidates spend no transparent output
 (`SearchContext.outputs_eq_nil_of_no_sources`).
+
+### Further attempt
+
+An attempt with the notes of one value pool in the first stage of closure as its only source class
+(`Attempt.further`). It has the kind `general` and no transparent output. The further attempts of a
+group of lock classes come after the ordinary attempts of the group, in the pool order
+(`SearchContext.furtherAttempts`).
+
+The wallet makes one for each value pool `x` that satisfies four conditions
+(`SearchContext.FurtherPool`): `x` is in the first stage of closure; `x` is a value pool of the
+group; for the notes of `x` alone, the change strategy lists a change mode whose change goes to `x`;
+and no ordinary attempt of the group has the notes of `x` as its only source class.
+
+A further attempt is unrelated to the further inputs of a proposal, which the wallet adds to a
+result (see "[Sound proposal with further inputs](#sound-proposal-with-further-inputs)").
 
 ### Conditions for an attempt
 
@@ -2236,9 +2254,9 @@ from 1 to their number; in each case with the lock classes and the outputs of th
 change mode that the change strategy lists.
 
 An attempt is in the list of a search exactly when it satisfies the conditions for the rounds of the
-request and the value pools from the lists (`SearchContext.mem_attempts_iff`), and, for lists that
-agree with the view, for the value pools from the view
-(`SearchContext.mem_attempts_iff_of_agreesWith`).
+request and the value pools from the lists, or is a further attempt of a group
+(`SearchContext.mem_attempts_iff`). For lists that agree with the view, the same holds with the
+value pools from the view (`SearchContext.mem_attempts_iff_of_agreesWith`).
 
 ### Error that ends a search
 
@@ -2527,10 +2545,11 @@ no record given, ends with a record of that kind (`SearchContext.searchFrom_reco
 ### Search of a request
 
 The search over the list of the attempts of the request, in their order (`SearchContext.search`):
-the attempts of its rounds, round after round. The wallet stops at the first attempt whose search
-returns a result or ends with an error. The wallet keeps the first record of each kind of the whole
-search. The attempt of a record can have any set of transparent outputs of any group, and the last
-set of its group need not be that set.
+for each group of lock classes, the attempts of its rounds, round after round, and then its further
+attempts. The wallet stops at the first attempt whose search returns a result or ends with an error.
+The wallet keeps the first record of each kind of the whole search. The attempt of a record can be
+of any group. An ordinary attempt can have any set of transparent outputs of its group, and the last
+set of the group need not be that set. A further attempt has no transparent output.
 
 ## The request and its report
 
@@ -2670,12 +2689,12 @@ makes for a report with more spends in a source value pool than the cap of that 
 
 ### Attempts of the report
 
-The attempts of the last round of each group, in the order of the search
-(`SearchContext.reportAttempts`). The last round of a group is the one with its last set of
+For each group, the attempts of its last round and then its further attempts, in the order of the
+search (`SearchContext.reportAttempts`). The last round of a group is the one with its last set of
 transparent outputs (`SearchContext.lastRound`). When that round has no attempt, the report has no
-attempt of the group. The wallet makes the all-notes calls for these attempts, after a search
-without a result and without a record of any attempt. For a request without a transparent source
-class, each group has one round, so they are all the attempts of the list
+ordinary attempt of the group. The wallet makes the all-notes calls for these attempts, after a
+search without a result and without a record of any attempt. For a request without a transparent
+source class, each group has one round, so they are all the attempts of the list
 (`SearchContext.reportAttempts_of_no_sources`).
 
 ### Pair of an all-notes call

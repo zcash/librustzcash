@@ -137,8 +137,9 @@ example :
 
 /-- The lists of the attempts of a request of `orchardChangePayment` with the policy
 `transparentChangeAllowed`. The view has an Orchard note of 30,000 and an unlocked P2PKH output of
-10,000. The attempts are the output alone, and the output with the note. The first has the P2PKH
-change output, because Orchard is no source value pool. The second has Orchard change. -/
+10,000. The attempts are the output alone, the output with the note, and then the further attempt
+with the note alone. The first has the P2PKH change output, because Orchard is no source value pool.
+The two others have Orchard change. -/
 example :
     let s := strategyWith .transparentChangeAllowed
     let sc := orchardChangePayment.withStrategy s
@@ -148,7 +149,8 @@ example :
         (fun a => (a.outputs, a.sources .orchard, sc.listedModes a.kind a.sourceSummary)) =
       [([output p2pkh 10_000 0], false, [noChangeThenP2pkh, p2pkhMode]),
         ([output p2pkh 10_000 0], true,
-          [.noChangeOutput (some (.shielded .orchard)), orchardOne])] := by
+          [.noChangeOutput (some (.shielded .orchard)), orchardOne]),
+        ([], true, [.noChangeOutput (some (.shielded .orchard)), orchardOne])] := by
   decide +kernel
 
 /-- The proposal for the same view, with each policy. The output alone is short, and the output with
@@ -175,10 +177,11 @@ example (policy : TransparentChangePolicy) :
       else .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000))) := by
   cases policy <;> decide +kernel
 
-/-- A note alone that could pay with shielded change, with each policy. The view has an Orchard note
-of 50,000 and a P2PKH output of 50,000. The wallet makes the attempt with the output alone first,
-and no attempt with the note alone. With the policy `shieldChange`, the request fails: the surplus
-29,000 has no destination, and the list for the output alone has no change output (`false`). With
+/-- A note alone that pays with shielded change, with each policy. The view has an Orchard note of
+50,000 and a P2PKH output of 50,000. The wallet makes the attempt with the output alone first, and
+the attempt with the note alone last, as a further attempt. With the policy `shieldChange`, the
+output alone has no destination for its surplus 29,000, and Orchard change of 79,000 for the two
+inputs fails rule V2. So the further attempt gives the proposal, with Orchard change of 29,000. With
 the two other policies, the output pays, with P2PKH change of 29,000. Without a transparent source
 class, the same view gives a proposal that spends the note alone. Its change of 29,000 is P2PKH
 change with the policy `requireTransparentChange`, and Orchard change with the two other policies.
@@ -186,16 +189,16 @@ change with the policy `requireTransparentChange`, and Orchard change with the t
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
     let v := viewWith .orchard [note 50_000 0] [output p2pkh 50_000 0]
-    let onNote := paymentProposal [] []
+    let change := paymentProposal [] []
       (if policy = .requireTransparentChange then p2pkhMode else orchardOne) (zat 29_000)
+    let onNote := { change with
+      attempt := { change.attempt with sources := PoolSet.single .orchard }
+      notes := notesOf [] [note 50_000 0] [] }
     proposalFor orchardChangePayment s v =
-        (if policy = .shieldChange then
-          .ok (.failure (some (.surplusHasNoDestination (zat 29_000) false)))
-        else .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000)))) ∧
+        .ok (.result (if policy = .shieldChange then onNote
+          else paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000))) ∧
       proposalFor { orchardChangePayment with transparentSources := classSources [] } s v =
-        .ok (.result { onNote with
-          attempt := { onNote.attempt with sources := PoolSet.single .orchard }
-          notes := notesOf [] [note 50_000 0] [] }) := by
+        .ok (.result onNote) := by
   cases policy <;> decide +kernel
 
 /-! ## A record of an earlier set -/

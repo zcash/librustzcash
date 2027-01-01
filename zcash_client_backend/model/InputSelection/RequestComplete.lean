@@ -13,9 +13,10 @@ This module holds the theorems about the completeness of the function for a requ
   or more source value pools. Let the lists agree with the view and pass the test of the range. Then
   the function for a request returns a result or an error that ends the search, not "no result"
   (`SearchContext.runRequest_ne_noResult`). The result need not be for that attempt: an earlier
-  attempt can have a result. The theorem covers the attempts of the rounds with notes, and each set
-  of transparent outputs alone (`SearchContext.runRequest_ne_noResult_of_outputsAlone`). It makes no
-  claim about notes beside a first set other than the last: no attempt of the list has them
+  attempt can have a result. The theorem covers the attempts of the rounds with notes, the further
+  attempts, and each set of transparent outputs alone
+  (`SearchContext.runRequest_ne_noResult_of_outputsAlone`). It makes no claim about notes beside a
+  first set other than the last: no attempt of the list has them
   (`SearchContext.outputs_of_source_of_mem_attempts` of the module `AttemptOutputs`).
 * An error of the fee rule: the checked mode fee at the caps (`SearchContext.capCounts`,
   `SearchContext.FeeAtCaps`) is a condition that the wallet can check, and under it no call of the
@@ -103,7 +104,8 @@ theorem runRequest_ne_noResult_of_outputsAlone (hg : sc.Guarantees) (hc : sc.Pas
   have hlisted := (ruleV3_attemptContext_iff_mem (a := a)
     (Attempt.sourceSummary_ofNotes hsource) hns).mp hsuff.admissible.v3
   refine runRequest_ne_noResult (a := a) (s := s) (m := m) hg hc hagree hpass hvalid
-    ((sc.mem_attempts_iff lists _).mpr (.outputsAlone hr houtputs (List.ne_nil_of_mem hlisted)))
+    ((sc.mem_attempts_iff lists _).mpr
+      (.inl (.outputsAlone hr houtputs (List.ne_nil_of_mem hlisted))))
     (fun _ hy => absurd hy Bool.false_ne_true) hns (fun h => ?_) (hcand ▸ hsuff) (hcand ▸ hwithin)
   have hcard : a.sources.card = 0 := by
     rw [PoolSet.card, hmembers]

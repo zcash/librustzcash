@@ -69,12 +69,12 @@ The root module, which imports the model modules:
 `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`,
 `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`,
 `ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`,
-`Rounds`, `RequestAttempts`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`, `AttemptOutputs`,
-`LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`,
-`SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`,
-`CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`,
-`OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`,
-`FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`,
+`Rounds`, `FurtherAttempts`, `RequestAttempts`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`,
+`AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`,
+`ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`,
+`CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`,
+`OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`,
+`AttemptSteps`, `FamilySearch`, `CoveringCount`, `SeveralSourceAttempt`, `SeveralSourceSound`,
 `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`,
 `RequestCheckOrder`, `AttemptsSearch`, `RequestSearch`, `SearchOrder`, `SearchRecord`, `Request`,
 `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`,
@@ -1512,12 +1512,29 @@ its change threshold (`transparentChangeThreshold`), which is at least its relay
 - The conditions for an attempt in a list of rounds (`SearchContext.AttemptOf`), which hold exactly
   for the attempts of these rounds (`SearchContext.mem_attemptsFrom_iff`).
 
+### [`InputSelection/FurtherAttempts.lean`](InputSelection/FurtherAttempts.lean)
+
+- The attempt with the notes of one value pool alone (`Attempt.further`), the conditions under which
+  the wallet makes it after the ordinary attempts of a group (`SearchContext.FurtherPool`,
+  `SearchContext.furtherPool_iff`), and the further attempts of a group
+  (`SearchContext.furtherAttempts`).
+- The members of the list and their parts (`SearchContext.mem_furtherAttempts_iff`,
+  `SearchContext.of_mem_furtherAttempts`,
+  `SearchContext.listedModes_ne_nil_of_mem_furtherAttempts`), no ordinary attempt among them
+  (`SearchContext.not_mem_ordinaryAttempts_of_mem_furtherAttempts`), and no two equal ones
+  (`SearchContext.furtherAttempts_nodup`).
+- No further attempt without a value pool in the first stage of closure
+  (`SearchContext.furtherAttempts_eq_nil`).
+
 ### [`InputSelection/RequestAttempts.lean`](InputSelection/RequestAttempts.lean)
 
-- The attempts of a search, in their order (`SearchContext.attempts`), which are those of all rounds
-  of the request (`SearchContext.attempts_eq_attemptsFrom`).
-- An attempt is in the list exactly when it satisfies the conditions
-  (`SearchContext.mem_attempts_iff`).
+- The attempts of a search, in their order: for each group, its ordinary attempts and then its
+  further attempts (`SearchContext.attempts`).
+- The members of the list, by groups and by the conditions (`SearchContext.mem_attempts_iff_group`,
+  `SearchContext.exists_mem_ordinaryAttempts_iff`, `SearchContext.mem_attempts_iff`), the lock
+  classes of an ordinary attempt (`SearchContext.locks_of_mem_ordinaryAttempts`), and an attempt
+  with a transparent output as an ordinary attempt
+  (`SearchContext.mem_ordinaryAttempts_of_outputs_ne_nil`).
 - The attempts of a request without a source class (`SearchContext.attempts_of_no_sources`), and the
   attempts for another dust action (`SearchContext.attempts_withDustAction`).
 
@@ -1528,8 +1545,14 @@ its change threshold (`transparentChangeThreshold`), which is at least its relay
   `SearchContext.rounds_pairwise_outputs`).
 - A relation for each two attempts of a list of rounds and of one round
   (`SearchContext.attemptsFrom_pairwise`, `SearchContext.roundAttempts_pairwise`).
-- The order of the attempts of a search (`SearchContext.attempts_pairwise_both`,
-  `SearchContext.attempts_pairwise_paymentPool`, `SearchContext.attempts_pairwise_card`,
+- The order of the ordinary attempts of a group
+  (`SearchContext.ordinaryAttempts_pairwise_paymentPool`,
+  `SearchContext.ordinaryAttempts_pairwise_card`,
+  `SearchContext.ordinaryAttempts_pairwise_outputs`).
+- The order of the attempts of a search (`SearchContext.attempts_pairwise`,
+  `SearchContext.attempts_pairwise_both`, `SearchContext.attempts_pairwise_paymentPool`,
+  `SearchContext.attempts_pairwise_further`), and of two attempts of which the later is an ordinary
+  one (`SearchContext.attempts_pairwise_ordinary`, `SearchContext.attempts_pairwise_card`,
   `SearchContext.attempts_pairwise_outputs`).
 - No two equal attempts (`SearchContext.attempts_nodup`).
 
@@ -1684,16 +1707,18 @@ applied to each record (`Records.map`).
     `SearchContext.AttemptOf.exists_source_or_outputs_ne_nil`,
     `SearchContext.AttemptOf.sources_eq_firstPools`, `SearchContext.AttemptOf.sources_eq_single`).
   - Each attempt of the list is well formed (`SearchContext.locks_mem_of_mem_attempts`,
-    `SearchContext.exists_round_of_mem_attempts`, `SearchContext.isOutputSet_of_mem_attempts`,
-    `SearchContext.changeModes_ne_nil_of_mem_attempts`,
+    `SearchContext.exists_round_of_mem_ordinaryAttempts`,
+    `SearchContext.isOutputSet_of_mem_attempts`, `SearchContext.changeModes_ne_nil_of_mem_attempts`,
     `SearchContext.exists_source_or_outputs_ne_nil_of_mem_attempts`,
-    `SearchContext.queried_of_mem_attempts`, `SearchContext.eligibleCount_pos_of_mem_attempts`,
+    `SearchContext.eligiblePools_of_mem_attempts`, `SearchContext.queried_of_mem_attempts`,
+    `SearchContext.eligibleCount_pos_of_mem_attempts`,
     `SearchContext.sources_eq_firstPools_of_mem_attempts`,
     `SearchContext.sources_eq_single_of_mem_attempts`,
     `SearchContext.locks_of_mem_attempts_of_not_admitsLocked`).
-  - For lists that agree with the view, the list is the list of the view and an attempt is in it
-    exactly when it satisfies the conditions in the view
-    (`SearchContext.eligiblePools_eq_viewPools`, `SearchContext.attempts_eq_attemptsFrom_viewPools`,
+  - For lists that agree with the view, the ordinary attempts are those of the view, and an attempt
+    is in the list exactly when it satisfies the conditions in the view or is a further attempt
+    (`SearchContext.eligiblePools_eq_viewPools`,
+    `SearchContext.ordinaryAttempts_eq_attemptsFrom_viewPools`,
     `SearchContext.mem_attempts_iff_of_agreesWith`), with an eligible note in each source value pool
     and a selection with the source value pools of the attempt
     (`SearchContext.attemptNotes_ne_nil_of_mem_attempts`,
@@ -2074,9 +2099,9 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 - The last round of a group (`SearchContext.lastRound`), as a round of the group
   (`SearchContext.lastRound_mem_groupRounds`), and as its only round for a request without a source
   class (`SearchContext.groupRounds_eq_singleton_lastRound`).
-- The attempts of the report (`SearchContext.reportAttempts`), which are those of the last rounds,
-  as attempts of the list, all of them for a request without a source class
-  (`SearchContext.mem_attempts_of_mem_reportAttempts`,
+- The attempts of the report (`SearchContext.reportAttempts`), which are, for each group, those of
+  the last round and the further attempts, as attempts of the list, all of them for a request
+  without a source class (`SearchContext.mem_attempts_of_mem_reportAttempts`,
   `SearchContext.reportAttempts_of_no_sources`).
 - The outcomes of the search of a request (`SearchContext.search_result`,
   `SearchContext.search_error`, `SearchContext.search_noResult`).
@@ -2085,8 +2110,8 @@ test (`SurplusRecord.ofError?`, `SurplusRecord.ofError?_eq_some_iff`).
 
 - The preference of the order: the attempts whose search has no result when a later attempt has one
   (`SearchContext.search_noResult_of_not_rel`, `SearchContext.search_result_preferredLocks`,
-  `SearchContext.search_result_paymentPool`, `SearchContext.search_result_fewerSources`,
-  `SearchContext.search_result_earlierOutputs`).
+  `SearchContext.search_result_paymentPool`, `SearchContext.search_result_further`,
+  `SearchContext.search_result_fewerSources`, `SearchContext.search_result_earlierOutputs`).
 
 ### [`InputSelection/SearchRecord.lean`](InputSelection/SearchRecord.lean)
 
@@ -4557,6 +4582,16 @@ sufficient count of the family by value with the outputs and without them.
   - An all-notes call that ends the reporting with the error of the fee rule
     (`unavailableChangeFee`).
   - The theorem about the change modes after that of a record, for one request.
+
+#### [`InputSelection/Examples/FurtherAttemptCases.lean`](InputSelection/Examples/FurtherAttemptCases.lean)
+
+- A payment whose transparent output and note together fail rule V2, and whose note alone pays in a
+  further attempt (`saplingChangePayment`, `furtherProposal`).
+- A report from the record of a further attempt, and the same request under `allowDustChange`.
+- A request without a transparent source, with the value pool of the change after another one in the
+  pool order (`orchardChangeNotes`, `threePoolView`).
+- A further attempt of the first group before an attempt of the second group that would pay
+  (`twoGroups`).
 
 #### [`InputSelection/Examples/OutputReportCases.lean`](InputSelection/Examples/OutputReportCases.lean)
 
