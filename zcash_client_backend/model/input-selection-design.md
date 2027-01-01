@@ -4180,24 +4180,14 @@ or what the rule costs.
   function of the model takes the closure states and the paddings of the fixed context
   (`BundleLayout.ofCounts`), from which the selector of this document puts the forms together. The
   model has no check of a decoded proposal.
-- **The test of the mode fee for free inputs** (sections 10.6 and 15.5). The model admits a
-  number of further inputs of a class only if the mode fee with them is equal to the mode
-  fee `F` of the unswept proposal (`SearchContext.sameModeFee`). The selector of this document
-  admits a number with a mode fee of at most `F`. Under the layout and the two fee rules of the
-  model the two tests admit the same numbers: with more inputs the mode fee does not fall
-  (`LayoutContext.modeFeeUnder_le_of_counts_le`), so a mode fee of at most `F` is equal to
-  `F`. The selector of this document tests each number that it tries. The model tests the mode
-  fee only in the search for the greatest number (`SearchContext.freeCount`), and not again for
-  a smaller number (`SearchContext.keptSearch`). Every smaller number has the same mode fee
-  (`SearchContext.sameModeFee_iff_le_freeCount`), so the two searches keep the same number of
-  inputs. The comparison has no Lean proof. The free inputs of an all-funds request pass the
-  same test in the model (`AllFundsFreeInputs.lean`).
-- **A request that pays nothing** (section 6.1). The selector of this document refuses such a
-  payment request before the routing. The model has no such check (`SearchContext.PassesChecks`)
-  and no error for it. The strategy of the model lists "no change output" for every payment
-  without a change memo (`SearchContext.withStrategy`), also for such a request. So the selector
-  of the model can return a proposal for a request that the selector of this document refuses.
-  For every other request the strategy of the model lists the rows of section 15.3.
+- **A Sapling bundle of a value pool that is not active** (sections 6.3 and 6.6). The layout
+  function of the model is defined for a transaction with Sapling spends or real Sapling outputs
+  while Sapling is not active. It pads the outputs of such a bundle to two
+  (`BundleStyle.padsOutputs`), and the cap of the model from the action limit is then that limit
+  minus 2 (`Limits.bundleCap`). In this document the transaction has no such bundle. No candidate
+  for which rule V2 holds has a spend or a real output in a value pool that is not active, in the
+  model and in this document (`Closure.Rule`). So the difference changes no candidate that the
+  rules admit.
 - **Two input sizes for each kind of transparent output** (section 15.1). The model has at
   most two input sizes for legacy outputs and two for post-quantum outputs. The class of a
   transparent change output takes one of the two, also when the wallet has no output of
@@ -6696,7 +6686,7 @@ ZIP 218 bounds.
 | Law S4 | To be tested (section 12). |
 | The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. |
 | The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, under the hypotheses that section 19 names. |
-| Among the numbers of free inputs of a class for which the fee rule returns a fee, those with a mode fee of at most `F` come first. For the two fee rules of the repository they are all the numbers from 0 to a greatest number (section 10.6) | Argued in section 10.6, from law S1. The Lean model proves, for its two fee rules, that the numbers for which the fee rule returns a mode fee equal to `F` are the numbers from 0 to a greatest number. By law S1 a mode fee of at most `F` is equal to `F` (sections 14.4 and 19). |
+| Among the numbers of free inputs of a class for which the fee rule returns a fee, those with a mode fee of at most `F` come first. For the two fee rules of the repository they are all the numbers from 0 to a greatest number (section 10.6) | Argued in section 10.6, from law S1. The Lean model proves the second statement for its two fee rules: every number below a number that passes the test passes it too (section 19). |
 | The storage contract can be implemented in SQLite | Assessed, not shown. The method of section 9.1 is new, and section 15.9 lists the queries that have no design. |
 | The cost bounds of section 10.4 | Computed. Not measured. |
 | The statements of section 15 about the released code | Read in the code at commit `d43baaf3fb`. Not run. |
@@ -6912,16 +6902,25 @@ first stage of closure is that of rule V3: a strategy lists the value pool only 
 source value pool (`RuleContext.ListedFirstStageSource`). The list of a
 strategy with a split plan is an
 input: the model does not prove that an implementation of a policy produces a correct
-list. What the model proves about free inputs is for its two fee rules and for its test of
-an equal mode fee (section 14.4). A number of further inputs passes the test if
-the fee rule returns a fee for that number and the fee is `F`
-(`SearchContext.sameModeFee`). Two of the theorems are these:
+list. What the model proves about free inputs is for its two fee rules. A number of further
+inputs of a class passes the test of section 10.6 if the fee rule returns a mode fee for that number
+and the fee is at most `F` (`SearchContext.passesFeeTest`, `AdmitsFee`). The model finds the
+greatest number that passes, up to the number of inputs that the wallet can add in the step
+(`SearchContext.freeCount`), and goes down from it to 1 (`SearchContext.keptSearch`). It makes
+the test only to find the greatest number, because every smaller number passes too
+(`SearchContext.passesFeeTest_of_le`). Three more theorems are these:
 
-- Let `n` be the number of inputs of a class that the wallet can add in one step, and let the
-  fee rule return the fee `F` for no further input of the class. Then, for a number `j` from 0
-  to `n`, the fee rule returns `F` for `j` further inputs exactly when `j` is at most the
-  greatest number up to `n` for which it returns `F`
-  (`SearchContext.sameModeFee_iff_le_freeCount`).
+- Let `n` be the number of inputs of a class that the wallet can add in one step. Then, for a
+  number `j` from 1 to `n`, `j` further inputs pass the test exactly when `j` is at most the
+  greatest number up to `n` that passes. The same holds for `j = 0` if 0 further inputs pass
+  (`SearchContext.passesFeeTest_iff_le_freeCount`).
+- Let `F` be at most the mode fee for the spend counts of the proposal that the wallet has kept.
+  Then a number of further inputs passes the test exactly when the mode fee with them is equal to
+  `F` and `F` is at most `MAX_MONEY` (`SearchContext.passesFeeTest_iff_modeFeeUnder_eq`). In every
+  step of the model the kept proposal has the mode fee `F`
+  (`SearchContext.KeepsModeAndFee.modeFee_eq`), so the hypothesis holds there. The theorem is about
+  one number in one step. The model has no theorem that compares the result of the whole search
+  with the result of a search that tests for equality.
 - Let the unswept proposal be sound (`SearchContext.ProposalSound`), with the mode fee `F`.
   Let the notes of a second proposal in each value pool be the notes of the unswept proposal
   there, in the same order, followed by the first notes of a given list, possibly none. Let
@@ -6931,6 +6930,20 @@ the fee rule returns a fee for that number and the fee is `F`
   unswept proposal, be `F` too. Then the surplus of the second proposal in
   that change mode is the surplus of the unswept proposal, plus the value of the further
   inputs (`SearchContext.surplus_of_furtherInputs`).
+
+The model has eight checks of a payment request (`SearchContext.PassesChecks`). Its function for
+a request returns the error of the first check that fails, before the test of the range and the
+search (`SearchContext.checkError?`, `SearchContext.runRequest`). The first check is that of
+a request that
+pays nothing. The seven others are, in this order: the sixth, the first and the seventh precondition
+of section 6.1, the three checks of section 15 that section 6.1 names, and the fourth precondition.
+The model has no check for the second, the third and the fifth precondition.
+The model proves that the function of the checks returns the error `RequestError.paysNothing` exactly
+when the request has no payment in a value pool, no transparent payment and no ephemeral output, and
+its ZIP 233 amount is 0 (`SearchContext.checkError?_eq_paysNothing_iff`,
+`Payouts.paysNothing_eq_true_iff`). The theorem has no hypothesis on the rest of the fixed context.
+The model has no routing and no storage. So it does not state that the wallet makes this check
+before the routing and before it reads the heights (section 6.1).
 
 Law S2 is not a hypothesis, because theorem 1 proves it. The requirement of purity
 needs no statement, because a Lean function is pure.
@@ -7064,10 +7077,15 @@ code to the specification, and they can be combined:
   17.3, with the counts of `sapling_crypto::builder::BundleType::num_spends` and
   `BundleType::num_outputs`. The selector records the forms in the proposal, and the builder
   builds them. The layout function of the model has the same
-  counts, so a test can compare the counts of each bundle in the two layouts. For the free
-  inputs, the person writes the test of section 10.6, a mode fee of at most `F`. The model
-  tests for a mode fee equal to `F`, and the two tests admit the same numbers under the two fee
-  rules (section 14.4). Such tests give
+  counts for every candidate that the rules admit, so a test can compare the counts of each bundle
+  in the two layouts. For the free inputs, the person writes the test of section 10.6, a mode fee of
+  at most `F`, which the model has too. The search of the model does not repeat the test for a number
+  below the greatest one. The Rust code repeats it, because it can have a fee rule that returns an
+  error for a smaller number (section 10.6). Under the two fee rules of the model the two searches
+  try the same numbers. For the checks of a request, a test can compare the first error of the two
+  programs for the eight checks of the model, with payments that the routing has placed and a request
+  that meets the second, the third and the fifth precondition. The Rust
+  tests alone cover the place of the first check before the routing. Such tests give
   evidence, not a
   proof. This design assumes this route. The definitions of the model compile to a
   native program without a change (Lean 4.35.0). A program beside the model reads
