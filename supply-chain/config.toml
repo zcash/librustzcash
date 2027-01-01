@@ -37,6 +37,9 @@ audit-as-crates-io = true
 [policy.pczt]
 audit-as-crates-io = true
 
+[policy.sapling-crypto]
+audit-as-crates-io = false
+
 [policy.zcash]
 audit-as-crates-io = true
 

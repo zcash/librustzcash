@@ -4187,7 +4187,7 @@ fn extract_sapling_bundle(
 #[test]
 fn sapling_spend_is_signed_before_its_anchor_is_known() {
     // One spend and one output, padded to two outputs by default.
-    let padding = Padding::NONE;
+    let padding = Padding::DEFAULT;
     let (exp_spends, exp_outputs) = (1, 2);
     check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
 }
@@ -4196,8 +4196,9 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
 /// transaction, like the genuine one.
 #[test]
 fn padded_sapling_spends_share_the_deferred_anchor() {
-    let (exp_spends, exp_outputs) = (3, 4);
-    let padding = Padding::new(exp_spends, exp_outputs);
+    let (min_spends, min_outputs) = (3, 4);
+    let padding = Padding::new(min_spends, min_outputs);
+    let (exp_spends, exp_outputs) = (usize::from(min_spends), usize::from(min_outputs));
     check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
 }
 
@@ -4219,7 +4220,8 @@ fn padded_sapling_transactions_have_one_shape() {
 
     // Split one note, merge every note, and move one note.
     for (spent, created) in [(1, NOTES), (NOTES, 1), (1, 1)] {
-        let padding = Padding::new(NOTES, NOTES);
+        let minimum = u8::try_from(NOTES).unwrap();
+        let padding = Padding::new(minimum, minimum);
         let mut builder = deferred_sapling_builder(padding);
         for (i, note) in wallet.notes[..spent].iter().enumerate() {
             let position = SaplingWallet::<NOTES>::position(i);

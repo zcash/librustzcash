@@ -10,10 +10,7 @@ use orchard::{
 use proptest::prelude::*;
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
-use sapling::{
-    builder::{BundleType, Padding},
-    zip32::ExtendedSpendingKey,
-};
+use sapling::{builder::Padding, zip32::ExtendedSpendingKey};
 use zcash_protocol::{
     ShieldedPool,
     local_consensus::LocalNetwork,
@@ -84,7 +81,7 @@ struct FeeCase {
     sapling: ExtraNotes,
     orchard: ExtraNotes,
     ironwood: ExtraNotes,
-    sapling_padding: (usize, usize),
+    sapling_padding: (u8, u8),
     orchard_padding: BundlePadding,
     ironwood_padding: BundlePadding,
 }
@@ -296,11 +293,8 @@ proptest! {
         let zip317_rule = zip317::FeeRule::standard();
         let (params, height) = network();
         let (min_spends, min_outputs) = sapling_padding;
-        let sapling_spends = min_spends.max(1 + sapling.spends);
-        let default_outputs = BundleType::DEFAULT
-            .num_outputs(1 + sapling.spends, 1 + sapling.outputs)
-            .unwrap();
-        let sapling_outputs = min_outputs.max(default_outputs);
+        let sapling_spends = usize::from(min_spends).max(1 + sapling.spends);
+        let sapling_outputs = usize::from(min_outputs).max(1 + sapling.outputs);
         let orchard_actions =
             usize::from(min_orchard_actions).max(orchard.spends + orchard.outputs);
         let ironwood_actions =

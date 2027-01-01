@@ -7,10 +7,7 @@ use orchard::{keys::Scope, note::NoteVersion};
 use proptest::prelude::*;
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
-use sapling::{
-    builder::{BundleType, Padding},
-    zip32::testing::arb_extended_spending_key,
-};
+use sapling::{builder::Padding, zip32::testing::arb_extended_spending_key};
 use zcash_protocol::{local_consensus::LocalNetwork, memo::MemoBytes, value::Zatoshis};
 
 use super::{
@@ -143,9 +140,8 @@ proptest! {
         builder
             .add_sapling_output::<Infallible>(None, recipient, NOTE_VALUE, memo)
             .unwrap();
-        let default_outputs = BundleType::DEFAULT.num_outputs(1, 1).unwrap();
-        let exp_spends = min_spends.max(1);
-        let exp_outputs = min_outputs.max(default_outputs);
+        let exp_spends = usize::from(min_spends.max(1));
+        let exp_outputs = usize::from(min_outputs.max(1));
         let ironwood_actions = 0;
         let orchard_actions = 0;
         let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, ironwood_actions);
@@ -166,12 +162,12 @@ proptest! {
     /// them.
     #[test]
     fn deferred_sapling_padding_adds_spends_to_an_output_only_bundle(
-        exp_spends in 0..=MAX_SAPLING_PADDING,
+        min_spends in 0..=MAX_SAPLING_PADDING,
         min_outputs in 0..=MAX_SAPLING_PADDING,
         extsk in arb_extended_spending_key(),
     ) {
         let (_, recipient) = extsk.default_address();
-        let padding = Padding::new(exp_spends, min_outputs);
+        let padding = Padding::new(min_spends, min_outputs);
         let memo = MemoBytes::empty();
         let zip317_rule = zip317::FeeRule::standard();
         let zero_fee_rule = fee_rule();
@@ -180,8 +176,8 @@ proptest! {
         builder
             .add_sapling_output::<Infallible>(None, recipient, Zatoshis::ZERO, memo)
             .unwrap();
-        let default_outputs = BundleType::DEFAULT.num_outputs(0, 1).unwrap();
-        let exp_outputs = min_outputs.max(default_outputs);
+        let exp_spends = usize::from(min_spends);
+        let exp_outputs = usize::from(min_outputs.max(1));
         let orchard_actions = 0;
         let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, TRANSFER_ACTIONS);
 
@@ -227,13 +223,13 @@ proptest! {
     fn deferred_sapling_padding_is_replaced_by_a_later_call(
         first_spends in 0..=MAX_SAPLING_PADDING,
         first_outputs in 0..=MAX_SAPLING_PADDING,
-        exp_spends in 0..=MAX_SAPLING_PADDING,
+        min_spends in 0..=MAX_SAPLING_PADDING,
         min_outputs in 0..=MAX_SAPLING_PADDING,
         extsk in arb_extended_spending_key(),
     ) {
         let (_, recipient) = extsk.default_address();
         let first = Padding::new(first_spends, first_outputs);
-        let second = Padding::new(exp_spends, min_outputs);
+        let second = Padding::new(min_spends, min_outputs);
         let memo = MemoBytes::empty();
         let zip317_rule = zip317::FeeRule::standard();
         let mut builder = deferred_ironwood_transfer()
@@ -242,8 +238,8 @@ proptest! {
         builder
             .add_sapling_output::<Infallible>(None, recipient, Zatoshis::ZERO, memo)
             .unwrap();
-        let default_outputs = BundleType::DEFAULT.num_outputs(0, 1).unwrap();
-        let exp_outputs = min_outputs.max(default_outputs);
+        let exp_spends = usize::from(min_spends);
+        let exp_outputs = usize::from(min_outputs.max(1));
         let orchard_actions = 0;
         let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, TRANSFER_ACTIONS);
 

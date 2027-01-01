@@ -280,24 +280,21 @@ impl PreparableOps for SaplingToIronwood {
     where
         P: Parameters,
     {
-        sapling_preparation_builder(params, target_height, Self::PREPARATION_SHAPE)
+        sapling_preparation_builder(params, target_height, SAPLING_PREPARATION_PADDING)
     }
 }
 
 /// An empty builder whose Sapling bundle is padded with dummies to the spends and outputs of
-/// `shape`. A send-to-self adds nothing to the Ironwood pool, so no Ironwood bundle is emitted.
+/// `padding`. A send-to-self adds nothing to the Ironwood pool, so no Ironwood bundle is emitted.
 #[cfg(feature = "orchard")]
 pub(super) fn sapling_preparation_builder<P>(
     params: P,
     target_height: BlockHeight,
-    shape: BundleShape,
+    padding: SaplingPadding,
 ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
 where
     P: Parameters,
 {
-    let spends = shape.sapling_spends() as usize;
-    let outputs = shape.sapling_outputs() as usize;
-    let padding = SaplingPadding::new(spends, outputs);
     let builder = DeferredPcztBuilder::new(
         params,
         target_height,
@@ -305,6 +302,22 @@ where
         BundlePadding::DEFAULT,
     )?;
     Ok(builder.with_sapling_padding(padding))
+}
+
+/// The Sapling -> Ironwood preparation transaction's Sapling bundle padding: exactly the spends and
+/// outputs of [`SaplingToIronwood::PREPARATION_SHAPE`].
+#[cfg(feature = "orchard")]
+const SAPLING_PREPARATION_PADDING: SaplingPadding =
+    sapling_preparation_padding(SaplingToIronwood::PREPARATION_SHAPE);
+
+/// The padding that gives the Sapling bundle of a preparation transaction the spends and outputs of
+/// `shape`.
+#[cfg(feature = "orchard")]
+pub(super) const fn sapling_preparation_padding(shape: BundleShape) -> SaplingPadding {
+    SaplingPadding::new(
+        const_padding(shape.sapling_spends()),
+        const_padding(shape.sapling_outputs()),
+    )
 }
 
 /// The Orchard -> Ironwood preparation transaction's Orchard bundle padding: exactly the
@@ -322,12 +335,12 @@ pub(super) const fn orchard_preparation_padding(shape: BundleShape) -> BundlePad
     }
 }
 
-/// Narrows a bundle's action count to a builder padding target. Evaluated in const context only,
-/// where an out-of-range value fails compilation rather than truncating.
+/// Narrows a count of a bundle's actions, spends or outputs to a builder padding target. Evaluated in
+/// const context only, where an out-of-range value fails compilation rather than truncating.
 #[cfg(feature = "orchard")]
-const fn const_padding(actions: u32) -> u8 {
-    assert!(actions <= u8::MAX as u32, "padding target exceeds u8::MAX");
-    actions as u8
+const fn const_padding(count: u32) -> u8 {
+    assert!(count <= u8::MAX as u32, "padding target exceeds u8::MAX");
+    count as u8
 }
 
 /// The Ironwood bundle padding of a transfer: a SINGLE unpadded action. Every migration transfer

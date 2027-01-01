@@ -793,9 +793,9 @@ pub struct DeferredPcztBuilder<P> {
 
 impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// Creates a builder targeting the block at `target_height`, with the given
-    /// transactional bundle padding for each Orchard-family pool. A Sapling bundle is padded as
-    /// [`sapling::builder::BundleType::DEFAULT`] prescribes, unless
-    /// [`Self::with_sapling_padding`] asks for more.
+    /// transactional bundle padding for each Orchard-family pool. The padding of a Sapling bundle
+    /// is [`Padding::DEFAULT`], unless the caller sets another one with
+    /// [`Self::with_sapling_padding`].
     ///
     /// Uses the branch's suggested transaction version (V6 at NU8); override it
     /// with [`Self::propose_version`].
@@ -866,7 +866,13 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
 
     /// Pads the Sapling bundle to at least the numbers of spends and outputs of `padding`. This has
     /// no effect on a transaction without Sapling spends or outputs. Each call replaces the padding
-    /// that an earlier call set.
+    /// that an earlier call set. Without a call, the padding is [`Padding::DEFAULT`], with a minimum
+    /// of two outputs.
+    ///
+    /// The minimum number of outputs of `padding` can be less than two. If this minimum is 0 and the
+    /// caller adds no Sapling output, the bundle has no Output description. An observer of the
+    /// transaction can count the Output descriptions. An observer who sees fewer than two learns
+    /// that the bundle has at most that many genuine outputs.
     ///
     /// If `padding` requires spends, a Sapling anchor that is valid on chain must be set before
     /// proving, even if the transaction has no genuine Sapling spend.
@@ -1040,8 +1046,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     }
 
     /// Reports the calculated fee given the specified fee rule, as a function of the
-    /// spends and outputs added so far. The counts of each pool include the padding that its
-    /// bundle type prescribes, and those of Sapling also include the padding set by
+    /// spends and outputs added so far. The counts of each pool include the dummies that pad its
+    /// bundle. A caller sets the padding of the Sapling bundle with
     /// [`Self::with_sapling_padding`].
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
         let (sapling_spends, sapling_outputs) = self

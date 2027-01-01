@@ -1543,7 +1543,7 @@ impl<NoteRef> Step<NoteRef> {
         let requested_sapling_spends = spends(ShieldedPool::Sapling);
         let requested_sapling_outputs = outputs(ShieldedPool::Sapling);
         let sapling_spends = sapling_type
-            .num_spends(requested_sapling_spends)
+            .num_spends(requested_sapling_spends, requested_sapling_outputs)
             .map_err(incompatible)?;
         let sapling_outputs = sapling_type
             .num_outputs(requested_sapling_spends, requested_sapling_outputs)

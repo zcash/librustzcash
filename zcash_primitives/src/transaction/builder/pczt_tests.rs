@@ -36,7 +36,7 @@ mod versions;
 const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
 
 /// The largest number of Sapling spends or outputs that the tests pad a bundle to.
-const MAX_SAPLING_PADDING: usize = 16;
+const MAX_SAPLING_PADDING: u8 = 16;
 
 /// The actions of a bundle with one spend and one output, under [`BundlePadding::DEFAULT`].
 const TRANSFER_ACTIONS: usize = 2;
