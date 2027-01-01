@@ -937,6 +937,105 @@ pub(crate) fn set_account_name(
     }
 }
 
+/// Makes an account a spending account.
+///
+/// Preconditions: the application has access to the spending key of the account. If `source` is
+/// [`AccountSource::Derived`], its derivation gives the viewing key of the account.
+///
+/// Inputs:
+/// - `account_uuid`: the account.
+/// - `source`: the source that the account would have if the wallet imported it now.
+///
+/// Outputs: `true` if the account is now a spending account, and `false` if the function did not
+/// change it. Returns one of these errors:
+/// - [`SqliteClientError::AccountCollision`], if another account has the same derivation.
+/// - [`SqliteClientError::DbError`], if a statement fails.
+///
+/// Side effects:
+/// - If `source` is [`AccountSource::Derived`], the account becomes a derived account with the
+///   derivation of `source`.
+/// - If `source` is [`AccountSource::Imported`] with a spending purpose, updates the purpose of the
+///   account. Records the derivation of `source` if the account has no derivation, and otherwise
+///   keeps the one that the account has.
+/// - Does not change the account if `source` is view-only. Does not change a ZIP 48 account or a
+///   policy account, which are always view-only.
+#[cfg(feature = "zewif")]
+pub(crate) fn make_account_spending(
+    conn: &rusqlite::Transaction,
+    account_uuid: AccountUuid,
+    source: &AccountSource,
+) -> Result<bool, SqliteClientError> {
+    let (is_derived, derivation) = match source {
+        AccountSource::Derived { derivation, .. } => (true, Some(derivation)),
+        AccountSource::Imported {
+            purpose: AccountPurpose::Spending { derivation },
+            ..
+        } => (false, derivation.as_ref()),
+        AccountSource::Imported {
+            purpose: AccountPurpose::ViewOnly,
+            ..
+        } => return Ok(false),
+    };
+    let seed_fingerprint = derivation.map(|d| d.seed_fingerprint().to_bytes());
+    let account_index = derivation.map(|d| u32::from(d.account_index()));
+    let legacy_address_index =
+        encode_legacy_account_index(derivation.and_then(|d| d.legacy_address_index()));
+
+    // The right-hand sides use the values that the row has before the update.
+    conn.execute(
+        "UPDATE accounts
+         SET has_spend_key = 1,
+             account_kind = IIF(:is_derived, :derived_kind, account_kind),
+             hd_seed_fingerprint = IIF(
+                 :is_derived OR hd_seed_fingerprint IS NULL,
+                 :hd_seed_fingerprint,
+                 hd_seed_fingerprint
+             ),
+             hd_account_index = IIF(
+                 :is_derived OR hd_seed_fingerprint IS NULL,
+                 :hd_account_index,
+                 hd_account_index
+             ),
+             zcashd_legacy_address_index = IIF(
+                 :is_derived OR hd_seed_fingerprint IS NULL,
+                 :zcashd_legacy_address_index,
+                 zcashd_legacy_address_index
+             )
+         WHERE uuid = :account_uuid
+         AND id NOT IN (SELECT account_id FROM zip48_account_descriptors)
+         AND id NOT IN (SELECT account_id FROM threshold_policy_accounts)",
+        named_params![
+            ":is_derived": is_derived,
+            ":derived_kind": account_kind_code(source),
+            ":hd_seed_fingerprint": seed_fingerprint,
+            ":hd_account_index": account_index,
+            ":zcashd_legacy_address_index": legacy_address_index,
+            ":account_uuid": account_uuid.0,
+        ],
+    )
+    .map(|updated| updated > 0)
+    .map_err(|e| {
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation)
+            && let Ok(other) = conn.query_row(
+                "SELECT uuid FROM accounts
+                 WHERE hd_seed_fingerprint = :hd_seed_fingerprint
+                 AND hd_account_index = :hd_account_index
+                 AND zcashd_legacy_address_index = :zcashd_legacy_address_index",
+                named_params![
+                    ":hd_seed_fingerprint": seed_fingerprint,
+                    ":hd_account_index": account_index,
+                    ":zcashd_legacy_address_index": legacy_address_index,
+                ],
+                |row| row.get(0).map(AccountUuid),
+            )
+        {
+            SqliteClientError::AccountCollision(other)
+        } else {
+            e.into()
+        }
+    })
+}
+
 pub(crate) fn delete_account(
     conn: &rusqlite::Transaction,
     account_uuid: AccountUuid,
