@@ -512,10 +512,11 @@ and 15.3). The proposal records the fee that the transaction pays, and the walle
 the builder that recorded fee (section 8.5).
 
 The builder counts
-the Sapling spends and outputs with `sapling_crypto::builder::Padding::bundle_counts`.
-For a bundle without outputs it takes the padding that
-`Padding::without_bundle_type_min_outputs` returns. The layout function uses the same two
-functions for the Sapling counts (section 15.9).
+the Sapling spends and outputs with `sapling_crypto::builder::BundleType::num_spends` and
+`BundleType::num_outputs`. The bundle type of `sapling-crypto` holds the padding of the
+bundle. For a bundle without outputs the builder uses a padding whose minimum number of
+outputs is zero. The layout function uses the same two functions for the Sapling counts
+(section 15.9).
 
 A padding holds a minimum number of actions and says whether it requires the bundle
 (`pad_to_minimum`, `bundle_required`). Let a bundle have `r` requested actions
@@ -3556,7 +3557,8 @@ reason 2, and law S4 for the step about `ChangeModeNotPermitted`.
   for what section 10.6 needs.
 - The layout function (section 6.3) and the builder must give each bundle the same form.
   Both read one value of `PoolClosures`. The layout function counts the Sapling spends and
-  outputs with `sapling_crypto::builder::Padding::bundle_counts`, as the builder does, and
+  outputs with `sapling_crypto::builder::BundleType::num_spends` and
+  `BundleType::num_outputs`, as the builder does, and
   the wallet builds with `Builder::new_with_pool_closures` or
   `DeferredPcztBuilder::new_with_pool_closures` (sections 6.6 and 8.5).
 
@@ -6621,9 +6623,11 @@ receives a fee rule (`data_api.rs:2380,2424`), against principle 5.
 - **Bundles without outputs.** The forms of section 6.6 need three things that no release
   has (section 17.3):
   - `sapling-crypto` needs a bundle with spends and no outputs. Version 0.10.1 pads the
-    outputs of every bundle that has a spend to two. zcash/sapling-crypto#261 adds
-    `sapling_crypto::builder::Padding::without_bundle_type_min_outputs`, which turns that
-    minimum off, and makes `Padding::bundle_counts` public.
+    outputs of every bundle that has a spend to two. zcash/sapling-crypto#261 makes the
+    padding a field of `sapling_crypto::builder::BundleType::Transactional`. A padding
+    whose minimum number of outputs is zero then gives such a bundle, and
+    `BundleType::num_spends` and `BundleType::num_outputs` return the counts of the bundle
+    that a builder builds.
   - The builder of `zcash_primitives` needs the forms: a Sapling bundle without outputs, and
     an Orchard or an Ironwood bundle with `enableOutputs` 0. `orchard` 0.17.0 can build
     the second, and the released builder always uses the default flags.
@@ -6795,7 +6799,7 @@ while the Ironwood bundle has more actions than spends.
 | The number of Sapling outputs that the released strategies and the count for the ZIP 218 limits use (D37) | Read in the code of the published version 0.26.0 of `zcash_client_backend`. Not run. |
 | The builder needs the anchor of every value pool that the transaction uses (D21) | Not verified. |
 | The consensus rule for Orchard allows equality (section 6.6) | Read on 2026-12-30 in the source of the protocol specification (section "Transaction Consensus Rules": from NU6.3 the Orchard value balance must be nonnegative) and in ZIP 2006. |
-| The rules of section 17.3, on which the cap of section 6.3 relies | Read on 2026-12-21 in `orchard` 0.17.0, `sapling-crypto` 0.10.0 and this repository at commit `efa723621b`. The four rows for the default forms are confirmed. The row for a Sapling bundle without Output descriptions was read on 2026-12-31 in zcash/sapling-crypto#261 (`Padding::bundle_counts`). Nothing was run. |
+| The rules of section 17.3, on which the cap of section 6.3 relies | Read on 2026-12-21 in `orchard` 0.17.0, `sapling-crypto` 0.10.0 and this repository at commit `efa723621b`. The four rows for the default forms are confirmed. The row for a Sapling bundle without Output descriptions was read on 2026-12-31 in zcash/sapling-crypto#261 (`BundleType::num_spends`, `BundleType::num_outputs`). Nothing was run. |
 | Property B2 (section 6.3) | It follows from the rules of section 17.3, for the size estimate. The Lean model proves it for the numbers of actions of its layout function, which has the forms of section 6.6, for two spend counts with the same source classes, and for two numbers of shielded change outputs in one value pool. The model assumes the property for the size estimate (section 19). To be tested against the builder (section 12). |
 | The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for these rules, also for input totals that differ in the transparent classes. It proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule, each for a fixed set of source classes, and the bound of law S3 also for the first input of a transparent class (section 19). To be tested (section 12). |
 | Law S4 | To be tested (section 12). |
@@ -6871,8 +6875,8 @@ flag is 1. The counts do not depend on the flag.
 
 The builder of zcash/librustzcash#3912 applies its fee rule to these
 counts (section 6.6). It gets the counts of a Sapling bundle from
-`sapling_crypto::builder::Padding::bundle_counts`, with the padding of
-`Padding::without_bundle_type_min_outputs` for a bundle without Output descriptions. No
+`sapling_crypto::builder::BundleType::num_spends` and `BundleType::num_outputs`, with a
+padding whose minimum number of outputs is zero for a bundle without Output descriptions. No
 release builds such a Sapling bundle: `sapling-crypto` 0.10.1 pads the outputs of every bundle
 that has a spend to two. Section 15.9 lists what the forms need from the
 builders and from the fee code.
@@ -7173,7 +7177,8 @@ code to the specification, and they can be combined:
   difference can change the outcome of an earlier attempt, also when both programs would
   give the final candidate the same change mode and the same fee. The form of a Sapling
   bundle is no such difference. The Rust layout function takes that form from sections 6.6 and
-  17.3, with the counts of `sapling_crypto::builder::Padding::bundle_counts`, and the
+  17.3, with the counts of `sapling_crypto::builder::BundleType::num_spends` and
+  `BundleType::num_outputs`, and the
   builder has the same form through `Builder::new_with_pool_closures` and
   `DeferredPcztBuilder::new_with_pool_closures`. The model has the same form, so a test can
   compare the counts of each bundle in the two layouts. One difference is the test of the mode
