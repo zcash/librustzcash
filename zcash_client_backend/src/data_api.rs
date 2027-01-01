@@ -2232,6 +2232,87 @@ pub trait InputSource {
         lock_filter: LockFilter<'_>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error>;
 
+    /// Returns the notes of one account, in the Orchard or the Ironwood pool, that were unspent
+    /// at the end of the block at a past height.
+    ///
+    /// A note is returned if all of these conditions hold:
+    /// - the note belongs to `account` and is in `pool`;
+    /// - the transaction that created the note was mined at or below `height`;
+    /// - the wallet knows no transaction that spends the note and was mined at or below `height`;
+    /// - the wallet knows the note's nullifier and its position in the note commitment tree; and
+    /// - the note was received at the external or the internal key scope of the account, and the
+    ///   wallet holds a full viewing key for the account.
+    ///
+    /// Unlike [`InputSource::select_unspent_notes`], this method takes no account of
+    /// confirmations, of the value of a note, of locks, or of transactions that have not been
+    /// mined.
+    ///
+    /// # Preconditions
+    ///
+    /// The wallet has scanned every block from the account's birthday through `height`. This
+    /// method does not check that condition. If it does not hold, the result can omit notes, and
+    /// can contain notes that were spent at or below `height`.
+    ///
+    /// # Returns
+    ///
+    /// The notes, in ascending order of their position in the note commitment tree. The list is
+    /// empty if no note meets the conditions, or if the wallet does not know `account`. The wallet
+    /// is not guaranteed to have a Merkle witness for each note.
+    #[cfg(feature = "orchard")]
+    fn get_unspent_orchard_notes_at_historical_height(
+        &self,
+        account: Self::AccountId,
+        pool: orchard::ValuePool,
+        height: BlockHeight,
+    ) -> Result<Vec<ReceivedNote<Self::NoteRef, orchard::note::Note>>, Self::Error>;
+
+    /// Generates Merkle witnesses for notes in the Orchard or the Ironwood pool, as of the end of
+    /// the block at a past height.
+    ///
+    /// The caller supplies the frontier of the note commitment tree of `pool` at `height`, so the
+    /// wallet needs no checkpoint at `height`. This method can therefore succeed at a height for
+    /// which [`InputSource::anchor_computable`] returns `false`. It does not change the wallet.
+    ///
+    /// # Preconditions
+    ///
+    /// - `frontier_at_height` is the frontier of the note commitment tree of `pool` at the end of
+    ///   the block at `height`. An implementation can detect only a frontier that conflicts with
+    ///   the part of the tree that the wallet stores. A caller that does not trust the
+    ///   source of the frontier must compare its root with a trusted copy of the tree's root.
+    /// - The wallet has scanned every block from the account's birthday through `height`. The
+    ///   frontier does not contain every node between a note and the end of the tree.
+    ///
+    /// # Returns
+    ///
+    /// One witness for each element of `note_positions`, in the same order. The root of each
+    /// witness is the root of `frontier_at_height`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the wallet detects that `frontier_at_height` conflicts with its tree,
+    /// or if it cannot generate one of the witnesses. The wallet cannot generate a witness for a
+    /// position after the last position of the tree at `height`, for a note that it does not
+    /// track, or if it has not scanned enough blocks to know the nodes between the note and the
+    /// frontier.
+    #[cfg(feature = "orchard")]
+    fn generate_orchard_witnesses_at_historical_height(
+        &self,
+        pool: orchard::ValuePool,
+        note_positions: &[incrementalmerkletree::Position],
+        frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
+            orchard::tree::MerkleHashOrchard,
+        >,
+        height: BlockHeight,
+    ) -> Result<
+        Vec<
+            incrementalmerkletree::MerklePath<
+                orchard::tree::MerkleHashOrchard,
+                { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
+            >,
+        >,
+        Self::Error,
+    >;
+
     /// Returns the outputs in which the specified account can receive change.
     ///
     /// Returns an error if the account is not known to the wallet.

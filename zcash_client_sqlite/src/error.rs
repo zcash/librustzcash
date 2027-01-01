@@ -204,29 +204,24 @@ pub enum SqliteClientError {
         error: ShardTreeError<commitment_tree::Error>,
     },
 
-    /// The caller-supplied frontier passed to an Orchard or Ironwood
-    /// historical witness generation helper is inconsistent with the shard
-    /// data reconstructed from the wallet at the requested height.
+    /// The frontier that the caller passed to
+    /// [`InputSource::generate_orchard_witnesses_at_historical_height`] is
+    /// inconsistent with the shard data reconstructed from the wallet.
     ///
-    /// [`WalletDb::generate_orchard_witnesses_at_historical_height`]:
-    /// crate::WalletDb::generate_orchard_witnesses_at_historical_height
-    /// [`WalletDb::generate_ironwood_witnesses_at_historical_height`]:
-    /// crate::WalletDb::generate_ironwood_witnesses_at_historical_height
+    /// [`InputSource::generate_orchard_witnesses_at_historical_height`]:
+    /// zcash_client_backend::data_api::InputSource::generate_orchard_witnesses_at_historical_height
     #[cfg(feature = "orchard")]
     HistoricalFrontierInvalid(InsertionError),
 
     /// A witness could not be generated for the specified position at the
-    /// specified historical height in a call to an Orchard or Ironwood
-    /// historical witness generation helper.
+    /// specified historical height in a call to
+    /// [`InputSource::generate_orchard_witnesses_at_historical_height`].
     ///
-    /// The wallet most likely has not synced through `height`, the checkpoint
-    /// at `height` has been pruned, or `position` does not belong to the
-    /// wallet.
+    /// The wallet most likely has not synced through `height`, or `position` does
+    /// not belong to the wallet.
     ///
-    /// [`WalletDb::generate_orchard_witnesses_at_historical_height`]:
-    /// crate::WalletDb::generate_orchard_witnesses_at_historical_height
-    /// [`WalletDb::generate_ironwood_witnesses_at_historical_height`]:
-    /// crate::WalletDb::generate_ironwood_witnesses_at_historical_height
+    /// [`InputSource::generate_orchard_witnesses_at_historical_height`]:
+    /// zcash_client_backend::data_api::InputSource::generate_orchard_witnesses_at_historical_height
     #[cfg(feature = "orchard")]
     HistoricalWitnessUnavailable {
         /// The note commitment tree position for which a witness was

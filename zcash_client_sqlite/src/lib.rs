@@ -1176,6 +1176,49 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
         Ok(ReceivedNotes::empty())
     }
 
+    #[cfg(feature = "orchard")]
+    fn get_unspent_orchard_notes_at_historical_height(
+        &self,
+        account: Self::AccountId,
+        pool: ::orchard::ValuePool,
+        height: BlockHeight,
+    ) -> Result<Vec<ReceivedNote<Self::NoteRef, ::orchard::note::Note>>, Self::Error> {
+        wallet::orchard::get_unspent_notes_at_historical_height(
+            self.conn.borrow(),
+            &self.params,
+            account,
+            pool,
+            height,
+        )
+    }
+
+    #[cfg(feature = "orchard")]
+    fn generate_orchard_witnesses_at_historical_height(
+        &self,
+        pool: ::orchard::ValuePool,
+        note_positions: &[incrementalmerkletree::Position],
+        frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
+            ::orchard::tree::MerkleHashOrchard,
+        >,
+        height: BlockHeight,
+    ) -> Result<
+        Vec<
+            incrementalmerkletree::MerklePath<
+                ::orchard::tree::MerkleHashOrchard,
+                { ::orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
+            >,
+        >,
+        Self::Error,
+    > {
+        commitment_tree::generate_orchard_witnesses_at_historical_height(
+            self.conn.borrow(),
+            pool,
+            note_positions,
+            frontier_at_height,
+            height,
+        )
+    }
+
     fn select_unspent_notes(
         &self,
         account: Self::AccountId,
@@ -4426,151 +4469,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
             &self.params,
             &self.gap_limits,
             added,
-        )
-    }
-}
-
-#[cfg(feature = "orchard")]
-impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletDb<C, P, CL, R> {
-    /// Return all Orchard notes received at or before `height`
-    /// and unspent as of that height, for the given account.
-    ///
-    /// Unlike [`InputSource::select_unspent_notes`] (which applies confirmation,
-    /// dust, and expiry filters for transaction construction), this returns every
-    /// note that existed and was unspent at the given height.
-    ///
-    /// This function does not verify that a Merkle witness can be constructed
-    /// for each returned note at `height`. Witness construction is a separate
-    /// concern intended to be handled by the callers. As an example, a companion
-    /// `WalletDb::generate_orchard_witnesses_at_historical_height` returns an
-    /// actionable error for any position the wallet cannot witness at `height`
-    /// (for example, because the wallet has not synced through `height`, the checkpoint was pruned,
-    /// or the position does not belong to the wallet).
-    pub fn get_unspent_orchard_notes_at_historical_height(
-        &self,
-        account: AccountUuid,
-        height: BlockHeight,
-    ) -> Result<Vec<ReceivedNote<ReceivedNoteId, orchard::note::Note>>, SqliteClientError> {
-        wallet::orchard::get_unspent_orchard_notes_at_historical_height(
-            self.conn.borrow(),
-            &self.params,
-            account,
-            height,
-        )
-    }
-
-    /// Returns every Ironwood note received by `height` that was unspent at that height.
-    ///
-    /// This does not apply transaction construction filters or check witness availability.
-    /// Use [`Self::generate_ironwood_witnesses_at_historical_height`] to check the latter.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query fails or a note cannot be reconstructed.
-    pub fn get_unspent_ironwood_notes_at_historical_height(
-        &self,
-        account: AccountUuid,
-        height: BlockHeight,
-    ) -> Result<Vec<ReceivedNote<ReceivedNoteId, orchard::note::Note>>, SqliteClientError> {
-        wallet::orchard::get_unspent_ironwood_notes_at_historical_height(
-            self.conn.borrow(),
-            &self.params,
-            account,
-            height,
-        )
-    }
-
-    /// Generates Orchard Merkle witnesses at a historical height.
-    ///
-    /// Loads the wallet's Orchard shard data into an ephemeral in-memory
-    /// `ShardStore`, inserts the provided frontier at `height` as a checkpoint,
-    /// and generates a witness for each of the given note positions.
-    ///
-    /// The caller must provide the valid frontier at the given height. The wallet DB
-    /// is strictly read-only; shard data is read but not modified.
-    ///
-    /// # Errors
-    ///
-    /// Returns:
-    /// - [`SqliteClientError::CommitmentTree`] if reading the wallet's shard
-    ///   or cap data fails, or if the shard data reconstructed from the
-    ///   wallet is internally inconsistent at a node the computation
-    ///   requires.
-    /// - [`SqliteClientError::HistoricalFrontierInvalid`] if
-    ///   `frontier_at_height` is inconsistent with the shard data
-    ///   reconstructed from the wallet at `height`.
-    /// - [`SqliteClientError::HistoricalWitnessUnavailable`] if a witness
-    ///   cannot be generated for one of `note_positions` at `height` (most
-    ///   commonly because the wallet has not yet synced through that
-    ///   height).
-    pub fn generate_orchard_witnesses_at_historical_height(
-        &self,
-        note_positions: &[Position],
-        frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
-            orchard::tree::MerkleHashOrchard,
-        >,
-        height: BlockHeight,
-    ) -> Result<
-        Vec<
-            incrementalmerkletree::MerklePath<
-                orchard::tree::MerkleHashOrchard,
-                { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
-            >,
-        >,
-        SqliteClientError,
-    > {
-        wallet::commitment_tree::generate_orchard_witnesses_at_historical_height(
-            self.conn.borrow(),
-            note_positions,
-            frontier_at_height,
-            height,
-        )
-    }
-
-    /// Generates Ironwood Merkle witnesses at a historical height.
-    ///
-    /// Loads the wallet's Ironwood shard data into an ephemeral in-memory
-    /// `ShardStore`, inserts the provided frontier at `height` as a checkpoint,
-    /// and generates a witness for each of the given note positions.
-    ///
-    /// The caller must provide the valid frontier at the given height. The wallet DB
-    /// is strictly read-only; shard data is read but not modified.
-    ///
-    /// # Errors
-    ///
-    /// Returns:
-    /// - [`SqliteClientError::CommitmentTree`] if reading the wallet's shard
-    ///   or cap data fails, or if the shard data reconstructed from the
-    ///   wallet is internally inconsistent at a node the computation
-    ///   requires.
-    /// - [`SqliteClientError::HistoricalFrontierInvalid`] if
-    ///   `frontier_at_height` is inconsistent with the shard data
-    ///   reconstructed from the wallet at `height`.
-    /// - [`SqliteClientError::HistoricalWitnessUnavailable`] if a witness
-    ///   cannot be generated for one of `note_positions` at `height` (most
-    ///   commonly because the wallet has not yet synced through that
-    ///   height).
-    pub fn generate_ironwood_witnesses_at_historical_height(
-        &self,
-        note_positions: &[Position],
-        frontier_at_height: incrementalmerkletree::frontier::NonEmptyFrontier<
-            orchard::tree::MerkleHashOrchard,
-        >,
-        height: BlockHeight,
-    ) -> Result<
-        Vec<
-            incrementalmerkletree::MerklePath<
-                orchard::tree::MerkleHashOrchard,
-                { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
-            >,
-        >,
-        SqliteClientError,
-    > {
-        wallet::commitment_tree::generate_ironwood_witnesses_at_historical_height(
-            self.conn.borrow(),
-            note_positions,
-            frontier_at_height,
-            height,
         )
     }
 }
