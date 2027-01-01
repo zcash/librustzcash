@@ -4153,7 +4153,9 @@ impl<E: std::error::Error + 'static> std::error::Error for PutBlocksError<E> {
 ///   sequential [ZIP 32] account indices within each given seed.
 /// - If [`WalletWrite::import_account_hd`] is used to import accounts with non-sequential
 ///   ZIP 32 account indices from the same seed, a call to [`WalletWrite::create_account`]
-///   will use the ZIP 32 account index just after the highest-numbered existing account.
+///   will use the ZIP 32 account index just after the highest-numbered existing account. The
+///   account index `0x7FFFFFFF`, which `zcashd` uses for its legacy account, is an exception:
+///   [`WalletWrite::create_account`] disregards an account with this index, and never creates one.
 /// - If an account is added to the wallet, and then a later call to one of the methods
 ///   would produce a UFVK that collides with that account on any FVK component (i.e.
 ///   Sapling, Orchard, or transparent), an error will be returned. This can occur in the
@@ -4244,8 +4246,9 @@ pub trait WalletWrite:
     ///
     /// The "next available account" is defined as the ZIP-32 account index immediately following
     /// the highest existing account index among all accounts in the wallet that share the given
-    /// seed. Users of the [`WalletWrite`] trait that only call this method are guaranteed to have
-    /// accounts with sequential indices.
+    /// seed, other than an account with index `0x7FFFFFFF`. `zcashd` uses that index for its legacy
+    /// account, and it is never the next available account. Users of the [`WalletWrite`] trait that
+    /// only call this method are guaranteed to have accounts with sequential indices.
     ///
     /// Returns the account identifier for the newly-created wallet database entry, along with the
     /// associated [`UnifiedSpendingKey`]. Note that the unique account identifier should *not* be
@@ -4270,7 +4273,8 @@ pub trait WalletWrite:
     ///
     /// Implementations of this method **MUST NOT** "fill in gaps" by selecting an account index
     /// that is lower than any existing account index among all accounts in the wallet that share
-    /// the given seed.
+    /// the given seed. Implementations **MUST** disregard an existing account with index
+    /// `0x7FFFFFFF` when they apply this rule, and **MUST NOT** select that index.
     ///
     /// # Panics
     ///
