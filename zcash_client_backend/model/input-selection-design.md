@@ -1058,12 +1058,27 @@ Three facts belong to this rule:
   they do, a proposal states the form of the second stage only because a caller put a value pool
   there, and no consensus check tests that form.
 
-No release and no published pull request has this builder, and the proposal of the released code
-records no form (section 15.9). zcash/librustzcash#3912, as published on 2026-12-31, has another
-builder. Its constructors `Builder::new_with_pool_closures` and
-`DeferredPcztBuilder::new_with_pool_closures` take the closure states of the caller, and the builder
-chooses the forms. `Error::OutputWithExternalInput`, `Error::SaplingOutputsDisabled` and
-`Error::NoOutputs` are errors of that builder.
+No release has this builder, and the proposal of the released code records no form
+(section 15.9). zcash/librustzcash#3912 adds the builder to `zcash_primitives`. The items are in
+the module `transaction::builder`:
+
+- `Builder::new_with_forms` and `DeferredPcztBuilder::new_with_forms` take the form of every
+  shielded bundle as one value (`BundleForms`). The form of the Sapling bundle is a
+  `sapling_crypto::builder::Padding`. The form of the Orchard bundle and of the Ironwood bundle
+  is an `ActionBundleForm`: a `BundlePadding`, and whether outputs are enabled.
+  `BundleForms::UNPADDED` is the value without a padding.
+- `BundleForms::shielded_counts` gives the counts of the bundles for given numbers of spends and
+  of outputs. The builder computes its fee from these counts, and the fee code of a wallet can
+  call the same function.
+- A builder from one of these constructors refuses a form that it cannot build: an output in a
+  bundle whose outputs are disabled, and a spend, an output or a required bundle in a value pool
+  that is not active at the target height. Before version 7 it refuses a transaction without an
+  input side or without an output side (`Error::NoInputs`, `Error::NoOutputs`).
+- From NU6.3, a builder from every constructor refuses a transaction of version 5 or 6 that adds
+  value to the Orchard pool (`Error::OrchardPoolDeposit`). A version 7 transaction has the error
+  of its own rules for that.
+
+No wallet code uses these constructors (section 15.9).
 
 **The rule of the second stage.** Let `X` be a value pool in
 the second stage of closure. A transaction creates no output in `X`: no payment and no
@@ -6652,7 +6667,7 @@ receives a fee rule (`data_api.rs:2380,2424`), against principle 5.
     builder takes the padding of the Orchard bundle and of the Ironwood bundle from its caller
     (`BuildConfig::Standard`). `Builder` uses the default padding of `sapling-crypto` for the Sapling
     bundle, and the released builder always uses the default flags. `orchard` 0.17.0 can build a
-    bundle with `enableOutputs` 0. No published pull request has this builder (section 6.6).
+    bundle with `enableOutputs` 0. zcash/librustzcash#3912 has this builder (section 6.6).
   - *The counts of the forms in the fee code of the wallet.* The fee code counts at least two
     Sapling
     outputs for every bundle with a spend (row D37 of section 11), and it assumes the
@@ -6818,7 +6833,7 @@ ZIP 218 bounds.
 | The strict rule for the value of the outputs in every value pool in the first stage of closure (section 6.6) | A rule of this design. The wallet applies it to Orchard today. For Sapling the builder applies ZIP 219, which allows equal values. |
 | The requirement of ZIP 219 on a wallet transaction with Sapling outputs and an input from outside Sapling (section 6.6) | Read on 2026-12-31 in ZIP 219 (section "Requirements for wallets and node software"). This design does not apply it. None of the three places of row D29 implements it (read in the code on 2026-12-30). |
 | The default form of every bundle in the first stage of closure (section 6.6) | A rule of this design. The released builder gives each bundle this form (sections 15.9 and 17.3). |
-| The proposal states the form of each bundle, and a builder that applies the consensus rules alone builds it (sections 6.6 and 8.5) | A rule of this design. No release and no published pull request implements it. The serialized format of a proposal was read in `proposal.proto` on 2026-12-31, in the tree of this branch: it has the numbers of dummy outputs and no form. |
+| The proposal states the form of each bundle, and a builder that applies the consensus rules alone builds it (sections 6.6 and 8.5) | A rule of this design. No release implements it. zcash/librustzcash#3912 has the builder: its code and its description were read on 2027-01-01, and its builder tests were run on that day (`cargo test -p zcash_primitives --all-features -- transaction::builder`, 155 passed). No pull request has the forms in a proposal. The serialized format of a proposal was read in `proposal.proto` on 2026-12-31, in the tree of this branch: it has the numbers of dummy outputs and no form. |
 | The rule of the second stage of closure (section 6.6) | A rule of this design. No consensus rule has it, and no release implements it. zcash/zips#1582 is a draft; its description and its consensus rules were read on 2026-12-21. zcash/librustzcash#3912, as published on 2026-12-31, builds the bundles of this stage from the closure states of its caller. |
 | A transaction without an output (section 10.8) | The rules for version 5 and from version 6 were read in the source of the protocol specification (section "Transaction Consensus Rules"), on 2026-12-31. That a positive ZIP 233 amount is enough in version 7 was read on the same day in the code of `TransactionData::check_v7_consensus_rules` and in ZIP 248, which lists it. That every transaction of a proposal meets the condition of version 7 is argued in section 10.8. |
 | The strategy counts the ephemeral output as change when it records the padding (D17) | Read in the code (`fees/common.rs:513-532,912-959`). Not run. |
