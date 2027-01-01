@@ -782,6 +782,60 @@ pub(crate) fn decode_key_index<I: BoundedIndex>(value: i64) -> Result<I, SqliteC
         .ok_or_else(|| SqliteClientError::CorruptedData(format!("Illegal key index {value}")))
 }
 
+/// The child indices of the addresses in each account and transparent key scope, with a height for
+/// each address.
+#[cfg(feature = "zewif")]
+pub(crate) type HeightsByIndex =
+    HashMap<(AccountUuid, TransparentKeyScope), std::collections::BTreeMap<u32, BlockHeight>>;
+
+/// Returns the child indices of every account whose addresses have received an output in a mined
+/// transaction, each with the height of the first such transaction.
+///
+/// The output can be transparent or shielded, as for [`used_child_indices`].
+///
+/// Preconditions: None.
+///
+/// Inputs: `conn` is the wallet database.
+///
+/// Outputs: the child indices, or one of these errors:
+/// - [`SqliteClientError::DbError`], if the query fails.
+/// - [`SqliteClientError::CorruptedData`], if the database holds an invalid key scope.
+///
+/// Side effects: None.
+#[cfg(feature = "zewif")]
+pub(crate) fn first_use_heights(
+    conn: &rusqlite::Connection,
+) -> Result<HeightsByIndex, SqliteClientError> {
+    let mut stmt = conn.prepare(
+        "SELECT accounts.uuid, u.key_scope, u.transparent_child_index, u.first_use_height
+         FROM v_address_first_use u
+         JOIN accounts ON accounts.id = u.account_id
+         WHERE u.transparent_child_index IS NOT NULL
+         AND u.first_use_height IS NOT NULL",
+    )?;
+    let uses = stmt
+        .query_and_then([], |row| {
+            let account = AccountUuid(row.get(0)?);
+            let key_scope = KeyScope::decode(row.get(1)?)?;
+            let height = BlockHeight::from(row.get::<_, u32>(3)?);
+            Ok((account, key_scope, row.get::<_, u32>(2)?, height))
+        })?
+        .collect::<Result<Vec<_>, SqliteClientError>>()?;
+
+    Ok(uses.into_iter().fold(
+        HeightsByIndex::new(),
+        |mut heights, (account, key_scope, index, height)| {
+            if let Some(key_scope) = key_scope.as_transparent() {
+                heights
+                    .entry((account, key_scope))
+                    .or_default()
+                    .insert(index, height);
+            }
+            heights
+        },
+    ))
+}
+
 /// Returns the child indices in one account and transparent key scope whose addresses have
 /// received an output in a mined transaction, optionally only those mined at or below a height.
 ///

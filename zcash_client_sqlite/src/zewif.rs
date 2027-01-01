@@ -72,10 +72,7 @@
 //! * Encrypted secret stores must be decrypted by the caller (using the `zewif`
 //!   crate's decryption support) before import.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    fmt,
-};
+use std::{collections::HashMap, fmt};
 
 use bech32::primitives::decode::CheckedHrpstring;
 use bip0039::{
@@ -93,10 +90,7 @@ use zcash_client_backend::{
 };
 use zcash_keys::{
     encoding::AddressCodec,
-    keys::{
-        UnifiedFullViewingKey, UnifiedSpendingKey,
-        transparent::{Key, TransparentKeyScope},
-    },
+    keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::Key},
 };
 use zcash_primitives::{block::BlockHash, transaction::Transaction};
 use zcash_protocol::{
@@ -108,7 +102,12 @@ use zip32::fingerprint::SeedFingerprint;
 
 use ::transparent::address::TransparentAddress;
 
-use crate::{AccountUuid, WalletDb, error::SqliteClientError, util::Clock};
+use crate::{
+    AccountUuid, WalletDb,
+    error::SqliteClientError,
+    util::Clock,
+    wallet::transparent::{HeightsByIndex, first_use_heights},
+};
 use ::zewif::MnemonicLanguage as L;
 use incrementalmerkletree::frontier::Frontier;
 use zcash_script::script::{Code, Redeem};
@@ -1061,12 +1060,14 @@ where
         // that the wallet's exposure state already reflects every address the
         // document's transactions reveal to have been used on-chain.
         import_transactions(wdb, &params, document, &mut report)?;
+        let first_uses = first_use_heights(wdb.conn.0).map_err(ZewifImportError::Wallet)?;
         mark_addresses_exposed(
             wdb,
             &params,
             &taddrs,
             &accounts,
             &pre_existing_exposures,
+            first_uses,
             &mut report,
         )?;
 
@@ -1260,26 +1261,30 @@ where
 /// can be marked; unrecognized addresses are counted in the report.
 ///
 /// An address recorded without an exposure height is treated as exposed if
-/// either of the following holds:
+/// one of the following holds:
 ///
 /// - The wallet already considers it exposed. [`import_transactions`] runs
 ///   first, so any address involved in one of the document's transactions has
 ///   by this point been marked exposed at its true mined height; this covers
 ///   both receive addresses and wallet-owned change addresses.
+/// - A mined transaction in the wallet pays it. The wallet can have this
+///   transaction from the document or from an earlier scan.
 /// - An address at a higher child index under the same account and key scope is
-///   exposed by the document. Transparent addresses are handed out in child
+///   exposed by the document, or a mined transaction in the wallet pays such an
+///   address. Transparent addresses are handed out in child
 ///   index order, so an exposure at a higher index implies that every lower
 ///   index was handed out before it; treating the lower indices as unexposed
 ///   would strand them inside the gap window. Such an address is marked exposed
 ///   at the lowest height at which any higher index is known to have been
 ///   exposed, which is an upper bound on its own exposure height.
 ///
-/// Only the exposures the document accounts for — those it records directly and
-/// those its transactions reveal — imply exposure of the indices below them.
 /// `pre_existing_exposures` names the receivers the wallet had already exposed
-/// on its own before the document was applied (in particular each imported
-/// account's default address, which sits at whatever child index its default
-/// unified address diversifier selects), and those are excluded.
+/// before the document was applied, in particular each account's default
+/// address, which sits at whatever child index its default unified address
+/// diversifier selects. Such an exposure alone does not imply the exposure of
+/// the indices below it. `first_uses` gives the addresses that a mined
+/// transaction pays. They imply the exposure of the indices below them, even if
+/// `pre_existing_exposures` contains them.
 ///
 /// A recognized address that satisfies neither condition is a keypool reserve
 /// that was never handed out, and is left unexposed so that it does not consume
@@ -1290,6 +1295,7 @@ fn mark_addresses_exposed<DbT, P, S>(
     taddrs: &TransparentAddressRecords,
     accounts: &std::collections::HashSet<AccountUuid>,
     pre_existing_exposures: &std::collections::HashSet<TransparentAddress>,
+    first_uses: HeightsByIndex,
     report: &mut ZewifImportReport,
 ) -> Result<(), ZewifImportError<S>>
 where
@@ -1317,19 +1323,12 @@ where
         );
     }
 
-    // The heights at which the document accounts for addresses having been
-    // exposed, keyed by the account and key scope they were derived under and
-    // ordered by child index, so that the exposures above a given index can be
-    // found.
-    let mut exposed_indices: HashMap<
-        (AccountUuid, TransparentKeyScope),
-        BTreeMap<u32, BlockHeight>,
-    > = HashMap::new();
+    // The heights at which addresses were exposed, without the pre-existing
+    // exposures of addresses that no mined transaction pays. They are ordered by
+    // child index, so that the exposures above a given index can be found.
+    let mut exposed_indices = first_uses;
     fn note_exposure(
-        exposed_indices: &mut HashMap<
-            (AccountUuid, TransparentKeyScope),
-            BTreeMap<u32, BlockHeight>,
-        >,
+        exposed_indices: &mut HeightsByIndex,
         account_uuid: AccountUuid,
         meta: &TransparentAddressMetadata,
         height: BlockHeight,
@@ -1346,8 +1345,8 @@ where
 
     // The addresses the wallet considers exposed. `import_transactions` has
     // already run, so this includes every address observed in one of the
-    // document's transactions, marked at its true mined height; those, but not
-    // the exposures that predate the import, imply exposure below them.
+    // document's transactions, marked at its true mined height. An exposure that
+    // predates the import implies exposure below it only if it is in `first_uses`.
     let already_exposed: std::collections::HashSet<TransparentAddress> = known
         .iter()
         .filter_map(|(taddr, (account_uuid, meta))| match meta.exposure() {
@@ -1382,8 +1381,8 @@ where
     }
 
     // An address with no recorded exposure height is exposed only if the wallet
-    // already considers it so, or if an address at a higher child index under
-    // the same account and key scope is exposed.
+    // already considers it so, if a mined transaction pays it, or if an address at
+    // a higher child index under the same account and key scope is exposed.
     for taddr in unheighted {
         if already_exposed.contains(&taddr) {
             continue;
@@ -1395,7 +1394,7 @@ where
             .and_then(|(scope, index)| {
                 exposed_indices
                     .get(&(*account_uuid, scope))?
-                    .range((index.index() + 1)..)
+                    .range(index.index()..)
                     .map(|(_, height)| *height)
                     .min()
             });
@@ -3349,6 +3348,74 @@ mod tests {
             .get_transparent_receivers(exp_account, true, true)
             .unwrap();
         assert!(receivers.contains_key(&address.into()));
+    }
+
+    #[test]
+    fn a_payment_that_the_wallet_knows_exposes_the_addresses_below_it() {
+        const HEIGHT: u32 = 2_600_100;
+        const PAID: u32 = 5;
+        let ts = test_seed(0);
+        let mut store = ::zewif::SecretStore::new();
+        store.add_seed(seed_entry(&ts));
+        let external_ivk = ts.ufvk.p2pkh().unwrap().derive_external_ivk().unwrap();
+        let addresses: Vec<TransparentAddress> = (0..8)
+            .map(|index| NonHardenedChildIndex::from_index(index).unwrap())
+            .map(|index| external_ivk.derive_address(index).unwrap())
+            .collect();
+        let account = hd_account(&ts, ts.fingerprint_encoding.clone(), 0);
+        // zcashd records no exposure heights for its addresses.
+        let mut with_addresses = account.clone();
+        for address in &addresses {
+            with_addresses.add_address(::zewif::Address::new(
+                ::zewif::ProtocolAddress::Transparent(::zewif::transparent::Address::new(
+                    address.encode(&TEST_NETWORK),
+                )),
+            ));
+        }
+        let paid = &addresses[PAID as usize];
+        let (txid, raw) = testnet_transparent_tx(&[(paid, 100_000)], HEIGHT);
+        let payment = vec![raw_zewif_tx(txid, &raw, HEIGHT)];
+
+        // Imports the documents, and returns the height at which each address was exposed.
+        let exposures = |documents: &[::zewif::Zewif]| -> Vec<Option<u32>> {
+            let (_file, mut wdb) = test_wallet_db();
+            for document in documents {
+                import_wallet(&mut wdb, document, &mut DiscardSecrets).unwrap();
+            }
+            let account = wdb.get_account_ids().unwrap()[0];
+            let receivers = wdb.get_transparent_receivers(account, true, true).unwrap();
+            addresses
+                .iter()
+                .map(|address| match receivers[&(*address).into()].exposure() {
+                    Exposure::Exposed { at_height, .. } => Some(u32::from(at_height)),
+                    Exposure::Unknown | Exposure::CannotKnow => None,
+                })
+                .collect()
+        };
+        let document = |account: &::zewif::Account, transactions: &[_]| {
+            document_with(vec![account.clone()], store.clone(), transactions.to_vec())
+        };
+
+        // The import of an account exposes its default address, and no address below it.
+        let unpaid = exposures(&[document(&account, &[]), document(&with_addresses, &[])]);
+        assert_eq!(unpaid, exposures(&[document(&account, &[])]));
+
+        let exp_exposures: Vec<Option<u32>> = (0..)
+            .zip(&unpaid)
+            .map(|(index, default)| {
+                let implied = (index <= PAID).then_some(HEIGHT);
+                default.iter().copied().chain(implied).min()
+            })
+            .collect();
+        let new = exposures(&[document(&with_addresses, &payment)]);
+        // The wallet has the account and the payment before the import of the later export, which
+        // can lack the payment.
+        let earlier = document(&account, &payment);
+        for later in [&payment[..], &[]] {
+            let known = exposures(&[earlier.clone(), document(&with_addresses, later)]);
+            assert_eq!(known, exp_exposures);
+        }
+        assert_eq!(new, exp_exposures);
     }
 
     #[test]
