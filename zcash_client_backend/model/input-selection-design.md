@@ -2832,6 +2832,34 @@ note, an Ironwood payment of 20,000 with Ironwood change, and an Ironwood dust n
 actions each, the mode fee is 4,000 and the change is 6,000. With the free input the
 Sapling bundle has one logical action, the mode fee is 3,000 and the change is 7,500.
 
+Take the same instance with up to three Ironwood dust notes of 500 and a policy dust
+threshold of at most 6,000, and let the list of storage hold every dust note. The table
+gives the logical actions of each bundle and of the transaction, the mode fee and the
+change:
+
+| Dust notes | Sapling bundle | Ironwood bundle | Transaction | Mode fee | Change |
+|---|---|---|---|---|---|
+| 0 | 2: one spend, two dummy outputs | 2 | 4 | 4,000 | 6,000 |
+| 1 | 1: one spend, no output | 2 | 3 | 3,000 | 7,500 |
+| 2 | 1: one spend, no output | 2 | 3 | 3,000 | 8,000 |
+| 3 | 1: one spend, no output | 3 | 4 | 4,000 | 7,500 |
+
+The first dust note is an input from outside Sapling, so the Sapling bundle has no dummy
+output (section 6.6) and one logical action in the place of two. The first two dust notes
+take the places of the dummy spends of the two Ironwood actions. The third dust note needs
+a third Ironwood action. The selector takes the greatest number of dust notes that passes,
+and not the number with the greatest change:
+
+- *The account has one or two dust notes, and the layout with all of them is within the
+  limits.* The selector adds every dust note, and the transaction pays 3,000.
+- *The account has three dust notes, and the layout with three is within the limits.* The
+  selector adds all three. The transaction pays the fee of the unswept proposal, and the
+  change is 500 less than with two dust notes.
+- *The account has three dust notes, and the layout with three breaks the size bound.* Let
+  the layouts without a dust note and with two be within the limits, and let the cap of
+  Ironwood be at least 3, so that the list holds all three. The candidate with three fails
+  the limit test. The selector then tries two dust notes, and that candidate passes.
+
 The number of actions of a bundle can grow. Let `A` be the number of actions of the bundle
 with its padding, `s` its spends and `o` its real outputs. In a bundle whose spends and
 outputs share actions (Ironwood, and Orchard before NU6.3), a free input adds one action
@@ -3939,30 +3967,6 @@ costs.
 - **A free note in a value pool that is not a source** (section 10.6). The selector asks
   the strategy for the change modes of the larger set of sources, and keeps the note only
   if that list has the change mode of the unswept proposal.
-- **A free input that lowers the mode fee** (section 10.6). The selector takes free inputs
-  of a value pool as long as the mode fee is at most the mode fee of the unswept proposal.
-  The first input from outside Sapling can lower the mode fee. Further free inputs can raise
-  the mode fee to that of the unswept proposal again. So the transaction with the free inputs
-  that the selector keeps can pay less than the unswept proposal, or the same. The
-  alternative is a selector that asks for a mode fee equal
-  to that of the unswept proposal. Take the instance of section 10.6, with dust notes of 500
-  in Ironwood and a policy dust threshold of at most 6,000. Let the list of storage hold every
-  dust note. With 0, 1, 2 and 3
-  dust notes the transaction has 4, 3, 3 and 4 logical actions, and the change is 6,000,
-  7,500, 8,000 and 7,500.
-  - *One or two dust notes, and the layout with all of them is within the limits.* The
-    selector of this document adds every dust note. A selector that tests for equality adds
-    none.
-  - *Three dust notes, and the layout with three is within the limits.* Both selectors start
-    at three dust notes, whose mode fee is equal to that of the unswept proposal, and both add
-    all three. The transaction pays the fee of the unswept proposal. The change is 500 less
-    than with two dust notes,
-    because the selector takes the greatest number that passes and not the greatest change.
-  - *Three dust notes, and the layout with three breaks the size bound.* Let the layouts
-    without a dust note and with two be within the limits, and let the cap of Ironwood be at
-    least 3, so that the list holds all three. The candidate with three fails the limit test.
-    The selector of this document then tries two dust notes, and that candidate passes. A
-    selector that tests every number for equality adds none.
 - **A bundle that only the padding requires** (section 10.6). Such a bundle does not make
   its value pool one from which the selector takes free inputs. A dust note there stays
   unspent, also where its spend would take the place of a dummy spend at no fee.
@@ -4299,7 +4303,7 @@ costs.
     further inputs on. That holds for the layout of the model and for its two fee rules. The
     theorem says nothing about another layout. With the layout of this document the mode fee
     can fall at the first input from outside Sapling, and equality can then hold for 0 and
-    for 3 further inputs and not for 1 and 2 (the instance of section 14.2).
+    for 3 further inputs and not for 1 and 2 (the instance of section 10.6 with three dust notes).
 
   The free inputs of an all-funds request use the same test and the same number in the model
   (`AllFundsFreeInputs.lean`). A Rust test that gives the model the layout of this document,
