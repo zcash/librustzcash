@@ -1021,8 +1021,9 @@ where
         // exposed before any of the document's data was applied. Account import
         // exposes each account's default address, which sits at whatever child
         // index the account's default unified address diversifier selects and is
-        // no evidence that the indices below it were ever handed out; only the
-        // exposures the document itself accounts for may be used to infer that.
+        // no evidence that the indices below it were ever handed out. Only the
+        // exposures that the document accounts for, and payments in mined
+        // transactions, may be used to infer that.
         let pre_existing_exposures = exposed_receivers(wdb, &accounts)?;
 
         // Storing transactions requires a view of the chain tip, which account
@@ -1267,26 +1268,27 @@ where
 ///   first, so any address involved in one of the document's transactions has
 ///   by this point been marked exposed at its true mined height; this covers
 ///   both receive addresses and wallet-owned change addresses.
-/// - A mined transaction in the wallet pays it. The wallet can have this
-///   transaction from the document or from an earlier scan.
+/// - A mined transaction in the wallet pays it, or pays a shielded receiver of
+///   the unified address at the same index. The wallet can have this transaction
+///   from the document or from an earlier scan.
 /// - An address at a higher child index under the same account and key scope is
 ///   exposed by the document, or a mined transaction in the wallet pays such an
-///   address. Transparent addresses are handed out in child
-///   index order, so an exposure at a higher index implies that every lower
-///   index was handed out before it; treating the lower indices as unexposed
-///   would strand them inside the gap window. Such an address is marked exposed
-///   at the lowest height at which any higher index is known to have been
-///   exposed, which is an upper bound on its own exposure height.
+///   address as above. Transparent addresses are handed out in child index
+///   order, so an exposure at a higher index implies that every lower index was
+///   handed out before it; treating the lower indices as unexposed would strand
+///   them inside the gap window. Such an address is marked exposed at the lowest
+///   of the heights that the document and these payments give for the higher
+///   indices, which is an upper bound on its own exposure height.
 ///
 /// `pre_existing_exposures` names the receivers the wallet had already exposed
 /// before the document was applied, in particular each account's default
 /// address, which sits at whatever child index its default unified address
 /// diversifier selects. Such an exposure alone does not imply the exposure of
-/// the indices below it. `first_uses` gives the addresses that a mined
-/// transaction pays. They imply the exposure of the indices below them, even if
-/// `pre_existing_exposures` contains them.
+/// the indices below it. `first_uses` is the result of [`first_use_heights`]. Its
+/// indices imply the exposure of the indices below them, even if
+/// `pre_existing_exposures` contains their addresses.
 ///
-/// A recognized address that satisfies neither condition is a keypool reserve
+/// A recognized address that satisfies none of these conditions is a keypool reserve
 /// that was never handed out, and is left unexposed so that it does not consume
 /// the transparent gap limit.
 fn mark_addresses_exposed<DbT, P, S>(

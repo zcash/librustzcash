@@ -791,7 +791,11 @@ pub(crate) type HeightsByIndex =
 /// Returns the child indices of every account whose addresses have received an output in a mined
 /// transaction, each with the height of the first such transaction.
 ///
-/// The output can be transparent or shielded, as for [`used_child_indices`].
+/// The output can be transparent or shielded, as for [`used_child_indices`]. The recipient of a
+/// shielded payment to a unified address probably gave the sender the transparent address at the
+/// same index too, even if no transaction ever pays this transparent address. A unified address
+/// whose diversifier index is not a valid transparent child index has no such transparent address,
+/// and the result does not contain its index.
 ///
 /// Preconditions: None.
 ///
@@ -5943,6 +5947,45 @@ mod tests {
             TestDbFactory::default(),
             BlockCache::new(),
             is_external_reached_gap_limit,
+        );
+    }
+
+    /// A shielded payment to a unified address uses the transparent child index that equals its
+    /// diversifier index, if there is one.
+    #[cfg(all(feature = "zewif", feature = "orchard"))]
+    #[test]
+    fn a_shielded_payment_uses_the_transparent_address_at_its_index() {
+        use zcash_client_backend::data_api::testing::AddressType;
+
+        const LAST_CHILD_INDEX: u32 = (1 << 31) - 1;
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account = st.test_account().unwrap().id();
+        let ufvk = st.test_account().unwrap().ufvk().unwrap().clone();
+        let mut pay = |index: u64| {
+            let (height, _, _) = st.generate_next_block(
+                ufvk.orchard().unwrap(),
+                AddressType::DiversifiedExternal(DiversifierIndex::from(index)),
+                Zatoshis::const_from_u64(10_000),
+            );
+            st.scan_cached_blocks(height, 1);
+            height
+        };
+
+        let exp_uses = [7, LAST_CHILD_INDEX].map(|index| (index, pay(u64::from(index))));
+        // The second payment to an index does not change its height.
+        pay(7);
+        for index in [u64::from(LAST_CHILD_INDEX) + 1, 1 << 40] {
+            pay(index);
+        }
+
+        let uses = super::first_use_heights(&st.wallet().db().conn).unwrap();
+        assert_eq!(
+            uses,
+            [((account, TransparentKeyScope::EXTERNAL), exp_uses.into())].into()
         );
     }
 
