@@ -2815,9 +2815,9 @@ When storage gives no answer to the wallet, the change mode and the balance are 
 ### Free input
 
 A dust note or an uneconomic output that the wallet spends in addition to the inputs of the result,
-where the mode fee with the spend is the mode fee without it. For a payment, its value goes to the
-change, and the wallet adds no free input to a proposal without a change output. For an all-funds
-request, its value goes to the residual output, with or without a change output.
+where the mode fee with the spend is at most the mode fee without it. For a payment, its value goes
+to the change, and the wallet adds no free input to a proposal without a change output. For an
+all-funds request, its value goes to the residual output, with or without a change output.
 
 For such a request, the lock classes are all lock classes of the policy together, and there is no
 search and no attempt of a search. A free input is not an eligible note and not an eligible output.
@@ -2901,10 +2901,16 @@ inputs, in the pool order, and then the free outputs of each source class of the
 ### Number of further spends
 
 For the inputs of a step and the proposal that the wallet has kept: the greatest number, up to the
-number of the inputs, for which the mode fee with that many further spends in their input class is
-the mode fee of the unswept proposal (`SearchContext.freeCount`, `SearchContext.sameModeFee`). The
-numbers of further spends whose mode fee is the mode fee of the unswept proposal are the numbers
-from 0 to that number.
+number of the inputs, for which that many further spends in their input class pass the fee test
+(`SearchContext.freeCount`, `SearchContext.passesFeeTest`). A number passes when the fee rule
+returns a mode fee for it, and that mode fee is at most the mode fee of the unswept proposal
+(`AdmitsFee`). Of the numbers from 1 to the number of the inputs, those up to that greatest number
+pass (`SearchContext.passesFeeTest_iff_le_freeCount`). The number 0 passes when the fee rule returns
+such a mode fee without a further spend.
+
+The mode fee of the model does not fall with further spends. So the mode fee with each number that
+passes is the mode fee of the unswept proposal, and that mode fee is an amount
+(`SearchContext.passesFeeTest_iff_modeFeeUnder_eq`).
 
 ### Proposal
 

@@ -1001,7 +1001,7 @@ This part also covers the free inputs of a proposal.
 - An uneconomic output is a spendable transparent output worth more than 0 and at most the floor of
   its class.
 - A free input is a dust note or an uneconomic output that the wallet spends in addition to the
-  inputs of the result, where the mode fee with the spend is the mode fee without it.
+  inputs of the result, where the mode fee with the spend is at most the mode fee without it.
 
 The wallet takes the dust notes of a value pool from its most-valuable list for the lock classes of
 the attempt of the result, in the order of the list.
@@ -1022,8 +1022,9 @@ transparent input, also beside a transparent payout and with transparent change.
 ### The search for free inputs
 
 For each value pool and each class, the wallet finds the greatest number of further spends in it for
-which the mode fee with that many further spends is the mode fee of the unswept proposal. It then
-goes through the counts from that number down to 1.
+which the fee rule returns a mode fee of at most the mode fee of the unswept proposal. It then goes
+through the counts from that number down to 1. The mode fee does not fall with further spends, so
+each of these counts has the mode fee of the unswept proposal.
 
 Each candidate has the inputs of the proposal that the wallet kept from the steps before, and the
 first inputs of this step. It keeps the first candidate with that many first dust notes, or first

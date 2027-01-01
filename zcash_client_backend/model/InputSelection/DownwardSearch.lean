@@ -19,10 +19,9 @@ The module holds these theorems:
   conditions of each value (`DownwardSearch.firstSome_eq_some_iff`,
   `DownwardSearch.firstSome_eq_none_iff`); the search depends on its function only at the counts
   from 1 to the bound (`DownwardSearch.firstSome_congr`);
-* `greatest` is at most the bound, satisfies the predicate when it is positive or when 0 satisfies
-  the predicate, and no greater count up to the bound satisfies the predicate
-  (`DownwardSearch.greatest_le`, `DownwardSearch.greatest_spec_of_pos`,
-  `DownwardSearch.greatest_spec`, `DownwardSearch.eq_false_of_greatest_lt`);
+* `greatest` is at most the bound, satisfies the predicate when it is positive, and no greater count
+  up to the bound satisfies the predicate (`DownwardSearch.greatest_le`,
+  `DownwardSearch.greatest_spec_of_pos`, `DownwardSearch.eq_false_of_greatest_lt`);
 * the two searches are `List.findSome?` and `List.find?` over the counts from the bound down to 1
   (`DownwardSearch.firstSome_eq_findSome?`, `DownwardSearch.greatest_eq_find?`);
 * for a predicate that holds at every count below a count at which it holds, the counts from 1 to
@@ -181,14 +180,6 @@ theorem greatest_spec_of_pos (hpos : 0 < greatest P n) : P (greatest P n) = true
     obtain ⟨_, _, hfj, _⟩ := (firstSome_eq_some_iff _ n j u).mp h
     rw [greatest_of_firstSome_eq_some h]
     exact (Option.guard_eq_some_iff.mp hfj).2
-
-/-- If `P 0 = true`, then `P` holds at the greatest count up to `n` with the property. -/
-theorem greatest_spec (h0 : P 0 = true) (n : Nat) : P (greatest P n) = true := by
-  cases Nat.eq_zero_or_pos (greatest P n) with
-  | inl hz =>
-    rw [hz]
-    exact h0
-  | inr hpos => exact greatest_spec_of_pos hpos
 
 /-- No count above `greatest P n` up to `n` satisfies `P`. -/
 theorem eq_false_of_greatest_lt {i : Nat} (hlt : greatest P n < i) (hle : i ≤ n) :

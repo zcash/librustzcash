@@ -2671,15 +2671,19 @@ a balance, with its candidate (`Proposal.candidate`) and its decidable equality.
     (`SearchContext.mem_dust_of_mem_freeNoteLists`) and have other positions than eligible notes and
     than each other (`SearchContext.distinctPositions_append_take_freeNoteLists`).
   - The inputs of the steps of the procedure, in order (`SearchContext.stepInputs`).
-  - Whether the mode fee with a number of further spends in an input class is the mode fee of the
-    unswept proposal (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`,
-    `SearchContext.sameModeFee_zero_iff`, `SearchContext.sameModeFee_of_le`), the greatest such
-    number (`SearchContext.freeCount`) with its bound and the initial segment of the counts with the
-    mode fee of the unswept proposal (`SearchContext.freeCount_le`,
-    `SearchContext.sameModeFee_iff_le_freeCount`, `SearchContext.sameModeFee_freeCount_of_pos`,
-    `SearchContext.sameModeFee_freeCount`).
-  - The number 0 when the mode fee with one further spend is not the mode fee of the unswept
-    proposal (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`).
+  - The fee test for free inputs: a mode fee at most the mode fee of the unswept proposal
+    (`AdmitsFee`, `AdmitsFee.refl`).
+  - Whether a number of further spends in an input class passes the fee test
+    (`SearchContext.passesFeeTest`, `SearchContext.passesFeeTest_eq_true_iff`,
+    `SearchContext.passesFeeTest_of_le`), the greatest such number (`SearchContext.freeCount`) with
+    its bound, and the counts that pass: of the counts from 1 to the number of the inputs, those up
+    to the greatest one, and the count 0 when the checked mode fee without a further spend passes
+    (`SearchContext.freeCount_le`, `SearchContext.passesFeeTest_iff_le_freeCount`).
+  - For a bound of at most the mode fee of the kept proposal, a number passes the fee test exactly
+    when the mode fee with it is the bound and the bound is an amount
+    (`SearchContext.passesFeeTest_iff_modeFeeUnder_eq`).
+  - The number 0 when one further spend does not pass the fee test
+    (`SearchContext.freeCount_eq_zero_of_passesFeeTest_one`).
   - A test of a new candidate (`CandidateTest`), and the test for a payment: the balance of a new
     candidate that passes the tests and pays at most the fee of the unswept proposal
     (`SearchContext.freeInputBalance?`, `SearchContext.freeInputBalance?_eq_some_iff`).
@@ -3478,9 +3482,9 @@ values for `n * d + a` and for a common factor (`ceilDiv_mul_add`, `ceilDiv_mul_
     `DownwardSearch.firstSome_eq_none_iff` and `DownwardSearch.firstSome_congr`).
   - The greatest count up to a bound that satisfies a predicate (`DownwardSearch.greatest`, with
     `Option.guard`), with its bound and its property (`DownwardSearch.greatest_le`,
-    `DownwardSearch.greatest_spec_of_pos`, `DownwardSearch.greatest_spec`,
-    `DownwardSearch.eq_false_of_greatest_lt`) and the initial segment of the counts with a predicate
-    that holds below each count at which it holds (`DownwardSearch.eq_true_iff_le_greatest`).
+    `DownwardSearch.greatest_spec_of_pos`, `DownwardSearch.eq_false_of_greatest_lt`) and the initial
+    segment of the counts with a predicate that holds below each count at which it holds
+    (`DownwardSearch.eq_true_iff_le_greatest`).
 - Both searches are compositions of the core functions `List.findSome?` and `List.find?` over the
   reversed range (`DownwardSearch.firstSome_eq_findSome?`, `DownwardSearch.greatest_eq_find?`).
 
@@ -4804,7 +4808,8 @@ sufficient count of the family by value with the outputs and without them.
   `twoPoolSearch`, each with its guarantees) and written-out note lists.
 - A bundle with separate actions with one spend and one change output, with no further spend under
   two grace actions and the free input under five grace actions or a padding with the minimum three.
-- The hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`.
+- The hypothesis on 0 further spends of `SearchContext.passesFeeTest_iff_le_freeCount`, and the
+  hypothesis on the mode fee of `SearchContext.passesFeeTest_iff_modeFeeUnder_eq`.
 - One more spend in a bundle of each style, by the theorems of `BundleGrowth`, a bundle with
   separate actions with one real output and no spend, which has room for a spend, and the mode fee
   with a free input by `LayoutContext.modeFeeUnder_zip317_eq_iff`.
