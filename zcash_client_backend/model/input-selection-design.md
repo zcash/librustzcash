@@ -2332,7 +2332,8 @@ has `X`. In the second case, the last legacy set of section 15.4 is not empty, a
 attempt with notes has all inputs of that legacy set.
 
 The reason for the attempt: in a call with change in `X`, rule V2 has form 3 at `X` beside another
-source class (section 6.6). The value of the other inputs can then raise the change above what rule V2 admits,
+source class (section 6.6). The value of the other inputs can then raise the change above
+what rule V2 admits,
 and without change in `X` the surplus can be without a destination. The notes of `X` alone can
 still pay. In the call with change in `X`, rule V2 then has form 2 at `X`, which puts no bound on the
 input total. In a call without a change output, rule V2 has form 1 at `X`.
@@ -4284,17 +4285,6 @@ or what the rule costs.
   passes its checks, the source value pool of this attempt is open, and the strategy of the
   model (`ChangeStrategy`) gives the value pools of section 8.4. The theorems about a fixed
   context are also about lists that no such strategy gives.
-- **The further attempts** (sections 10.1 and 15.4). For each group of lock classes and each set of
-  transparent inputs, the model has up to three kinds of attempts
-  (`SearchContext.roundAttempts`): the
-  set alone (`Round.outputsAttempt?`), the attempt without a crossing
-  (`Attempt.paymentPool?`), and the
-  attempts whose sources are the first value pools of the pool order (`Attempt.generalAttempts`). It
-  has no further attempt (`SearchContext.attempts`). So the model can return no proposal, or a
-  proposal of the second group, where the selector of this document returns the proposal of a further
-  attempt. The report of a request without a proposal can differ too (section 10.8). The
-  statements of
-  sections 17.1 and 19 on the search and on the reasons are about the attempts of the model.
 - **The forms in a proposal** (sections 6.6 and 8.5). A proposal of the model (`Proposal`) has an
   attempt, the notes, a change mode and a balance. It states no form of a bundle. The layout
   function of the model takes the closure states and the paddings of the fixed context
@@ -6835,8 +6825,10 @@ ZIP 218 bounds.
 | Property B2 (section 6.3) | It follows from the rules of section 17.3, for the size estimate. The Lean model proves it for the numbers of actions of its layout function, and assumes it for the size estimate (section 19). To be tested against the builder (section 12). |
 | The rules of section 6 give laws S1 to S3 | Argued in sections 6.8 and 8.3, also at a fee of zero. The Lean model proves law S2 for these rules, for input totals that are equal in the transparent classes. It proves laws S1 and S3 for the ZIP 317 rule and for the fixed rule (section 19). To be tested (section 12). |
 | Law S4 | To be tested (section 12). |
-| The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. That definition has no further attempt (section 14.4). For a further attempt the argument is that of an attempt with one source value pool (section 7). |
-| The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, under the hypotheses that section 19 names, for a search without the further attempts (section 14.4). |
+| The lemma (section 6.9), the least-count search (section 10.4) and the completeness argument (section 7) | Proved in this document from properties B1 and B2 and laws S1 to S4. The Lean model proves them for its definition of the search, for the notes beside a fixed set of transparent inputs, under the hypotheses that section 19 names. |
+| The reasons of section 10.8 | Argued in section 10.8. For a request that reports a reason, the Lean model proves what section 10.8 says of the reported candidate and values, under the hypotheses that section 19 names. |
+| The number of further attempts of a group with the consensus states from NU8, and the number of candidates that a further attempt adds (section 10.1) | Argued in section 10.1. The Lean model states neither bound. |
+| The ways in which a further attempt can change a report (section 10.8) | Argued in section 10.8. The Lean model has examples, and no general theorem. |
 | Among the numbers of free inputs of a class for which the fee rule returns a fee, those with a mode fee of at most `F` come first. For the two fee rules of the repository they are all the numbers from 0 to a greatest number (section 10.6) | Argued in section 10.6, from law S1. The Lean model proves the second statement for its two fee rules: every number below a number that passes the test passes it too (section 19). |
 | The storage contract can be implemented in SQLite | Assessed, not shown. The method of section 9.1 is new, and section 15.9 lists the queries that have no design. |
 | The cost bounds of section 10.4 | Computed. Not measured. |
@@ -7147,18 +7139,20 @@ and 6.8.
    without a result and without an error. If no call of the fee rule in the searched
    attempts returns an error, the search has a result. The theorem is about the notes
    beside each set of transparent inputs that the selector searches. It does not say
-   that the search over the sets of transparent outputs is complete (section 15.4). The search of
-   the model has no further attempt, so both parts of the theorem are about the search without them
-   (section 14.4).
-5. The claims of section 10.8 about the reasons, for a search without the further attempts
-   (section 14.4). For a request that reports a reason,
+   that the search over the sets of transparent outputs is complete (section 15.4). Both parts of
+   the theorem cover the ordinary attempts and the further attempts (section 10.1).
+5. The claims of section 10.8 about the reasons. For a request that reports a reason,
    the model proves what section 10.8 says of the reported candidate and of the reported
    values. For reason 3 and a context with the guarantees (`SearchContext.Guarantees`), the
    model proves these facts about the reported call (`SearchContext.ClosedEntryFacts`). `P`
    plus the mode fee is at most the sum of the input totals of the input classes other than the
    notes of the reported value pool. If that value pool is the only source value pool of the
    attempt, rule V2 fails at it for every selection of notes of the attempt that has a note and
-   passes rule V0.
+   passes rule V0. A further theorem is about a call for the notes of one value pool alone, without a
+   transparent input. Let the context have the guarantees, let the lists agree with one view of the
+   wallet and pass the test of the range, and let no all-notes call end the report with an error of
+   the fee rule. Then such a call fails with `ClosedPoolDeposit` only if `P` plus the mode fee is 0
+   (`SearchContext.total_add_modeFee_eq_zero_of_closedPoolDeposit`).
    The proofs for all reasons need that the lists agree with one view of the wallet. They use
    the guarantees of the context and a valid size estimate where a claim requires them.
    They do not need a selection that is sufficient. The model also proves the promise
@@ -7166,6 +7160,41 @@ and 6.8.
    conditions, and it does not say that a backend keeps the contract of storage.
 6. A stricter assignment of closure states admits less (section 6.6), for a fixed
    transaction and for rule V2 alone.
+7. The further attempts of section 10.1 (`SearchContext.furtherAttempts`). In the model, the
+   ordinary attempts of a group of lock classes include those with a set of transparent outputs
+   alone. Below, `X` is a value pool.
+   - *The ordinary attempts come first.* Take the search over all attempts of the groups before a
+     group, and then over the ordinary attempts of that group. If this search has a result or ends
+     with an error, the search of the request has the same outcome and the same records
+     (`SearchContext.search_eq_searchFrom_ordinaryAttempts`). The theorem has no other hypothesis.
+   - *Condition 3.* Let `X` be in the first stage of closure. For the notes of `X` alone, the
+     strategy of the model lists a change mode with change in `X` exactly if three facts hold. The
+     policy is not `RequireTransparentChange`, the account can receive change in `X`, and the account
+     can receive change in no open value pool
+     (`SearchContext.exists_mem_listedModes_withStrategy_iff`).
+   - *Condition 4.* Let the request have no payment in `X`, and let the strategy list a change mode
+     for the notes of `X` alone. Then condition 4 fails for a group exactly if two facts hold: `X`
+     is the first of the value pools in the source sets of the group, and the last legacy set of
+     the group is empty (`SearchContext.exists_ordinaryAttempt_single_iff`).
+   - *Rule V2.* Let the context have the guarantees, let `X` be in the first stage of closure, and
+     let the search have the attempt with the notes of `X` alone. Take a selection of the eligible
+     notes of that attempt and a change mode with change in `X`, for which rules V0 and V3 hold. Then
+     rule V2 holds exactly if `P` plus the mode fee is more than 0
+     (`SearchContext.ruleV2Holds_further_iff`).
+   - *Completeness.* Let the context, the lists, the size estimate and the request meet the
+     hypotheses of theorem 4. Let `X` be in the first stage of closure, usable and permitted, with a
+     cap of at least 1. Let some selection of the eligible notes of `X` alone, in the lock classes of
+     a group, be sufficient and within the limits in a change mode that has change in `X` and is not a
+     split. Then the search does not end without a result and without an error
+     (`SearchContext.runRequest_ne_noResult_of_further`). The model proves that the search has the
+     attempt with the notes of `X` alone, as an ordinary or a further attempt
+     (`SearchContext.further_mem_attempts_of_sufficient`). The result can be that of an earlier
+     attempt.
+   - *The lock classes of a result.* Let the hypotheses of the completeness statement hold, where the
+     one on the checks of the request is not needed. Let the notes of the selection have the preferred
+     lock class alone. If the search has a result, the attempt of the result has the preferred lock
+     class alone (`SearchContext.both_eq_false_of_further`). The theorem is about the attempt, and not
+     about the inputs that the selector adds after the result (section 10.6).
 
 **Outside the formal statement.**
 
@@ -7217,6 +7246,10 @@ summary:
 - The model has an error of a fee rule without the value of the error.
 - The model has at most two input sizes for each kind of transparent output, and no
   proof of the claim of section 15.4 for one legacy class (section 14.4).
+- The model has no bound on the number of candidates of a further attempt, and no statement on
+  the number of further attempts of a group with the consensus states from NU8 (section 10.1).
+  It has examples in which a further attempt changes a report, and no general theorem on the ways of
+  section 10.8.
 
 **From Lean to Rust.** The Lean toolchain has no Rust backend. Three routes tie the Rust
 code to the specification, and they can be combined:

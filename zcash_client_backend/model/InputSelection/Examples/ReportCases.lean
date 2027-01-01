@@ -188,11 +188,12 @@ example :
   decide
 
 /-- Closed value pool, for the fixed context `closedChangeSearch`, a Sapling note of 60,000 and an
-Ironwood note of 20,000. The only attempt has the source value pools Sapling and Ironwood, and its
-change goes to Ironwood, in the first stage of closure. The Sapling input total 60,000 is not less
-than the payment of 40,000 plus the fee 10,000, so rule V2 fails at Ironwood: the change output is
-worth 30,000, and the note of Ironwood is worth 20,000. The search has no result and no record, and
-the all-notes call fails with the error `closedPoolDeposit` for Ironwood. -/
+Ironwood note of 20,000. The only ordinary attempt has the source value pools Sapling and Ironwood,
+and its change goes to Ironwood, in the first stage of closure. The further attempt with the
+Ironwood note alone is short. The Sapling input total 60,000 is not less than the payment of 40,000
+plus the fee 10,000, so rule V2 fails at Ironwood: the change output is worth 30,000, and the note
+of Ironwood is worth 20,000. The search has no result and no record, and the all-notes call of the
+ordinary attempt fails with the error `closedPoolDeposit` for Ironwood. -/
 example :
     (closedChangeSearch.runRequest (oneSaplingOneIronwood 60_000 20_000)).map
         (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =

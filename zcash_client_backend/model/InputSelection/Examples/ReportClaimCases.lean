@@ -148,14 +148,15 @@ def saplingIronwoodLists : SearchLists :=
 def fewerNotes : Candidate :=
   Candidate.ofNotes (notesOf [note 30_000 0] [] [note 30_000 2])
 
-/-- Closed value pool, with the change in the reported value pool and another source value pool.
-The only attempt has Sapling and Ironwood as its source value pools, and the change goes to
-Ironwood, in the first stage of closure. That change mode is not a lower-bound mode, so the wallet
-evaluates no member of a family, and evaluates the candidate of all three notes. Its Sapling notes
-are worth 60,000, which is not less than the payment of 40,000 plus the fee of 10,000, so rule V2
-fails at Ironwood. The report is "closed value pool" with Ironwood. The selection with one Sapling
-note passes rule V0 and rule V2: in this case a selection with fewer notes passes rule V2, and the
-claim for an attempt with one source value pool does not hold. -/
+/-- Closed value pool, with the change in the reported value pool and another source value pool. The
+only ordinary attempt has Sapling and Ironwood as its source value pools, and the change goes to
+Ironwood, in the first stage of closure. The further attempt with the Ironwood note alone is short.
+That change mode is not a lower-bound mode, so the wallet evaluates no member of a family, and
+evaluates the candidate of all three notes. Its Sapling notes are worth 60,000, which is not less
+than the payment of 40,000 plus the fee of 10,000, so rule V2 fails at Ironwood. The report is
+"closed value pool" with Ironwood. The selection with one Sapling note passes rule V0 and rule V2:
+in this case a selection with fewer notes passes rule V2, and the claim for an attempt with one
+source value pool does not hold. -/
 example :
     (closedChangeSearch.runRequest saplingIronwoodLists).map
         (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =

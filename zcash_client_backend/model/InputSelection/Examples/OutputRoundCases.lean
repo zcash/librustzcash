@@ -1,4 +1,4 @@
-import InputSelection.RequestComplete
+import InputSelection.SearchOrder
 import InputSelection.AttemptOutputs
 import InputSelection.ReportEntries
 import InputSelection.Examples.OutputSetFixtures
@@ -60,26 +60,23 @@ example :
 
 /-! ## The last rounds -/
 
-/-- The last round of each group (`SearchContext.lastRounds`), of which the report has the attempts.
+/-- The last round of each group (`SearchContext.lastRound`), of which the report has the attempts.
 Here the change strategy lists no change mode for a source summary with post-quantum outputs, and
 the wallet has no note. So the last round of each group has no attempt, and the report has none. The
 list of the attempts has the four attempts with the legacy sets. -/
 example :
     let sc := { outputSearch [p2pkh, pqSingle] 500 with
       listedModes := fun _ src => if src.postQuantum then [] else [ironwoodOne] }
-    roundFacts (sc.lastRounds fiveOutputLists) =
+    roundFacts (sc.policy.attemptLocks.map (sc.lastRound fiveOutputLists)) =
         [(unlockedAlone, [1, 3, 7, 8], true), (unlockedFirst, [1, 3, 7, 8], true)] ∧
       sc.reportAttempts fiveOutputLists = [] ∧ (sc.attempts fiveOutputLists).length = 4 := by
   decide
 
-/-- For every request, the last rounds are as many as the groups, and each has `withNotes = true`.
--/
-example (sc : SearchContext) (lists : SearchLists) :
-    (sc.lastRounds lists).length = sc.policy.attemptLocks.length ∧
-      ∀ r ∈ sc.lastRounds lists, r.withNotes = true := by
-  refine ⟨List.length_map _, fun r hr => ?_⟩
-  obtain ⟨_, _, rfl⟩ := List.mem_map.mp hr
-  rfl
+/-- For every request, the last round of a group is a round of that group, by
+`SearchContext.lastRound_mem_groupRounds`, and it has `withNotes = true`. -/
+example (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks) :
+    sc.lastRound lists L ∈ sc.groupRounds lists L ∧ (sc.lastRound lists L).withNotes = true :=
+  ⟨sc.lastRound_mem_groupRounds lists L, rfl⟩
 
 /-! ## A request with a transparent source and without one -/
 
@@ -115,34 +112,38 @@ example {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 /-- Every attempt has a source value pool or a transparent output, by
 `SearchContext.exists_source_or_outputs_ne_nil_of_mem_attempts`. An attempt with notes has the last
-first set of its group or a later set, by `SearchContext.outputs_of_source_of_mem_attempts`. -/
+first set of its group or a later set, or is a further attempt, by
+`SearchContext.outputs_of_source_of_mem_attempts`. -/
 example {sc : SearchContext} {lists : SearchLists} {a : Attempt} (ha : a ∈ sc.attempts lists) :
     a.outputs ≠ [] ∨ a.outputs = sc.lastFirstSet lists a.locks ∨
-      a.outputs ∈ sc.laterSets lists a.locks :=
+      a.outputs ∈ sc.laterSets lists a.locks ∨ a ∈ sc.furtherAttempts lists a.locks :=
   (SearchContext.exists_source_or_outputs_ne_nil_of_mem_attempts ha).elim
     (fun h => .inr (SearchContext.outputs_of_source_of_mem_attempts ha h)) .inl
 
-/-- Each attempt has the lock classes and the outputs of a round of its group, by
-`SearchContext.exists_round_of_mem_attempts` and `SearchContext.mem_groupRounds_of_mem_rounds`. -/
-example {sc : SearchContext} {lists : SearchLists} {a : Attempt} (ha : a ∈ sc.attempts lists) :
-    ∃ r ∈ sc.groupRounds lists a.locks, a.outputs = r.outputs := by
-  obtain ⟨r, hr, hlocks, houtputs⟩ := SearchContext.exists_round_of_mem_attempts ha
-  exact ⟨r, hlocks ▸ (SearchContext.mem_groupRounds_of_mem_rounds hr).2, houtputs⟩
+/-- Each attempt with a transparent output has the outputs of a round of its group, by
+`SearchContext.mem_ordinaryAttempts_of_outputs_ne_nil` and
+`SearchContext.exists_round_of_mem_ordinaryAttempts`. -/
+example {sc : SearchContext} {lists : SearchLists} {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hne : a.outputs ≠ []) : ∃ r ∈ sc.groupRounds lists a.locks, a.outputs = r.outputs :=
+  have ⟨r, hr, _, houtputs⟩ := SearchContext.exists_round_of_mem_ordinaryAttempts
+    (SearchContext.mem_ordinaryAttempts_of_outputs_ne_nil ha hne)
+  ⟨r, hr, houtputs⟩
 
 /-- Within a group, a later round has more outputs, by `SearchContext.rounds_pairwise_grow`, and a
-later attempt has as many outputs or more, by `SearchContext.attempts_pairwise_outputs`. -/
+later ordinary attempt has as many outputs or more, by `SearchContext.attempts_pairwise_outputs`. -/
 example (sc : SearchContext) (lists : SearchLists) :
     ((sc.rounds lists).Pairwise fun r r' =>
         r.locks = r'.locks → r.outputs.length < r'.outputs.length) ∧
       (sc.attempts lists).Pairwise fun a b =>
-        a.locks = b.locks → a.outputs.length ≤ b.outputs.length := by
+        a.locks = b.locks → b ∈ sc.ordinaryAttempts lists b.locks →
+          a.outputs.length ≤ b.outputs.length := by
   refine ⟨(sc.rounds_pairwise_grow lists).imp fun h hl => ?_,
-    (sc.attempts_pairwise_outputs lists).imp fun h hl => ?_⟩
+    (sc.attempts_pairwise_outputs lists).imp fun h hl hord => ?_⟩
   · obtain ⟨s, hs, hout⟩ := h hl
     have := List.length_pos_iff.mpr hs
     rw [hout, List.length_append]
     omega
-  · obtain ⟨s, hout⟩ := h hl
+  · obtain ⟨s, hout⟩ := h hl hord
     rw [hout, List.length_append]
     omega
 
@@ -217,7 +218,9 @@ example {sc : SearchContext} {lists : SearchLists} {a a' : Attempt} {notes : Poo
     (h : (sc.search lists).outcome = .result a notes m b) (ha' : a' ∈ sc.attempts lists)
     (hlocks : a'.locks = a.locks) (ho : a.outputs = [o, o']) (ho' : a'.outputs = [o]) :
     sc.attemptOutcome lists a' = .noResult :=
-  SearchContext.search_result_earlierOutputs h ha' hlocks (List.cons_ne_nil o' [])
+  SearchContext.search_result_earlierOutputs h ha'
+    (SearchContext.mem_ordinaryAttempts_of_outputs_ne_nil ha' (ho' ▸ List.cons_ne_nil o []))
+    hlocks (List.cons_ne_nil o' [])
     (by rw [ho, ho']; rfl)
 
 end InputSelection.Examples.OutputRoundCases

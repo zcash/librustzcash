@@ -19,10 +19,10 @@ This module holds the theorems about the records of the search over the attempts
   record given, and the outcome is the same, because the outcome of the search within an attempt
   does not depend on the records before that search.
 * A record of the search over the attempts of a request names an attempt of the list that the wallet
-  searched, with any set of transparent outputs of any group. The candidate of the record is a
-  candidate that the wallet evaluated in that attempt, and the facts of
-  `SearchContext.evaluate_record_facts` hold for the record in the rule context of that attempt
-  (`SearchContext.search_record_facts`).
+  searched: an ordinary attempt with any set of transparent outputs of any group, or a further
+  attempt. The candidate of the record is a candidate that the wallet evaluated in that attempt, and
+  the facts of `SearchContext.evaluate_record_facts` hold for the record in the rule context of that
+  attempt (`SearchContext.search_record_facts`).
 
 No definition or theorem of this module names a particular value pool.
 -/

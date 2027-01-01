@@ -92,6 +92,8 @@ import InputSelection.ChangeStrategy
 import InputSelection.ChangeStrategyFacts
 import InputSelection.Attempts
 import InputSelection.Rounds
+import InputSelection.FurtherAttempts
+import InputSelection.RequestAttempts
 import InputSelection.RoundOrder
 import InputSelection.AttemptFacts
 import InputSelection.FreeOutputs
@@ -127,6 +129,7 @@ import InputSelection.RequestChecks
 import InputSelection.RequestCheckOrder
 import InputSelection.AttemptsSearch
 import InputSelection.RequestSearch
+import InputSelection.SearchOrder
 import InputSelection.SearchRecord
 import InputSelection.Request
 import InputSelection.RequestSound
@@ -145,6 +148,8 @@ import InputSelection.ReportLimit
 import InputSelection.ReportReasons
 import InputSelection.ReportFunds
 import InputSelection.ReportClosed
+import InputSelection.FurtherAttemptFacts
+import InputSelection.FurtherAttemptSearch
 import InputSelection.RecordFacts
 import InputSelection.ReportDust
 import InputSelection.ListWithSplits

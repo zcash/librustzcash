@@ -90,9 +90,11 @@ example :
         [generalAttempt s unlockedAlone, generalAttempt s unlockedFirst] := by
   decide
 
-/-- The source value pools of an attempt are an initial part of the value pools of its group, in
-the pool order. With eligible notes in Sapling and in Orchard, no attempt has Orchard alone as its
-source value pools, although Orchard has an eligible note and a change mode. -/
+/-- The source value pools of an ordinary attempt are an initial part of the value pools of its
+group, in the pool order. With eligible notes in Sapling and in Orchard, no ordinary attempt has
+Orchard alone as its source value pools, although Orchard has an eligible note and a change mode.
+The change of that change mode goes to Ironwood and not to Orchard, so the group has no further
+attempt with Orchard either. -/
 example :
     generalAttempt o unlockedAlone ∉ (nu8With .exclude).attempts (listsOf saplingAndOrchard) ∧
       (nu8With .exclude).changeModes .general o ≠ [] := by
@@ -103,17 +105,19 @@ def allUnlocked : Pool → LockClass → Nat
   | _, .unlocked => 1
   | _, .admittedLocked => 0
 
-/-- Under the closure states from NU8, with the account able to receive change only in Orchard,
-the change strategy lists one change output in Orchard when Orchard is a source value pool, and
-no change mode otherwise, for both kinds of attempt (`orchardChangeContext.changeModes`). The
-wallet leaves out the attempt in Ironwood, the value pool of the payment, and the attempt with
-Sapling alone. The attempts with Sapling and Orchard, and with all three value pools, remain. -/
+/-- Under the closure states from NU8, with the account able to receive change only in Orchard, the
+change strategy lists one change output in Orchard when Orchard is a source value pool, and no
+change mode otherwise, for both kinds of attempt (`orchardChangeContext.changeModes`). The wallet
+leaves out the attempt in Ironwood, the value pool of the payment, and the attempt with Sapling
+alone. The attempts with Sapling and Orchard, and with all three value pools, remain. The further
+attempt with Orchard alone comes last. -/
 example :
     { nu8With .exclude with
         canReceiveChange := onlyPool .orchard
         listedModes := fun _ => orchardChangeContext.changeModes }.attempts
         (listsOf allUnlocked) =
-      [generalAttempt so unlockedAlone, generalAttempt soi unlockedAlone] := by
+      [generalAttempt so unlockedAlone, generalAttempt soi unlockedAlone,
+        generalAttempt o unlockedAlone] := by
   decide
 
 /-! ## A value pool with the cap 0 -/
@@ -182,8 +186,8 @@ theorem mem_view_attempts :
     paymentAttempt .ironwood unlockedFirst ∈
       nu8Search.attempts (view.searchLists nu8Search.params) :=
   (nu8Search.mem_attempts_iff_of_agreesWith view_agreesWith _).mpr
-    (.paymentPool (r := { locks := unlockedFirst, outputs := [], withNotes := true })
-      (by decide) rfl rfl (by decide) (by decide) (by decide))
+    (.inl (.paymentPool (r := { locks := unlockedFirst, outputs := [], withNotes := true })
+      (by decide) rfl rfl (by decide) (by decide) (by decide)))
 
 /-- The lists of the view pass the test of the range: the eligible notes of the value pools with
 queries are worth 24,000 in all, by `SearchContext.passesRange_iff_of_agreesWith`. -/

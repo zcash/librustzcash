@@ -35,15 +35,15 @@ example (lists : SearchLists) :
     SearchContext.rounds_of_no_sources (fun _ => rfl) lists⟩
 
 /-- The attempts of a search for a request without a transparent source are those of each group
-without a transparent output, by `SearchContext.attempts_of_no_sources`. Under the policy `exclude`,
-they are those of one group. -/
+without a transparent output, and then the further attempts of the group, by
+`SearchContext.attempts_of_no_sources`. Under the policy `exclude`, they are those of one group. -/
 example (lists : SearchLists) :
     let sc := { sizedSearch with policy := .exclude }
     sc.attempts lists =
       ((Attempt.paymentPool? sc.payouts (sc.eligiblePools lists unlockedAlone)
           unlockedAlone).toList ++
         Attempt.generalAttempts (sc.eligiblePools lists unlockedAlone) unlockedAlone).filter
-          sc.hasChangeMode :=
+          sc.hasChangeMode ++ sc.furtherAttempts lists unlockedAlone :=
   (SearchContext.attempts_of_no_sources (fun _ => rfl) lists).trans (List.append_nil _)
 
 /-! ## The attempts of a round -/

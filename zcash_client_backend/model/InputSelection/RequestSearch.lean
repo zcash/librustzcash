@@ -5,20 +5,23 @@ import InputSelection.RoundOrder
 # The search of a request and the attempts of its report
 
 This module defines the search of a request (`SearchContext.search`): the search over the list of
-its attempts (`SearchContext.attempts`), which are those of its rounds, in order. The wallet stops
-at the first attempt whose search returns a result or ends with an error. For each kind of record,
-the wallet keeps the first record of the whole search, with its attempt. That attempt can have any
-set of transparent outputs of any group of lock classes.
+its attempts (`SearchContext.attempts`). For each group of lock classes, in order, these are the
+attempts of the rounds of the group and then its further attempts. The wallet stops at the first
+attempt whose search returns a result or ends with an error. For each kind of record, the wallet
+keeps the first record of the whole search, with its attempt. That attempt can be of any group. An
+ordinary attempt can have any set of transparent outputs of its group, and a further attempt has no
+transparent output.
 
-The module also defines the last round of each group (`SearchContext.lastRounds`) and the attempts
-of the report (`SearchContext.reportAttempts`), which are the attempts of these rounds. When a
-search has no result and no record, the wallet makes the all-notes calls for these attempts.
+The module also defines the last round of each group (`SearchContext.lastRound`) and the attempts of
+the report (`SearchContext.reportAttempts`), which are, for each group, the attempts of this round
+and the further attempts. When a search has no result and no record, the wallet makes the all-notes
+calls for these attempts.
 
 The module holds these theorems:
 
-* the last round of each group is a round of the request
-  (`SearchContext.mem_rounds_of_mem_lastRounds`), and for a request without a source class these are
-  all its rounds (`SearchContext.lastRounds_of_no_sources`);
+* the last round of a group is a round of the group (`SearchContext.lastRound_mem_groupRounds`), and
+  for a request without a source class it is its only round
+  (`SearchContext.groupRounds_eq_singleton_lastRound`);
 * the attempts of the report are attempts of the list
   (`SearchContext.mem_attempts_of_mem_reportAttempts`), all of them for a request without a source
   class (`SearchContext.reportAttempts_of_no_sources`);
@@ -36,7 +39,7 @@ namespace SearchContext
 /-- The search of a request. The argument `sc` is the fixed context, and `lists` is the lists of the
 search. For every request, the result is the search over the list of its attempts,
 `sc.attempts lists`, in their order (`SearchContext.searchFrom`). For each kind, its record is the
-first one in the order of the search over all rounds of all groups, with its attempt. -/
+first one in the order of the search over the attempts of all groups, with its attempt. -/
 def search (sc : SearchContext) (lists : SearchLists) : SearchRun :=
   sc.searchFrom lists (sc.attempts lists)
 
@@ -45,58 +48,58 @@ def search (sc : SearchContext) (lists : SearchLists) : SearchRun :=
 def searched (sc : SearchContext) (lists : SearchLists) : List Attempt :=
   sc.searchedFrom lists (sc.attempts lists)
 
-/-- The last round of each group of a request, in the order of the groups. The argument `sc` is the
-fixed context, and `lists` is the lists of the search. For the lock classes `L` of each group of the
-policy, the result holds the round with `L`, with the last set of transparent outputs of the group
-(`SearchContext.lastSet`), and with notes. -/
-def lastRounds (sc : SearchContext) (lists : SearchLists) : List Round :=
-  sc.policy.attemptLocks.map fun L =>
-    { locks := L, outputs := sc.lastSet lists L, withNotes := true }
+/-- The last round of a group of a request. The argument `sc` is the fixed context, `lists` is the
+lists of the search, and `L` is the lock classes of the group. The result is the round with `L`,
+with the last set of transparent outputs of the group (`SearchContext.lastSet`), and with notes. -/
+def lastRound (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks) : Round :=
+  { locks := L, outputs := sc.lastSet lists L, withNotes := true }
 
 /-- The attempts of the report of a search without a result. The argument `sc` is the fixed context,
-and `lists` is the lists of the search. The result is the attempts of the last round of each group
-(`SearchContext.lastRounds`), in the order of the search. When the last round of a group has no
+and `lists` is the lists of the search. For each group, in the order of the groups, the result has
+the attempts of the last round of the group (`SearchContext.lastRound`), and then the further
+attempts of the group (`SearchContext.furtherAttempts`). When the last round of a group has no
 attempt, the result has no attempt of an earlier round of the group in its place. The attempts of a
 round also depend on the value pools with eligible notes and on the change modes that the change
 strategy lists. -/
 def reportAttempts (sc : SearchContext) (lists : SearchLists) : List Attempt :=
-  sc.attemptsFrom (sc.eligiblePools lists) (sc.lastRounds lists)
+  sc.policy.attemptLocks.flatMap fun L =>
+    sc.roundAttempts (sc.eligiblePools lists L) (sc.lastRound lists L) ++ sc.furtherAttempts lists L
 
 variable {sc : SearchContext} {lists : SearchLists}
 
 /-! ### The last rounds and the attempts of the report -/
 
-/-- The last round of a group is a round of the request. -/
-theorem mem_rounds_of_mem_lastRounds {r : Round} (h : r ∈ sc.lastRounds lists) :
-    r ∈ sc.rounds lists := by
-  obtain ⟨L, hL, rfl⟩ := List.mem_map.mp h
-  refine List.mem_flatMap.mpr
-    ⟨L, hL, (sc.mem_groupRounds_iff lists L _).mpr ⟨rfl, .inr ⟨rfl, ?_⟩⟩⟩
-  dsimp only [lastSet]
+/-- The last round of a group is a round of the group. -/
+theorem lastRound_mem_groupRounds (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks) :
+    sc.lastRound lists L ∈ sc.groupRounds lists L := by
+  refine (sc.mem_groupRounds_iff lists L _).mpr ⟨rfl, .inr ⟨rfl, ?_⟩⟩
+  dsimp only [lastRound, lastSet]
   cases hlast : (sc.laterSets lists L).getLast? with
   | none => exact .inl rfl
   | some X => exact .inr (List.mem_of_getLast? hlast)
 
-/-- The last rounds of a request without a source class are all its rounds: each group has one
-round. -/
-theorem lastRounds_of_no_sources (h : ∀ t, sc.isSourceClass t = false) (lists : SearchLists) :
-    sc.lastRounds lists = sc.rounds lists := by
-  rw [rounds_of_no_sources h, lastRounds]
-  refine List.map_congr_left fun L _ => ?_
-  rw [lastSet, laterSets_of_no_sources h, lastFirstSet_of_no_sources h]
+/-- The last round of a group of a request without a source class is the only round of the group. -/
+theorem groupRounds_eq_singleton_lastRound (h : ∀ t, sc.isSourceClass t = false)
+    (lists : SearchLists) (L : AttemptLocks) :
+    sc.groupRounds lists L = [sc.lastRound lists L] := by
+  rw [groupRounds_of_no_sources h, lastRound, lastSet, laterSets_of_no_sources h,
+    lastFirstSet_of_no_sources h]
   rfl
 
 /-- Every attempt of the report is an attempt of the list. -/
 theorem mem_attempts_of_mem_reportAttempts {a : Attempt} (h : a ∈ sc.reportAttempts lists) :
     a ∈ sc.attempts lists := by
-  obtain ⟨r, hr, ha⟩ := List.mem_flatMap.mp h
-  exact List.mem_flatMap.mpr ⟨r, mem_rounds_of_mem_lastRounds hr, ha⟩
+  obtain ⟨L, hL, ha⟩ := List.mem_flatMap.mp h
+  exact (sc.mem_attempts_iff_group lists a).mpr ⟨L, hL, (List.mem_append.mp ha).imp_left fun ha =>
+    List.mem_flatMap.mpr ⟨_, sc.lastRound_mem_groupRounds lists L, ha⟩⟩
 
 /-- The attempts of the report of a request without a source class are all its attempts: each group
 has one round. -/
 theorem reportAttempts_of_no_sources (h : ∀ t, sc.isSourceClass t = false) (lists : SearchLists) :
     sc.reportAttempts lists = sc.attempts lists := by
-  rw [reportAttempts, lastRounds_of_no_sources h, attempts]
+  refine congrArg (List.flatMap · _) (funext fun L => congrArg (· ++ _) ?_)
+  rw [ordinaryAttempts, groupRounds_eq_singleton_lastRound h, attemptsFrom, List.flatMap_singleton]
+  rfl
 
 /-! ### The outcomes -/
 

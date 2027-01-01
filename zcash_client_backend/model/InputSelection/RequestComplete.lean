@@ -2,20 +2,21 @@ import InputSelection.RequestErrors
 import InputSelection.SeveralSourceComplete
 
 /-!
-# Completeness of the function for a request, and the preference of the order
+# Completeness of the function for a request
 
 This module holds the theorems about the completeness of the function for a request
-(`SearchContext.runRequest`), and the preference of the order of the attempts.
+(`SearchContext.runRequest`).
 
-* Completeness: let the checks of the request pass, and let some attempt that the wallet makes in
-  the view have a selection of eligible notes with a note in each source value pool, sufficient in a
-  change mode that is not a split and within the limits there, with a lower-bound mode when the
-  attempt has two or more source value pools. Let the lists agree with the view and pass the test of
-  the range. Then the function for a request returns a result or an error that ends the search, not
-  "no result" (`SearchContext.runRequest_ne_noResult`). The result need not be for that attempt: an
-  earlier attempt can have a result. The theorem covers the attempts of the rounds with notes, and
-  each set of transparent outputs alone (`SearchContext.runRequest_ne_noResult_of_outputsAlone`). It
-  makes no claim about notes beside a first set other than the last: no attempt of the list has them
+* Completeness: let the checks of the request pass, and let some attempt of the list have a
+  selection of eligible notes with a note in each source value pool, sufficient in a change mode
+  that is not a split and within the limits there, with a lower-bound mode when the attempt has two
+  or more source value pools. Let the lists agree with the view and pass the test of the range. Then
+  the function for a request returns a result or an error that ends the search, not "no result"
+  (`SearchContext.runRequest_ne_noResult`). The result need not be for that attempt: an earlier
+  attempt can have a result. The theorem covers the attempts of the rounds with notes, the further
+  attempts, and each set of transparent outputs alone
+  (`SearchContext.runRequest_ne_noResult_of_outputsAlone`). It makes no claim about notes beside a
+  first set other than the last: no attempt of the list has them
   (`SearchContext.outputs_of_source_of_mem_attempts` of the module `AttemptOutputs`).
 * An error of the fee rule: the checked mode fee at the caps (`SearchContext.capCounts`,
   `SearchContext.FeeAtCaps`) is a condition that the wallet can check, and under it no call of the
@@ -24,25 +25,12 @@ This module holds the theorems about the completeness of the function for a requ
   Under the hypotheses of completeness and this condition, the function for a request returns a
   result (`SearchContext.runRequest_result`). The same holds when no call of the wallet in an
   attempt that it searches returns the error of the fee rule
-  (`SearchContext.runRequest_result_of_searched`), and so when no such call exists in any attempt
-  of the list (`SearchContext.runRequest_result_of_not_feeErrorCall`). The condition covers the
+  (`SearchContext.runRequest_result_of_searched`), and so when no such call exists in any attempt of
+  the list (`SearchContext.runRequest_result_of_not_feeErrorCall`). The condition covers the
   evaluations and the steps of the searches for the least count within the attempts. It gives no
   guarantee for a call that the wallet makes for a report with more spends in a source value pool
-  than the cap of that value pool.
-* The preference of the order: a result of the search over the attempts of a request comes from the
-  first attempt, in the order of `SearchContext.attempts`, whose search does not return "no result"
-  (`SearchContext.search_result` of the module `RequestSearch`). So the search within every attempt
-  with the preferred lock class alone returns no result when the result comes from an attempt with
-  both lock classes (`SearchContext.search_result_preferredLocks`). Within a group, the search
-  within every attempt with an earlier set of transparent outputs returns no result
-  (`SearchContext.search_result_earlierOutputs`), the search within the attempt of the kind
-  `paymentPool` returns no result when the result comes from an attempt of the kind `general`
-  (`SearchContext.search_result_paymentPool`), and so does the search within every attempt of the
-  kind `general` with the same set and fewer source value pools
-  (`SearchContext.search_result_fewerSources`).
-
-No definition or theorem of this module names a particular value pool.
--/
+  than the cap of that value pool. No definition or theorem of this module names a particular value
+  pool. -/
 
 namespace InputSelection
 
@@ -56,11 +44,11 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 Hypotheses: the fixed context has the guarantees; the checks of the request pass
 (`SearchContext.PassesChecks`); the lists agree with the view and pass the test of the range; the
-size estimate satisfies `LayoutContext.ValidEstimate`; the attempt `a` satisfies the conditions for
-an attempt in the view (`sc.AttemptOf (sc.viewPools v) (sc.rounds lists) a`); the selection `s` of
-the eligible notes of `a` has a note in each source value pool of `a`, is sufficient in the change
-mode `m`, which is not a split, in the rule context of `a`, and its layout in `m` is within the
-limits; and, when `a` has two or more source value pools, `m` is a lower-bound mode for `a`.
+size estimate satisfies `LayoutContext.ValidEstimate`; `a` is an attempt of the list
+(`SearchContext.attempts`); the selection `s` of the eligible notes of `a` has a note in each source
+value pool of `a`, is sufficient in the change mode `m`, which is not a split, in the rule context
+of `a`, and its layout in `m` is within the limits; and, when `a` has two or more source value
+pools, `m` is a lower-bound mode for `a`.
 
 Conclusion: the function for a request returns the value `r` of a search, and the outcome of `r` is
 not `.noResult`: it is a result, for `a` or for an earlier attempt, or an error that ends the
@@ -68,7 +56,7 @@ search. -/
 theorem runRequest_ne_noResult (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
-    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) (sc.rounds lists) a)
+    {a : Attempt} (ha : a ∈ sc.attempts lists)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
@@ -76,12 +64,11 @@ theorem runRequest_ne_noResult (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
     ∃ r, sc.runRequest lists = .ok r ∧ r.outcome ≠ .noResult := by
-  have ha' : a ∈ sc.attempts lists := (mem_attempts_iff_of_agreesWith hagree a).mpr ha
   refine ⟨sc.search lists,
     runRequest_of_passesRange hc hpass, fun hno => ?_⟩
   obtain ⟨hall, _⟩ := search_noResult hno
-  have hnone : sc.attemptOutcome lists a = .noResult := hall a ha'
-  rcases attemptSearch_result_or_error hg hagree hpass ha' hvalid hnote hns hlb hsuff hwithin .empty
+  have hnone : sc.attemptOutcome lists a = .noResult := hall a ha
+  rcases attemptSearch_result_or_error hg hagree hpass ha hvalid hnote hns hlb hsuff hwithin .empty
     with ⟨notes, m', b, hres⟩ | ⟨e, herr⟩
   · exact AttemptOutcome.noConfusion (hnone.symm.trans hres)
   · exact AttemptOutcome.noConfusion (hnone.symm.trans herr)
@@ -117,7 +104,8 @@ theorem runRequest_ne_noResult_of_outputsAlone (hg : sc.Guarantees) (hc : sc.Pas
   have hlisted := (ruleV3_attemptContext_iff_mem (a := a)
     (Attempt.sourceSummary_ofNotes hsource) hns).mp hsuff.admissible.v3
   refine runRequest_ne_noResult (a := a) (s := s) (m := m) hg hc hagree hpass hvalid
-    (.outputsAlone hr houtputs (List.ne_nil_of_mem hlisted))
+    ((sc.mem_attempts_iff lists _).mpr
+      (.inl (.outputsAlone hr houtputs (List.ne_nil_of_mem hlisted))))
     (fun _ hy => absurd hy Bool.false_ne_true) hns (fun h => ?_) (hcand ▸ hsuff) (hcand ▸ hwithin)
   have hcard : a.sources.card = 0 := by
     rw [PoolSet.card, hmembers]
@@ -282,7 +270,7 @@ result. -/
 theorem runRequest_result_of_searched (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt}
-    (ha : sc.AttemptOf (sc.viewPools v) (sc.rounds lists) a)
+    (ha : a ∈ sc.attempts lists)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
@@ -315,7 +303,7 @@ result. -/
 theorem runRequest_result_of_not_feeErrorCall (hg : sc.Guarantees)
     (hc : sc.PassesChecks) (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
-    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) (sc.rounds lists) a)
+    {a : Attempt} (ha : a ∈ sc.attempts lists)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
@@ -339,7 +327,7 @@ candidate of the attempt spends. -/
 theorem runRequest_result (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
-    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) (sc.rounds lists) a)
+    {a : Attempt} (ha : a ∈ sc.attempts lists)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
@@ -351,90 +339,6 @@ theorem runRequest_result (hg : sc.Guarantees) (hc : sc.PassesChecks)
       ∃ a' notes m' b, r.outcome = .result a' notes m' b :=
   runRequest_result_of_not_feeErrorCall hg hc hagree hpass hvalid ha hnote hns hlb hsuff hwithin
     fun _ ha' => not_feeErrorCall hagree hvalid ha' hfee
-
-/-! ## The preference of the order -/
-
-/-- An attempt before the attempt of a result, in the order of the list. Let the search over the
-attempts of a request return `.result a notes m b`, and let a relation `R` hold for each two
-attempts of the list, the earlier first. Let `a'` be an attempt of the list other than `a`, and let
-`R a a'` fail. Then the search within `a'` returns no result. -/
-theorem search_noResult_of_not_rel {a a' : Attempt} {notes : Pool → List Note} {m : ChangeMode}
-    {b : TransactionBalance} {R : Attempt → Attempt → Prop}
-    (h : (sc.search lists).outcome = .result a notes m b)
-    (hpair : (sc.attempts lists).Pairwise R) (ha' : a' ∈ sc.attempts lists) (hne : a' ≠ a)
-    (hR : ¬ R a a') : sc.attemptOutcome lists a' = .noResult := by
-  obtain ⟨pre, post, hl, hpre, _, _⟩ := search_result h
-  rw [hl] at hpair ha'
-  rcases List.mem_append.mp ha' with hmem | hmem
-  · exact hpre a' hmem
-  · rcases List.mem_cons.mp hmem with heq | hpost
-    · exact absurd heq hne
-    · obtain ⟨_, hcons, _⟩ := List.pairwise_append.mp hpair
-      exact absurd ((List.pairwise_cons.mp hcons).1 a' hpost) hR
-
-/-- The preferred lock class first. If the search over the attempts of a request returns a result
-for an attempt `a` with both lock classes, then the search within every attempt `a'` of the list
-with the preferred lock class alone returns no result. -/
-theorem search_result_preferredLocks {a a' : Attempt} {notes : Pool → List Note}
-    {m : ChangeMode} {b : TransactionBalance}
-    (h : (sc.search lists).outcome = .result a notes m b) (hboth : a.locks.both = true)
-    (ha' : a' ∈ sc.attempts lists) (halone : a'.locks.both = false) :
-    sc.attemptOutcome lists a' = .noResult := by
-  refine search_noResult_of_not_rel h (sc.attempts_pairwise_both lists) ha' (fun heq => ?_)
-    (fun hR => ?_)
-  · rw [heq, hboth] at halone
-    nomatch halone
-  · rw [hR hboth] at halone
-    nomatch halone
-
-/-- The attempt of the kind `paymentPool` first within a group. If the search over the attempts of a
-request returns a result for an attempt `a` of the kind `general`, then the search within the
-attempt `a'` of the list of the kind `paymentPool` with the lock classes of `a` returns no
-result. -/
-theorem search_result_paymentPool {a a' : Attempt} {notes : Pool → List Note} {m : ChangeMode}
-    {b : TransactionBalance} (h : (sc.search lists).outcome = .result a notes m b)
-    (hk : a.kind = .general) (ha' : a' ∈ sc.attempts lists) (hk' : a'.kind = .paymentPool)
-    (hlocks : a'.locks = a.locks) : sc.attemptOutcome lists a' = .noResult := by
-  refine search_noResult_of_not_rel h (sc.attempts_pairwise_paymentPool lists) ha'
-    (fun heq => ?_) (fun hR => ?_)
-  · rw [heq, hk] at hk'
-    nomatch hk'
-  · rw [hR hlocks.symm] at hk'
-    nomatch hk'
-
-/-- Fewer source value pools first within a group and one set of transparent outputs. If the search
-over the attempts of a request returns a result for an attempt `a` of the kind `general`, then the
-search within every attempt `a'` of the list of the kind `general` with the lock classes and the
-outputs of `a` and fewer source value pools returns no result. -/
-theorem search_result_fewerSources {a a' : Attempt} {notes : Pool → List Note} {m : ChangeMode}
-    {b : TransactionBalance} (h : (sc.search lists).outcome = .result a notes m b)
-    (hk : a.kind = .general) (ha' : a' ∈ sc.attempts lists) (hlocks : a'.locks = a.locks)
-    (houtputs : a'.outputs = a.outputs) (hcard : a'.sources.card < a.sources.card) :
-    sc.attemptOutcome lists a' = .noResult := by
-  refine search_noResult_of_not_rel h (sc.attempts_pairwise_card lists) ha' (fun heq => ?_)
-    (fun hR => ?_)
-  · rw [heq] at hcard
-    exact Nat.lt_irrefl _ hcard
-  · have hlt := hR hlocks.symm houtputs.symm hk
-    omega
-
-/-- Earlier sets of transparent outputs first within a group. If the search over the attempts of a
-request returns a result for an attempt `a`, then the search within every attempt `a'` of the list
-with the lock classes of `a` whose outputs are the first outputs of `a`, and not all of them,
-returns no result. So the wallet spends a further transparent output only after every attempt with
-the sets before it has failed. -/
-theorem search_result_earlierOutputs {a a' : Attempt} {notes : Pool → List Note} {m : ChangeMode}
-    {b : TransactionBalance} (h : (sc.search lists).outcome = .result a notes m b)
-    (ha' : a' ∈ sc.attempts lists) (hlocks : a'.locks = a.locks) {s : List SpendableOutput}
-    (hs : s ≠ []) (houtputs : a.outputs = a'.outputs ++ s) :
-    sc.attemptOutcome lists a' = .noResult := by
-  refine search_noResult_of_not_rel h (sc.attempts_pairwise_outputs lists) ha' (fun heq => ?_)
-    (fun hR => ?_)
-  · rw [heq] at houtputs
-    exact hs (List.append_right_eq_self.mp houtputs.symm)
-  · obtain ⟨s', hs'⟩ := hR hlocks.symm
-    rw [houtputs, List.append_assoc] at hs'
-    exact hs (List.append_eq_nil_iff.mp (List.append_right_eq_self.mp hs'.symm)).1
 
 end SearchContext
 

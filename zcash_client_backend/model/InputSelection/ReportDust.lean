@@ -71,10 +71,8 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hc : sc.PassesChecks)
     rw [params_withDustAction]
     exact hagree
   have hpass' : (sc.withDustAction .allowDustChange).passesRange lists = true := hpass
-  have ha' : (sc.withDustAction .allowDustChange).AttemptOf
-      ((sc.withDustAction .allowDustChange).viewPools v)
-      ((sc.withDustAction .allowDustChange).rounds lists) a := by
-    rw [← mem_attempts_iff_of_agreesWith hagree', attempts_withDustAction]
+  have ha' : a ∈ (sc.withDustAction .allowDustChange).attempts lists := by
+    rw [attempts_withDustAction]
     exact ha
   have hwithin : sc.limits.WithinLimits sc.layout (sc.layout.layout
       ((sc.withDustAction .allowDustChange).attemptContext a) m s.candidate.counts) := by
