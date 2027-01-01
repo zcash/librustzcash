@@ -3105,7 +3105,7 @@ pub(crate) mod tests {
                 &TestNetwork,
             )
             .unwrap();
-            assert_ne!(&other_origin, key);
+            assert_ne!(other_origin.key_info_expression(&TestNetwork), key_info);
             let given = testnet_cosigner(other_origin);
 
             let account = st
@@ -3115,6 +3115,13 @@ pub(crate) mod tests {
 
             let cosigner = st.wallet().get_zip48_cosigner(account.id()).unwrap();
             assert_eq!(cosigner, Some(exp_cosigner), "cosigner {index}");
+            // Key equality ignores the key origin. The recorded key has the origin that the
+            // descriptor gives it, not the origin in the cosigner that the import was given.
+            assert_eq!(
+                cosigner.map(|c| c.key().key_info_expression(&TestNetwork)),
+                Some(key_info.to_string()),
+                "cosigner {index}"
+            );
             assert_eq!(account.purpose(), AccountPurpose::ViewOnly);
         }
     }
