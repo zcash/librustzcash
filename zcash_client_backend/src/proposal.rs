@@ -16,10 +16,7 @@ use zcash_primitives::transaction::components::orchard::{
 };
 use zcash_primitives::transaction::{
     TxVersion,
-    builder::{
-        ActionBundleForm, ActionOutputs, BundleContents, BundleForms, BundlePadding,
-        ShieldedContents, UnsatisfiableForm,
-    },
+    builder::{BundleContents, BundleForms, ShieldedContents, UnsatisfiableForm},
     components::sapling::{
         BUNDLE_OVERHEAD as SAPLING_BUNDLE_OVERHEAD, OUTPUT_DESCRIPTION_SIZE, SPEND_DESCRIPTION_SIZE,
     },
@@ -35,7 +32,11 @@ use zcash_protocol::{
 };
 use zip321::{TransactionRequest, Zip321Error};
 #[cfg(feature = "orchard")]
-use {orchard::Proof, zcash_protocol::zip318::PoolMigrationConstants};
+use {
+    crate::fees::common::CANONICAL_CROSSING_FORMS, orchard::Proof,
+    zcash_primitives::transaction::builder::ActionBundleForm,
+    zcash_protocol::zip318::PoolMigrationConstants,
+};
 
 use crate::{
     data_api::wallet::{ConfirmationsPolicy, TargetHeight},
@@ -799,14 +800,6 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         &self,
         params: &P,
     ) -> Result<(), ProposalError> {
-        self.check_shielded_action_limits_with_padding(params, BundlePadding::DEFAULT)
-    }
-
-    pub(crate) fn check_shielded_action_limits_with_padding<P: consensus::Parameters>(
-        &self,
-        params: &P,
-        orchard_padding: BundlePadding,
-    ) -> Result<(), ProposalError> {
         let height = BlockHeight::from(self.min_target_height);
         if !zip218::action_limits_apply(params, height) {
             return Ok(());
@@ -814,7 +807,7 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         let branch_id = BranchId::for_height(params, height);
         let steps = self.steps();
         for step in steps {
-            step.shielded_counts_with_padding(branch_id, orchard_padding, |reference| {
+            step.shielded_counts_resolving(branch_id, |reference| {
                 Self::resolve_prior_output_pool(steps, reference)
             })?
             .check_transaction_limits()
@@ -1151,6 +1144,13 @@ impl<NoteRef> Step<NoteRef> {
     pub fn balance(&self) -> &TransactionBalance {
         &self.balance
     }
+    /// Returns the forms of the shielded bundles of the transaction.
+    ///
+    /// The fee of the step is the fee of bundles in these forms, so the code that builds the
+    /// transaction must build these forms.
+    pub fn bundle_forms(&self) -> BundleForms {
+        self.balance.bundle_forms()
+    }
     /// Returns a flag indicating whether or not the proposed transaction
     /// is exclusively wallet-internal (if it does not involve any external
     /// recipients).
@@ -1288,22 +1288,23 @@ impl<NoteRef> Step<NoteRef> {
     }
 
     /// Returns whether this step is a *canonical crossing*: a step whose whole shape is
-    /// indistinguishable from a [ZIP 318] migration transfer, and which is therefore built with a
-    /// single unpadded Ironwood action so that it joins that anonymity set. See
-    /// [`Step::ironwood_bundle_padding`].
+    /// indistinguishable from a [ZIP 318] migration transfer, so that it joins that anonymity set.
     ///
     /// A migration transfer spends one Orchard note, pads its Orchard bundle to the default
     /// two-action floor (the spend plus its change, or a dummy when the note's value exactly
     /// covers the crossing and its fee), outputs one canonical denomination into the Ironwood
-    /// pool, and is proved against a boundary of the anchor bucket grid. Every one of those is
-    /// required here:
+    /// pool in a single unpadded action, and is proved against a boundary of the anchor bucket
+    /// grid. Every one of those is required here:
     ///
-    /// - exactly one Orchard input and at most one Orchard change output, so that the Orchard
-    ///   bundle is exactly two actions;
+    /// - exactly one Orchard input and at most one Orchard change output, which an Orchard bundle
+    ///   of the default form holds in exactly two actions;
     /// - no change in any other pool;
     /// - no Ironwood spends, a step funded from Ironwood crossing nothing;
     /// - no Ironwood change, leaving a single Ironwood output;
     /// - that output's value is a canonical denomination under `params`;
+    /// - in [`Step::bundle_forms`], the Orchard form is [`ActionBundleForm::DEFAULT`] and the
+    ///   Ironwood form is [`ActionBundleForm::UNPADDED`]. Other forms can give other numbers of
+    ///   actions in each bundle, even with the same inputs, outputs and fee;
     /// - the step's anchor lies on `params`' anchor bucket grid;
     /// - the fee equals `canonical_fee`, which the caller obtains from
     ///   [`fees::canonical_crossing_fee`] for the consensus parameters and target height the
@@ -1323,7 +1324,10 @@ impl<NoteRef> Step<NoteRef> {
         params: &P,
         canonical_fee: Zatoshis,
     ) -> bool {
-        self.input_count_in_pool(PoolType::ORCHARD) == 1
+        let bundle_forms = self.bundle_forms();
+        bundle_forms.orchard() == CANONICAL_CROSSING_FORMS.orchard()
+            && bundle_forms.ironwood() == CANONICAL_CROSSING_FORMS.ironwood()
+            && self.input_count_in_pool(PoolType::ORCHARD) == 1
             && self.input_count_in_pool(PoolType::IRONWOOD) == 0
             && self.change_count_in_pool(PoolType::IRONWOOD) == 0
             // At most ONE Orchard change output. The Orchard bundle must be exactly two actions,
@@ -1346,122 +1350,19 @@ impl<NoteRef> Step<NoteRef> {
             // including a fixed non-standard one, so a structurally perfect crossing can still
             // carry a distinguishing fee.
             //
-            // This condition is deliberately absent from `ironwood_bundle_padding`: the fee model
-            // decides that padding WHILE computing the fee, so it cannot test the result against a
-            // target. Keeping the fee here makes this predicate a gate on whether to keep a
+            // The fee model does not apply this condition when it chooses the form of the Ironwood
+            // bundle: it chooses the form WHILE computing the fee, so it cannot test the result
+            // against a target. Keeping the fee here makes this predicate a gate on whether to keep a
             // proposal at all, rather than an input the builder must reproduce.
             && self.balance().fee_required() == canonical_fee
-    }
-
-    /// The transactional bundle padding the transaction builder must use for this step's Ironwood
-    /// bundle: the padding the [`ChangeStrategy`] recorded when it computed the fee.
-    ///
-    /// This is READ, not re-derived. The builder must produce exactly the action count the fee was
-    /// charged against, and a second derivation could disagree with the first — which is precisely
-    /// what happens for a condition only one of them can evaluate, such as whether the resulting
-    /// fee is itself canonical.
-    ///
-    /// [`ChangeStrategy`]: crate::fees::ChangeStrategy
-    #[cfg(feature = "orchard")]
-    pub fn ironwood_bundle_padding(&self) -> BundlePadding {
-        let Some(dummy_outputs) = self.balance().dummy_outputs() else {
-            return BundlePadding::DEFAULT;
-        };
-
-        let ironwood_spends = self.input_count_in_pool(PoolType::IRONWOOD);
-        let real_outputs = self.output_count_in_pool(PoolType::IRONWOOD)
-            + self.change_count_in_pool(PoolType::IRONWOOD);
-        let target_actions = real_outputs + dummy_outputs.ironwood();
-
-        // `pad_to_minimum` is only an 8-bit floor. If the requested transaction is larger than
-        // that, its real spends and outputs already force the required action count, so no floor
-        // is needed.
-        u8::try_from(target_actions).map_or(BundlePadding::UNPADDED, |minimum| BundlePadding {
-            bundle_required: target_actions > 0 && ironwood_spends == 0 && real_outputs == 0,
-            pad_to_minimum: Some(minimum.max(1)),
-        })
-    }
-
-    #[cfg(feature = "orchard")]
-    fn orchard_style_action_count(
-        &self,
-        pool_type: PoolType,
-        spends: usize,
-        padding: BundlePadding,
-        bundle_version: ::orchard::bundle::BundleVersion,
-    ) -> Result<usize, &'static str> {
-        let outputs = self.output_count_in_pool(pool_type) + self.change_count_in_pool(pool_type);
-        padding
-            .bundle_type()
-            .num_actions(bundle_version.default_flags(), spends, outputs)
-    }
-
-    /// Returns the number of actions the transaction builder will produce for this step's
-    /// Orchard-pool bundle, given the bundle padding and version it will be configured with.
-    ///
-    /// The count depends upon the bundle version: prior to NU6.3, an action may carry both a
-    /// spend and an output, so a bundle requires `max(spends, outputs)` actions; from NU6.3
-    /// onwards the Orchard pool disables cross-address transfers, and each requested spend and
-    /// output is instead paired with a fabricated zero-valued counterpart, so a bundle requires
-    /// `spends + outputs` actions. The padding determines the floor applied on top of that count.
-    ///
-    /// The caller must pass the same padding and version the transaction builder will be
-    /// configured with, otherwise the count will not match the bundle that is built.
-    /// [`bundle_version_for_branch`] returns the version applicable to a given consensus branch
-    /// and pool. Standard transactions use [`BundlePadding::DEFAULT`] for Orchard; PCZT
-    /// creation accepts Orchard padding from the caller. [`Step::ironwood_bundle_padding`]
-    /// derives the Ironwood padding.
-    ///
-    /// A step describes a wallet spend, which is never a coinbase transaction, so this takes a
-    /// [`BundlePadding`] rather than a full bundle type: coinbase construction is a property of the
-    /// whole transaction and is not representable here.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if this step's Orchard spend and output counts are incompatible with
-    /// the given padding and version.
-    ///
-    /// [`bundle_version_for_branch`]: zcash_primitives::transaction::components::orchard::bundle_version_for_branch
-    #[cfg(feature = "orchard")]
-    pub fn orchard_action_count(
-        &self,
-        padding: BundlePadding,
-        bundle_version: ::orchard::bundle::BundleVersion,
-    ) -> Result<usize, &'static str> {
-        let spends = self.input_count_in_pool(PoolType::ORCHARD);
-        self.orchard_style_action_count(PoolType::ORCHARD, spends, padding, bundle_version)
-    }
-
-    /// Returns the number of actions the transaction builder will produce for this step's
-    /// Ironwood-pool bundle, given the bundle padding and version it will be configured with.
-    ///
-    /// See [`Step::orchard_action_count`] for how the count is determined; the Ironwood pool
-    /// permits cross-address transfers, so an Ironwood bundle requires
-    /// `max(spends, outputs)` actions before padding.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if this step's Ironwood spend and output counts are incompatible with
-    /// the given padding and version.
-    #[cfg(feature = "orchard")]
-    pub fn ironwood_action_count(
-        &self,
-        padding: BundlePadding,
-        bundle_version: ::orchard::bundle::BundleVersion,
-    ) -> Result<usize, &'static str> {
-        let spends = self.input_count_in_pool(PoolType::IRONWOOD);
-        self.orchard_style_action_count(PoolType::IRONWOOD, spends, padding, bundle_version)
     }
 
     /// Returns the counts of the shielded components of the transaction that this step
     /// describes, as [ZIP 218] counts them, for a transaction in the consensus branch
     /// `branch_id`.
     ///
-    /// The counts are those of the bundles that the transaction builder produces:
-    /// - the Sapling bundle with the padding of `sapling::builder::BundleType::DEFAULT`, counting
-    ///   the dummy Sapling outputs that the change strategy recorded;
-    /// - the Orchard bundle with [`BundlePadding::DEFAULT`];
-    /// - the Ironwood bundle with the padding of [`Step::ironwood_bundle_padding`].
+    /// The counts are those of the bundles that the transaction builder produces in the forms of
+    /// [`Step::bundle_forms`].
     ///
     /// A step creates no Sprout JoinSplit.
     /// This counts only direct inputs. Use [`Proposal::check_shielded_action_limits`] to
@@ -1469,29 +1370,20 @@ impl<NoteRef> Step<NoteRef> {
     ///
     /// # Errors
     ///
-    /// Returns [`ProposalError::UnsatisfiableForm`] if the Orchard or Ironwood spends and outputs
-    /// of the step cannot form a bundle of the version that `branch_id` uses for that pool.
+    /// Returns [`ProposalError::UnsatisfiableForm`] if no bundle of its form can have the spends and
+    /// outputs of the step, or if the consensus branch does not support the value pool of a bundle
+    /// that the step or its forms require.
     ///
     /// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
-    #[cfg_attr(
-        not(feature = "orchard"),
-        doc = "",
-        doc = "[`BundlePadding::DEFAULT`]: Step"
-    )]
-    #[cfg_attr(
-        not(feature = "orchard"),
-        doc = "[`Step::ironwood_bundle_padding`]: Step"
-    )]
     pub fn shielded_counts(&self, branch_id: BranchId) -> Result<ShieldedCounts, ProposalError> {
-        self.shielded_counts_with_padding(branch_id, BundlePadding::DEFAULT, |_| {
-            PoolType::LEGACY_TRANSPARENT
-        })
+        self.shielded_counts_resolving(branch_id, |_| PoolType::LEGACY_TRANSPARENT)
     }
 
-    fn shielded_counts_with_padding(
+    /// Returns the counts of [`Step::shielded_counts`], and counts each reference to a prior step
+    /// as a spend in the pool that `resolve_prior_pool` returns for it.
+    fn shielded_counts_resolving(
         &self,
         branch_id: BranchId,
-        orchard_padding: BundlePadding,
         resolve_prior_pool: impl Fn(&StepOutput) -> PoolType,
     ) -> Result<ShieldedCounts, ProposalError> {
         let spends = |pool| {
@@ -1504,36 +1396,11 @@ impl<NoteRef> Step<NoteRef> {
                     .count()
         };
         let outputs = |pool| {
-            let pool_type = PoolType::Shielded(pool);
-            self.output_count_in_pool(pool_type)
-                + self.change_count_in_pool(pool_type)
-                + if pool == ShieldedPool::Sapling {
-                    self.balance()
-                        .dummy_outputs()
-                        .map_or(0, |dummy| dummy.sapling())
-                } else {
-                    0
-                }
+            let pool = PoolType::Shielded(pool);
+            self.output_count_in_pool(pool) + self.change_count_in_pool(pool)
         };
-        #[cfg(feature = "orchard")]
-        let ironwood_padding = self.ironwood_bundle_padding();
-        #[cfg(not(feature = "orchard"))]
-        let ironwood_padding = BundlePadding::DEFAULT;
-
-        // A step without Orchard spends and outputs gives the builder no Orchard anchor, so the
-        // builder constructs no Orchard bundle, whatever `orchard_padding` requires. The count of a
-        // bundle that has a spend or an output does not depend on `bundle_required`.
-        let orchard_padding = BundlePadding {
-            bundle_required: false,
-            ..orchard_padding
-        };
-        let forms = BundleForms::new(
-            BundleForms::DEFAULT.sapling(),
-            ActionBundleForm::new(orchard_padding, ActionOutputs::Enabled),
-            ActionBundleForm::new(ironwood_padding, ActionOutputs::Enabled),
-        );
         let contents = shielded_contents(spends, outputs);
-        forms
+        self.bundle_forms()
             .shielded_counts(branch_id, &contents)
             .map_err(ProposalError::UnsatisfiableForm)
     }
@@ -1545,7 +1412,7 @@ impl<NoteRef> Step<NoteRef> {
     /// The caller passes the proposal's full step list so `step_index()` always resolves.
     ///
     /// The estimate sums the per-element byte costs of every input, output, and change
-    /// output the step carries — including prior-step inputs and dummy outputs — plus
+    /// output the step carries — including prior-step inputs and padding — plus
     /// the per-bundle overhead that each present bundle contributes (header fields,
     /// binding signatures, and the Orchard/Ironwood bundle proof). Each per-element cost
     /// is an upper bound:
@@ -1561,10 +1428,10 @@ impl<NoteRef> Step<NoteRef> {
     ///
     /// The per-bundle overhead is added only when a bundle is present, so a
     /// purely-transparent transaction is not charged for Sapling or Orchard proof
-    /// data it does not carry. Action counts account for both the default padding floor
-    /// (`spends + outputs + 2`) and any dummy outputs the change strategy recorded via
-    /// [`TransactionBalance::dummy_outputs`], taking the larger so a nonzero dummy count
-    /// is never under-counted.
+    /// data it does not carry. A bundle is present if the step has a spend or an output in
+    /// it, or if its form requires it. The estimate adds the minimum numbers of spends,
+    /// outputs and actions of the form of each bundle ([`Step::bundle_forms`]) to the
+    /// numbers that the step requests, and at least [`MIN_PADDING_ALLOWANCE`].
     ///
     /// For a v7 transaction, the estimate also counts the [ZIP 248] framing: the value pool
     /// deltas, the map entry headers of each bundle, the extra fields of the transparent
@@ -1669,10 +1536,6 @@ impl<NoteRef> Step<NoteRef> {
             || transparent_payment_outputs > 0
             || transparent_change_outputs > 0;
 
-        // Dummy outputs recorded by the change strategy. These pad the shielded bundles
-        // beyond the default `spends + outputs + 2` floor; the estimate must charge for
-        // them so a nonzero dummy count is never under-counted.
-        let dummy = self.balance().dummy_outputs();
         #[cfg(not(feature = "orchard"))]
         let _ = (orchard_spends, ironwood_spends);
 
@@ -1684,24 +1547,34 @@ impl<NoteRef> Step<NoteRef> {
                 spends: sapling_spends,
                 outputs: self.output_count_in_pool(PoolType::SAPLING)
                     + self.change_count_in_pool(PoolType::SAPLING),
-                dummy: dummy.map_or(0, |d| d.sapling()),
             },
             #[cfg(feature = "orchard")]
             orchard: BundleSizeEstimate {
                 spends: orchard_spends,
                 outputs: self.output_count_in_pool(PoolType::ORCHARD)
                     + self.change_count_in_pool(PoolType::ORCHARD),
-                dummy: dummy.map_or(0, |d| d.orchard()),
             },
             #[cfg(feature = "orchard")]
             ironwood: BundleSizeEstimate {
                 spends: ironwood_spends,
                 outputs: self.output_count_in_pool(PoolType::IRONWOOD)
                     + self.change_count_in_pool(PoolType::IRONWOOD),
-                dummy: dummy.map_or(0, |d| d.ironwood()),
             },
+            bundle_forms: self.bundle_forms(),
         }
     }
+}
+
+/// The least number of spends, of outputs or of actions that a size estimate adds to the numbers
+/// that a transaction requests in a shielded bundle. It is the minimum number of outputs of a Sapling
+/// bundle, and the minimum number of actions of an Orchard or an Ironwood bundle, in the default
+/// forms of these bundles.
+const MIN_PADDING_ALLOWANCE: usize = 2;
+
+/// Returns the number of spends, of outputs or of actions that a size estimate adds for the padding
+/// of a bundle whose form has the given minimum number of them.
+fn padding_allowance(minimum: u8) -> usize {
+    usize::from(minimum).max(MIN_PADDING_ALLOWANCE)
 }
 
 /// The number of shielded outputs of a shielding transaction, its payment and its padding,
@@ -1728,11 +1601,33 @@ pub(crate) fn estimated_transparent_input_bytes(
     }
 }
 
-/// The counts needed to estimate a shielded bundle's size.
+/// The counts needed to estimate a shielded bundle's size: the spends and outputs that the
+/// transaction requests in the bundle, without padding.
 pub(crate) struct BundleSizeEstimate {
     pub(crate) spends: usize,
     pub(crate) outputs: usize,
-    pub(crate) dummy: usize,
+}
+
+impl BundleSizeEstimate {
+    /// Returns whether the transaction requests a spend or an output in the bundle.
+    fn is_requested(&self) -> bool {
+        self.spends > 0 || self.outputs > 0
+    }
+
+    /// Returns an upper bound on the number of actions of an Orchard or an Ironwood bundle of the
+    /// given form. The number is zero if the transaction has no such bundle.
+    #[cfg(feature = "orchard")]
+    fn max_actions(&self, form: ActionBundleForm) -> usize {
+        let padding = form.padding();
+        if self.is_requested() || padding.bundle_required {
+            let allowance = padding
+                .pad_to_minimum
+                .map_or(MIN_PADDING_ALLOWANCE, padding_allowance);
+            self.spends + self.outputs + allowance
+        } else {
+            0
+        }
+    }
 }
 
 /// The shape needed to bound a transaction's serialized size before constructing it.
@@ -1745,14 +1640,16 @@ pub(crate) struct TransactionSizeEstimate {
     pub(crate) orchard: BundleSizeEstimate,
     #[cfg(feature = "orchard")]
     pub(crate) ironwood: BundleSizeEstimate,
+    /// The forms of the shielded bundles.
+    pub(crate) bundle_forms: BundleForms,
 }
 
 impl TransactionSizeEstimate {
     /// Returns the estimate for a transaction that spends the given transparent inputs and
     /// `spends(pool)` notes of each shielded pool, has `transparent_outputs` transparent
     /// outputs (payments, ephemeral outputs, and change), and sends `shielded_outputs(pool)`
-    /// outputs, payments and change, to each shielded pool. It has no dummy outputs beyond the
-    /// default padding.
+    /// outputs, payments and change, to each shielded pool. Its shielded bundles have their
+    /// default forms.
     pub(crate) fn for_shape(
         version: TxVersion,
         transparent_inputs: &[impl transparent_fees::InputView],
@@ -1763,7 +1660,6 @@ impl TransactionSizeEstimate {
         let bundle = |pool| BundleSizeEstimate {
             spends: spends(pool),
             outputs: shielded_outputs(pool),
-            dummy: 0,
         };
         #[cfg(not(feature = "orchard"))]
         let _ = (
@@ -1782,6 +1678,7 @@ impl TransactionSizeEstimate {
             orchard: bundle(ShieldedPool::Orchard),
             #[cfg(feature = "orchard")]
             ironwood: bundle(ShieldedPool::Ironwood),
+            bundle_forms: BundleForms::DEFAULT,
         }
     }
 
@@ -1797,7 +1694,6 @@ impl TransactionSizeEstimate {
             } else {
                 0
             },
-            dummy: 0,
         };
         TransactionSizeEstimate {
             transparent_input_bytes: 0,
@@ -1808,6 +1704,7 @@ impl TransactionSizeEstimate {
             orchard: bundle(ShieldedPool::Orchard),
             #[cfg(feature = "orchard")]
             ironwood: bundle(ShieldedPool::Ironwood),
+            bundle_forms: BundleForms::DEFAULT,
         }
     }
 
@@ -1859,29 +1756,16 @@ impl TransactionSizeEstimate {
     }
 
     fn serialized_size(&self, version: TxVersion) -> usize {
-        // The maximum padding the default Orchard/Ironwood bundle type applies.
-        #[cfg(feature = "orchard")]
-        const ORCHARD_PADDING_ACTIONS: usize = 2;
-
-        // Sapling spends and outputs. The default bundle type pads to at least two
-        // outputs when there are any spends or outputs; adding 2 to each count covers
-        // the padding floor. If the change strategy recorded dummy Sapling outputs,
-        // charge for those too.
-        let BundleSizeEstimate {
-            spends: sapling_spends,
-            outputs: sapling_outputs,
-            dummy: sapling_dummy,
-        } = self.sapling;
-        let sapling_bundle_present = sapling_spends > 0 || sapling_outputs > 0 || sapling_dummy > 0;
-        let sapling_spend_bytes = if sapling_bundle_present {
-            (sapling_spends + 2) * SPEND_DESCRIPTION_SIZE
+        // Sapling spends and outputs. Padding alone creates no Sapling bundle.
+        let sapling_bundle_present = self.sapling.is_requested();
+        let (sapling_spends, sapling_outputs) = if sapling_bundle_present {
+            let padding = self.bundle_forms.sapling();
+            (
+                self.sapling.spends + padding_allowance(padding.min_spends()),
+                self.sapling.outputs + padding_allowance(padding.min_outputs()),
+            )
         } else {
-            0
-        };
-        let sapling_output_bytes = if sapling_bundle_present {
-            (sapling_outputs + 2 + sapling_dummy) * OUTPUT_DESCRIPTION_SIZE
-        } else {
-            0
+            (0, 0)
         };
 
         // Orchard and Ironwood bundles. Each action costs `ACTION_SIZE` plus the
@@ -1889,18 +1773,9 @@ impl TransactionSizeEstimate {
         // `Proof::expected_proof_size(num_actions)` (a fixed base plus a per-action
         // share), computed via the orchard crate's own `pub const fn`.
         #[cfg(feature = "orchard")]
-        let orchard_actions = orchard_style_action_count(
-            self.orchard.spends,
-            self.orchard.outputs,
-            self.orchard.dummy,
-            ORCHARD_PADDING_ACTIONS,
-        );
-        #[cfg(feature = "orchard")]
-        let ironwood_actions = orchard_style_action_count(
-            self.ironwood.spends,
-            self.ironwood.outputs,
-            self.ironwood.dummy,
-            ORCHARD_PADDING_ACTIONS,
+        let (orchard_actions, ironwood_actions) = (
+            self.orchard.max_actions(self.bundle_forms.orchard()),
+            self.ironwood.max_actions(self.bundle_forms.ironwood()),
         );
         #[cfg(not(feature = "orchard"))]
         let (orchard_actions, ironwood_actions) = (0usize, 0usize);
@@ -1923,11 +1798,8 @@ impl TransactionSizeEstimate {
                     + usize::from(orchard_actions > 0)
                     + usize::from(ironwood_actions > 0),
                 transparent: self.transparent_present,
-                shielded_signatures: binding_signature(if sapling_bundle_present {
-                    sapling_spends + 2
-                } else {
-                    0
-                }) + binding_signature(orchard_actions)
+                shielded_signatures: binding_signature(sapling_spends)
+                    + binding_signature(orchard_actions)
                     + binding_signature(ironwood_actions),
             },
         );
@@ -1937,32 +1809,11 @@ impl TransactionSizeEstimate {
             + self.transparent_input_bytes
             + self.transparent_output_bytes
             + (sapling_bundle_present as usize) * SAPLING_BUNDLE_OVERHEAD
-            + sapling_spend_bytes
-            + sapling_output_bytes
+            + sapling_spends * SPEND_DESCRIPTION_SIZE
+            + sapling_outputs * OUTPUT_DESCRIPTION_SIZE
             + orchard_bundle_bytes
             + ironwood_bundle_bytes
             + v7_framing
-    }
-}
-
-/// Returns an upper bound on the number of actions in an Orchard-family bundle (Orchard or
-/// Ironwood), given the number of shielded spends, real outputs, and dummy outputs the step
-/// directs to that pool.
-///
-/// The count is zero when the step directs nothing to the pool, because the transaction then
-/// has no bundle for it. Otherwise it is `max(spends + outputs + padding, outputs + dummy)`, so
-/// a nonzero dummy count is never under-counted.
-#[cfg(feature = "orchard")]
-fn orchard_style_action_count(
-    spends: usize,
-    outputs: usize,
-    dummy_outputs: usize,
-    padding_actions: usize,
-) -> usize {
-    if spends == 0 && outputs == 0 && dummy_outputs == 0 {
-        0
-    } else {
-        (spends + outputs + padding_actions).max(outputs + dummy_outputs)
     }
 }
 
@@ -2088,8 +1939,14 @@ mod tests {
     use zcash_address::ZcashAddress;
     use zcash_primitives::transaction::{
         TxId, TxVersion,
-        builder::BundlePadding,
-        components::orchard::{ACTION_SIZE, SPEND_AUTH_SIG_SIZE, bundle_version_for_branch},
+        builder::{
+            ActionBundleForm, ActionOutputs, BundleForms, BundlePadding,
+            testing::{arb_action_bundle_form, arb_bundle_forms},
+        },
+        components::{
+            orchard::{ACTION_SIZE, SPEND_AUTH_SIG_SIZE},
+            sapling::{OUTPUT_DESCRIPTION_SIZE, SPEND_DESCRIPTION_SIZE},
+        },
     };
 
     use crate::{
@@ -2097,7 +1954,11 @@ mod tests {
             anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
             wallet::{ConfirmationsPolicy, TargetHeight},
         },
-        fees::{ChangeValue, DummyOutputCounts, TransactionBalance},
+        fees::{
+            ChangeValue, TransactionBalance,
+            common::CANONICAL_CROSSING_FORMS,
+            tests::{LOCAL_ACTIVATION, network_through},
+        },
         wallet::Note,
     };
     use zcash_protocol::{
@@ -2105,23 +1966,24 @@ mod tests {
         consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters},
         constants::MAX_BLOCK_BYTES,
         value::{COIN, Zatoshis},
-        zip218::ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
+        zip218::{ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT, ShieldedCounts},
         zip318::PoolMigrationConstants,
     };
     use zip321::{Payment, TransactionRequest};
 
     use orchard::{
         ValuePool,
-        bundle::BundleVersion,
         keys::{FullViewingKey, SpendingKey},
         note::{Note as OrchardNote, NoteVersion, RandomSeed, Rho},
         value::NoteValue,
     };
     use proptest::prelude::*;
+    use sapling::testing::arb_note;
 
     use super::{
         MaxTransactionSize, Proposal, ProposalError, ShieldedInputs, Step, StepOutput,
-        StepOutputIndex, V7FramingShape, v7_framing_bytes,
+        StepOutputIndex, V7FramingShape, orchard_style_bundle_bytes, shielded_contents,
+        v7_framing_bytes,
     };
 
     /// Returns the v7 framing of a transaction whose only bundle is a transparent bundle.
@@ -2235,9 +2097,63 @@ mod tests {
             shielded_inputs,
             anchor_height: Some(BlockHeight::from_u32(100)),
             prior_step_inputs: vec![],
-            balance: TransactionBalance::new(change, Zatoshis::ZERO).unwrap(),
+            balance: TransactionBalance::new(change, Zatoshis::ZERO, BundleForms::DEFAULT).unwrap(),
             is_shielding: false,
         }
+    }
+
+    /// One more than the most spends, and the most outputs, of one bundle of a generated step.
+    const MAX_BUNDLE_CONTENTS: usize = 5;
+
+    /// Returns a step that spends `spends(pool)` notes of each pool and returns `change(pool)` change
+    /// outputs to each pool, and whose bundles have the given forms. Each Sapling note is a copy of
+    /// `sapling_note`. The values of the step do not balance.
+    fn step_with_contents(
+        sapling_note: &sapling::Note,
+        spends: impl Fn(ShieldedPool) -> usize,
+        change: impl Fn(ShieldedPool) -> usize,
+        bundle_forms: BundleForms,
+    ) -> Step<u32> {
+        const NOTE_VALUE: u64 = 1;
+        let sapling_note = Note::Sapling(sapling_note.clone());
+        let mut notes = vec![sapling_note; spends(ShieldedPool::Sapling)];
+        notes.extend(orchard_and_ironwood_notes(
+            (spends(ShieldedPool::Orchard), NOTE_VALUE),
+            (spends(ShieldedPool::Ironwood), NOTE_VALUE),
+        ));
+        let change = [
+            ShieldedPool::Sapling,
+            ShieldedPool::Orchard,
+            ShieldedPool::Ironwood,
+        ]
+        .into_iter()
+        .flat_map(|pool| vec![shielded_change(pool, NOTE_VALUE); change(pool)])
+        .collect();
+        with_forms(&step_with_notes_and_change(notes, change), bundle_forms)
+    }
+
+    /// Returns the step with other forms of its shielded bundles.
+    fn with_forms(step: &Step<u32>, bundle_forms: BundleForms) -> Step<u32> {
+        let balance = step.balance();
+        let change = balance.proposed_change().to_vec();
+        Step {
+            balance: TransactionBalance::new(change, balance.fee_required(), bundle_forms).unwrap(),
+            ..step.clone()
+        }
+    }
+
+    /// Returns the counts of the step in the given consensus branch, if its bundles have the given
+    /// forms.
+    fn counts_in(step: &Step<u32>, bundle_forms: BundleForms, branch: BranchId) -> ShieldedCounts {
+        with_forms(step, bundle_forms)
+            .shielded_counts(branch)
+            .expect("the consensus branch supports the pools of the step")
+    }
+
+    /// Returns the forms in which the Orchard and the Ironwood bundle have the given padding.
+    fn padded(padding: BundlePadding) -> BundleForms {
+        let form = ActionBundleForm::new(padding, ActionOutputs::Enabled);
+        BundleForms::new(BundleForms::DEFAULT.sapling(), form, form)
     }
 
     // Constructs a validated step spending the given notes, with no payments.
@@ -2285,7 +2201,8 @@ mod tests {
 
     // A step paying `value` into the Ironwood pool: one payment, routed to Ironwood, funded by
     // Orchard notes, with the given change. This is the shape of an ordinary post-NU6.3 payment
-    // to an Orchard receiver, which is delivered through the Ironwood bundle.
+    // to an Orchard receiver, which is delivered through the Ironwood bundle. The step states the
+    // forms and the fee of a canonical crossing.
     fn ironwood_payment_step(value: u64, change: Vec<ChangeValue>) -> Step<u32> {
         let recipient: ZcashAddress =
             "u1qpatys4zruk99pg59gcscrt7y6akvl9vrhcfyhm9yxvxz7h87q6n8cgrzzpe9zru68uq39uhmlpp5uefxu0su5uqyqfe5zp3tycn0ecl"
@@ -2308,55 +2225,101 @@ mod tests {
             // A boundary of the ZIP 318 grid: a canonical crossing must be anchored to one.
             anchor_height: Some(BlockHeight::from_u32(144)),
             prior_step_inputs: vec![],
-            balance: TransactionBalance::new(change, canonical_fee())
-                .unwrap()
-                .with_dummy_outputs(DummyOutputCounts::new(0, 0, 0)),
+            balance: TransactionBalance::new(change, canonical_fee(), CANONICAL_CROSSING_FORMS)
+                .unwrap(),
             is_shielding: false,
         }
     }
 
-    /// A crossing whose value is a canonical ZIP 318 denomination is built with a single unpadded
-    /// Ironwood action, matching the shape of a migration transfer.
+    /// A payment from one Orchard note, whose value is a canonical ZIP 318 denomination, is a
+    /// canonical crossing if the rest of the step has the shape of a migration transfer.
     #[test]
-    fn canonical_crossing_is_unpadded() {
+    fn payment_of_a_canonical_denomination_is_a_canonical_crossing() {
         for value in [COIN, COIN / 2, COIN / 100, 20 * COIN, 10_000 * COIN] {
             let step = ironwood_payment_step(value, vec![]);
             assert!(
                 step.is_canonical_crossing(&zip318(), canonical_fee()),
                 "{value} zatoshi should be a canonical crossing"
             );
-            assert_eq!(step.ironwood_bundle_padding(), BundlePadding::UNPADDED);
-            assert_eq!(
-                step.ironwood_action_count(
-                    step.ironwood_bundle_padding(),
-                    BundleVersion::ironwood_v3()
-                ),
-                Ok(1)
-            );
         }
     }
 
-    /// One zatoshi off a canonical denomination, or outside the ZIP's bounds, is not a canonical
-    /// crossing: it stays padded, since it would join no migration anonymity set.
+    /// A payment whose value is one zatoshi off a canonical denomination, or outside the bounds of
+    /// ZIP 318, is not a canonical crossing, whatever the rest of the step is.
     #[test]
-    fn near_canonical_crossing_stays_padded() {
+    fn payment_of_another_value_is_not_a_canonical_crossing() {
         for value in [COIN + 1, COIN - 1, 3 * COIN, 100_000, 20_000 * COIN] {
             let step = ironwood_payment_step(value, vec![]);
             assert!(
                 !step.is_canonical_crossing(&zip318(), canonical_fee()),
                 "{value} zatoshi should not be a canonical crossing"
             );
-            assert_eq!(
-                step.ironwood_action_count(BundlePadding::DEFAULT, BundleVersion::ironwood_v3()),
-                Ok(2)
-            );
         }
     }
 
-    /// Ironwood change alongside a canonical payment is NOT a canonical crossing. The fee model
-    /// cannot see a change value at the point it decides padding — that value is what it is
-    /// solving for — so including change here would let the two disagree and break the builder's
-    /// exact-balance check. It costs nothing: two real outputs already meet the default floor.
+    /// An Orchard bundle without padding beside an Ironwood bundle with the default padding has as
+    /// many actions in total as the bundles of a migration transfer, and so the same fee. The step
+    /// is not a canonical crossing, because each bundle has another number of actions.
+    #[test]
+    fn exchanged_forms_with_the_canonical_fee_are_not_a_canonical_crossing() {
+        let canonical = ironwood_payment_step(COIN, vec![]);
+        let exchanged = with_forms(
+            &canonical,
+            BundleForms::new(
+                CANONICAL_CROSSING_FORMS.sapling(),
+                CANONICAL_CROSSING_FORMS.ironwood(),
+                CANONICAL_CROSSING_FORMS.orchard(),
+            ),
+        );
+        let total_actions = |step: &Step<u32>| {
+            let counts = step.shielded_counts(BranchId::Nu6_3).unwrap();
+            counts.orchard_actions() + counts.ironwood_actions()
+        };
+        assert_eq!(total_actions(&exchanged), total_actions(&canonical));
+        assert_eq!(exchanged.balance().fee_required(), canonical_fee());
+
+        assert!(canonical.is_canonical_crossing(&zip318(), canonical_fee()));
+        assert!(!exchanged.is_canonical_crossing(&zip318(), canonical_fee()));
+    }
+
+    proptest! {
+        #[test]
+        fn another_orchard_form_is_not_a_canonical_crossing(
+            orchard in arb_action_bundle_form(u8::MAX)
+                .prop_filter("the form is another one", |form| {
+                    *form != CANONICAL_CROSSING_FORMS.orchard()
+                }),
+        ) {
+            let forms = BundleForms::new(
+                CANONICAL_CROSSING_FORMS.sapling(),
+                orchard,
+                CANONICAL_CROSSING_FORMS.ironwood(),
+            );
+            let step = with_forms(&ironwood_payment_step(COIN, vec![]), forms);
+
+            prop_assert!(!step.is_canonical_crossing(&zip318(), canonical_fee()));
+        }
+
+        #[test]
+        fn another_ironwood_form_is_not_a_canonical_crossing(
+            ironwood in arb_action_bundle_form(u8::MAX)
+                .prop_filter("the form is another one", |form| {
+                    *form != CANONICAL_CROSSING_FORMS.ironwood()
+                }),
+        ) {
+            let forms = BundleForms::new(
+                CANONICAL_CROSSING_FORMS.sapling(),
+                CANONICAL_CROSSING_FORMS.orchard(),
+                ironwood,
+            );
+            let step = with_forms(&ironwood_payment_step(COIN, vec![]), forms);
+
+            prop_assert!(!step.is_canonical_crossing(&zip318(), canonical_fee()));
+        }
+    }
+
+    /// A migration transfer has one Ironwood output, so a step with Ironwood change alongside a
+    /// canonical payment is not a canonical crossing.
     #[test]
     fn ironwood_change_is_not_a_canonical_crossing() {
         let step = ironwood_payment_step(COIN, vec![shielded_change(ShieldedPool::Ironwood, 5000)]);
@@ -2364,7 +2327,7 @@ mod tests {
     }
 
     /// A payment funded from Ironwood notes crosses nothing, so it is never a canonical crossing
-    /// however canonical its value. Its bundle has two real actions regardless.
+    /// however canonical its value.
     #[test]
     fn ironwood_funded_payment_is_not_a_canonical_crossing() {
         let mut step = ironwood_payment_step(COIN, vec![]);
@@ -2406,7 +2369,7 @@ mod tests {
         assert!(!step.is_canonical_crossing(&zip318(), canonical_fee()));
     }
 
-    /// Overridden ZIP 318 parameters narrow which crossings are canonical, and the padding follows.
+    /// Overridden ZIP 318 parameters narrow which crossings are canonical.
     #[test]
     fn canonical_crossing_respects_overridden_parameters() {
         #[derive(Clone)]
@@ -2442,7 +2405,12 @@ mod tests {
                 shielded_inputs_for(orchard_and_ironwood_notes((1, 10_000), (0, 0))),
                 None,
                 vec![],
-                TransactionBalance::new(vec![], Zatoshis::const_from_u64(10_000)).unwrap(),
+                TransactionBalance::new(
+                    vec![],
+                    Zatoshis::const_from_u64(10_000),
+                    BundleForms::DEFAULT,
+                )
+                .unwrap(),
                 false,
                 false,
             ),
@@ -2463,6 +2431,7 @@ mod tests {
                 TransactionBalance::new(
                     vec![shielded_change(ShieldedPool::Orchard, 10_000)],
                     Zatoshis::ZERO,
+                    BundleForms::DEFAULT,
                 )
                 .unwrap(),
                 false,
@@ -2481,7 +2450,7 @@ mod tests {
                 None::<ShieldedInputs<u32>>,
                 None,
                 vec![],
-                TransactionBalance::new(vec![], Zatoshis::ZERO).unwrap(),
+                TransactionBalance::new(vec![], Zatoshis::ZERO, BundleForms::DEFAULT).unwrap(),
                 false,
                 false,
             ),
@@ -2505,6 +2474,7 @@ mod tests {
                 TransactionBalance::new(
                     vec![shielded_change(ShieldedPool::Orchard, 8_000)],
                     Zatoshis::const_from_u64(4_000),
+                    BundleForms::DEFAULT,
                 )
                 .unwrap(),
                 false,
@@ -2525,6 +2495,7 @@ mod tests {
                 TransactionBalance::new(
                     vec![shielded_change(ShieldedPool::Orchard, 6_000)],
                     Zatoshis::const_from_u64(4_000),
+                    BundleForms::DEFAULT,
                 )
                 .unwrap(),
                 false,
@@ -2550,7 +2521,8 @@ mod tests {
         let one_zato = Zatoshis::const_from_u64(1);
         let input_total = (one_zato * oversize_spend_count).unwrap();
         let change = ChangeValue::shielded(ShieldedPool::Orchard, input_total, None);
-        let balance = TransactionBalance::new(vec![change], Zatoshis::ZERO).unwrap();
+        let balance =
+            TransactionBalance::new(vec![change], Zatoshis::ZERO, BundleForms::DEFAULT).unwrap();
 
         // `from_parts` accepts the step (no size gate).
         let step = validated_step(
@@ -2599,7 +2571,8 @@ mod tests {
         let one_zato = Zatoshis::const_from_u64(1);
         let input_total = (one_zato * fitting_spend_count).unwrap();
         let change = ChangeValue::shielded(ShieldedPool::Orchard, input_total, None);
-        let balance = TransactionBalance::new(vec![change], Zatoshis::ZERO).unwrap();
+        let balance =
+            TransactionBalance::new(vec![change], Zatoshis::ZERO, BundleForms::DEFAULT).unwrap();
 
         let step = validated_step(
             orchard_and_ironwood_notes((fitting_spend_count, 1), (0, 0)),
@@ -2636,7 +2609,8 @@ mod tests {
         let one_zato = Zatoshis::const_from_u64(1);
         let input_total = (one_zato * spend_count).unwrap();
         let change = ChangeValue::shielded(ShieldedPool::Orchard, input_total, None);
-        let balance = TransactionBalance::new(vec![change], Zatoshis::ZERO).unwrap();
+        let balance =
+            TransactionBalance::new(vec![change], Zatoshis::ZERO, BundleForms::DEFAULT).unwrap();
         let step = validated_step(
             orchard_and_ironwood_notes((spend_count, 1), (0, 0)),
             balance,
@@ -2730,6 +2704,7 @@ mod tests {
                     u64::from(INPUT_COUNT),
                 ))],
                 Zatoshis::ZERO,
+                BundleForms::DEFAULT,
             )
             .unwrap(),
             is_shielding: false,
@@ -2792,6 +2767,7 @@ mod tests {
                 TransactionBalance::new(
                     vec![shielded_change(ShieldedPool::Orchard, 6_000)],
                     Zatoshis::const_from_u64(4_000),
+                    BundleForms::DEFAULT,
                 )
                 .unwrap(),
                 true,
@@ -2810,6 +2786,7 @@ mod tests {
                         shielded_change(ShieldedPool::Ironwood, 16_000),
                     ],
                     Zatoshis::const_from_u64(4_000),
+                    BundleForms::DEFAULT,
                 )
                 .unwrap(),
                 true,
@@ -2829,6 +2806,7 @@ mod tests {
                 TransactionBalance::new(
                     vec![shielded_change(ShieldedPool::Orchard, 16_000)],
                     Zatoshis::const_from_u64(4_000),
+                    BundleForms::DEFAULT,
                 )
                 .unwrap(),
                 true,
@@ -2848,6 +2826,7 @@ mod tests {
                 TransactionBalance::new(
                     vec![shielded_change(ShieldedPool::Orchard, 16_000)],
                     Zatoshis::const_from_u64(4_000),
+                    BundleForms::DEFAULT,
                 )
                 .unwrap(),
                 false,
@@ -2888,7 +2867,12 @@ mod tests {
             shielded_inputs_for(orchard_and_ironwood_notes((1, 10_000), (0, 0))),
             Some(BlockHeight::from_u32(100)),
             vec![],
-            TransactionBalance::new(vec![], Zatoshis::const_from_u64(4_000)).unwrap(),
+            TransactionBalance::new(
+                vec![],
+                Zatoshis::const_from_u64(4_000),
+                BundleForms::DEFAULT,
+            )
+            .unwrap(),
             false,
             ironwood_active,
         )
@@ -2991,12 +2975,9 @@ mod tests {
         prop::sample::select(vec![NetworkUpgrade::Nu6_3, NetworkUpgrade::Nu7])
     }
 
-    // Resolves the bundle version applicable to a pool at an upgrade's testnet activation height,
-    // the way the fee and builder paths do: height -> consensus branch -> `BundleVersion`.
-    fn bundle_version_at(upgrade: NetworkUpgrade, pool: ValuePool) -> BundleVersion {
-        let height = Network::TestNetwork.activation_height(upgrade).unwrap();
-        bundle_version_for_branch(BranchId::for_height(&Network::TestNetwork, height), pool)
-            .unwrap()
+    /// Returns the consensus branch of a network on which `upgrade` is the latest active upgrade.
+    fn branch_at(upgrade: NetworkUpgrade) -> BranchId {
+        BranchId::for_height(&network_through(upgrade), LOCAL_ACTIVATION)
     }
 
     // A step that requires no actions in a pool produces no bundle in that pool, so it is charged
@@ -3006,68 +2987,42 @@ mod tests {
     #[test]
     fn uninvolved_pool_is_charged_nothing_unless_a_bundle_is_required() {
         let step = step_with_notes(vec![]);
-        for bundle_type in [BundlePadding::DEFAULT, BundlePadding::UNPADDED] {
-            assert_eq!(
-                step.orchard_action_count(bundle_type, BundleVersion::orchard_v3()),
-                Ok(0)
-            );
-            assert_eq!(
-                step.ironwood_action_count(bundle_type, BundleVersion::ironwood_v3()),
-                Ok(0)
-            );
+        let actions = |padding| {
+            let counts = counts_in(&step, padded(padding), BranchId::Nu6_3);
+            (counts.orchard_actions(), counts.ironwood_actions())
+        };
+        for padding in [BundlePadding::DEFAULT, BundlePadding::UNPADDED] {
+            assert_eq!(actions(padding), (0, 0));
         }
 
         // `bundle_required` guarantees a bundle exists, padded to the type's minimum: two
         // all-dummy actions by default, or one when the type opts out of the default padding.
-        let required = BundlePadding {
+        let required = |pad_to_minimum| BundlePadding {
             bundle_required: true,
-            pad_to_minimum: None,
+            pad_to_minimum,
         };
-        assert_eq!(
-            step.orchard_action_count(required, BundleVersion::orchard_v3()),
-            Ok(2)
-        );
-        let required_unpadded = BundlePadding {
-            bundle_required: true,
-            pad_to_minimum: Some(1),
-        };
-        assert_eq!(
-            step.orchard_action_count(required_unpadded, BundleVersion::orchard_v3()),
-            Ok(1)
-        );
+        assert_eq!(actions(required(None)), (2, 2));
+        assert_eq!(actions(required(Some(1))), (1, 1));
 
         // A zero floor cannot suppress a required bundle: a bundle must contain at least one
         // action to exist at all, so the required-but-unpadded-to-zero case still yields one.
-        let required_zero_floor = BundlePadding {
-            bundle_required: true,
-            pad_to_minimum: Some(0),
-        };
-        assert_eq!(
-            step.orchard_action_count(required_zero_floor, BundleVersion::orchard_v3()),
-            Ok(1)
-        );
+        assert_eq!(actions(required(Some(0))), (1, 1));
 
         // Without `bundle_required`, a zero floor leaves an uninvolved pool with no bundle.
         let zero_floor = BundlePadding {
             bundle_required: false,
             pad_to_minimum: Some(0),
         };
-        assert_eq!(
-            step.orchard_action_count(zero_floor, BundleVersion::orchard_v3()),
-            Ok(0)
-        );
+        assert_eq!(actions(zero_floor), (0, 0));
     }
-
-    // `spends_cannot_be_charged_to_a_coinbase_bundle` used to live here, asserting that a step
-    // which spends notes is rejected when charged to a coinbase bundle of that pool. The action
-    // counters now take a `BundlePadding`, which has no coinbase variant, so that case is
-    // unrepresentable rather than merely rejected: a step describes a wallet spend, and a wallet
-    // spend is never a coinbase transaction.
 
     // What NU6.3 costs a large transaction depends on its shape, and a wallet estimating fees at
     // scale has to get the difference right.
     #[test]
     fn nu6_3_action_growth_at_scale_depends_on_step_shape() {
+        let unpadded_orchard_actions = |step: &Step<u32>, branch| {
+            counts_in(step, BundleForms::UNPADDED, branch).orchard_actions()
+        };
         let balanced = |n| {
             step_with_notes_and_change(
                 orchard_and_ironwood_notes((n, 10_000), (0, 0)),
@@ -3083,15 +3038,13 @@ mod tests {
         );
         // 2439 actions: the change output rides along in a spend's action, exactly filling a block.
         assert_eq!(
-            consolidation
-                .orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v2()),
-            Ok(MAX_ACTIONS_PER_BUNDLE)
+            unpadded_orchard_actions(&consolidation, BranchId::Nu6_2),
+            MAX_ACTIONS_PER_BUNDLE
         );
         // 2440 from NU6.3: one action over the ceiling, so the same sweep no longer fits.
         assert_eq!(
-            consolidation
-                .orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v3()),
-            Ok(MAX_ACTIONS_PER_BUNDLE + 1)
+            unpadded_orchard_actions(&consolidation, BranchId::Nu6_3),
+            MAX_ACTIONS_PER_BUNDLE + 1
         );
 
         // A balanced step -- as many outputs as spends -- doubles instead, so the largest one that
@@ -3099,21 +3052,18 @@ mod tests {
         // each after. This is why `arb_note_count` caps each side at half the ceiling.
         let half = MAX_ACTIONS_PER_BUNDLE / 2;
         assert_eq!(
-            balanced(MAX_ACTIONS_PER_BUNDLE)
-                .orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v2()),
-            Ok(MAX_ACTIONS_PER_BUNDLE)
+            unpadded_orchard_actions(&balanced(MAX_ACTIONS_PER_BUNDLE), BranchId::Nu6_2),
+            MAX_ACTIONS_PER_BUNDLE
         );
         // 2438: the largest balanced step that still fits.
         assert_eq!(
-            balanced(half)
-                .orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v3()),
-            Ok(2 * half)
+            unpadded_orchard_actions(&balanced(half), BranchId::Nu6_3),
+            2 * half
         );
         // 2440: one note more on each side and it does not.
         assert_eq!(
-            balanced(half + 1)
-                .orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v3()),
-            Ok(2 * half + 2)
+            unpadded_orchard_actions(&balanced(half + 1), BranchId::Nu6_3),
+            2 * half + 2
         );
     }
 
@@ -3138,21 +3088,21 @@ mod tests {
         // Roughly eight times what a block can hold, reported exactly.
         assert!(spends + change > 8 * MAX_ACTIONS_PER_BUNDLE - 1);
         assert_eq!(
-            step.orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v3()),
-            Ok(spends + change)
+            counts_in(&step, BundleForms::UNPADDED, BranchId::Nu6_3).orchard_actions(),
+            spends + change
         );
 
         // Pre-NU6.3 the same step pairs, so it is charged half as much -- still far past the
         // ceiling, and still counted exactly.
         assert_eq!(
-            step.orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v2()),
-            Ok(spends.max(change))
+            counts_in(&step, BundleForms::UNPADDED, BranchId::Nu6_2).orchard_actions(),
+            spends.max(change)
         );
 
         // Padding a step this size cannot reduce it, and the ZIP 317 floor is irrelevant here.
         assert_eq!(
-            step.orchard_action_count(BundlePadding::DEFAULT, BundleVersion::orchard_v3()),
-            Ok(spends + change)
+            counts_in(&step, BundleForms::DEFAULT, BranchId::Nu6_3).orchard_actions(),
+            spends + change
         );
     }
 
@@ -3163,27 +3113,17 @@ mod tests {
         // Pre-activation, the payment is an Orchard-pool output: one spend and one output share
         // an action, because the pre-NU6.3 Orchard bundle version permits cross-address transfers.
         let step = orchard_payment_step(PoolType::ORCHARD, false).unwrap();
-        assert_eq!(
-            step.orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v2()),
-            Ok(1)
-        );
-        assert_eq!(
-            step.ironwood_action_count(BundlePadding::UNPADDED, BundleVersion::ironwood_v3()),
-            Ok(0)
-        );
+        let counts = counts_in(&step, BundleForms::UNPADDED, BranchId::Nu6_2);
+        assert_eq!(counts.orchard_actions(), 1);
+        assert_eq!(counts.ironwood_actions(), 0);
 
         // Post-activation, the payment is routed to the Ironwood pool: the Orchard note spend is
         // charged to the Orchard bundle and the payment output to the Ironwood bundle, so neither
         // pool can pair them into one action.
         let step = orchard_payment_step(PoolType::IRONWOOD, true).unwrap();
-        assert_eq!(
-            step.orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v3()),
-            Ok(1)
-        );
-        assert_eq!(
-            step.ironwood_action_count(BundlePadding::UNPADDED, BundleVersion::ironwood_v3()),
-            Ok(1)
-        );
+        let counts = counts_in(&step, BundleForms::UNPADDED, BranchId::Nu6_3);
+        assert_eq!(counts.orchard_actions(), 1);
+        assert_eq!(counts.ironwood_actions(), 1);
     }
 
     proptest! {
@@ -3213,41 +3153,38 @@ mod tests {
             );
 
             // `UNPADDED` pads only to the one-action consensus minimum, so for a non-empty
-            // bundle its action count is exactly the number of requested actions.
-            for version in [BundleVersion::orchard_insecure_v1(), BundleVersion::orchard_v2()] {
-                prop_assert_eq!(
-                    step.orchard_action_count(BundlePadding::UNPADDED, version),
-                    Ok(orchard_spends.max(orchard_change))
-                );
+            // bundle its action count is exactly the number of requested actions. Before NU6.3, a
+            // step has no Ironwood notes.
+            let orchard_step = step_with_notes_and_change(
+                orchard_and_ironwood_notes((orchard_spends, orchard_value), (0, 0)),
+                std::iter::repeat_n(
+                    shielded_change(ShieldedPool::Orchard, change_value),
+                    orchard_change,
+                )
+                .collect(),
+            );
+            for branch in [BranchId::Nu5, BranchId::Nu6_2] {
+                let counts = counts_in(&orchard_step, BundleForms::UNPADDED, branch);
+                prop_assert_eq!(counts.orchard_actions(), orchard_spends.max(orchard_change));
             }
-            prop_assert_eq!(
-                step.orchard_action_count(BundlePadding::UNPADDED, BundleVersion::orchard_v3()),
-                Ok(orchard_spends + orchard_change)
-            );
-            prop_assert_eq!(
-                step.ironwood_action_count(BundlePadding::UNPADDED, BundleVersion::ironwood_v3()),
-                Ok(ironwood_spends.max(ironwood_change))
-            );
+            let unpadded = counts_in(&step, BundleForms::UNPADDED, BranchId::Nu6_3);
+            prop_assert_eq!(unpadded.orchard_actions(), orchard_spends + orchard_change);
+            prop_assert_eq!(unpadded.ironwood_actions(), ironwood_spends.max(ironwood_change));
 
-            // The bundle type governs padding on top of that count: `DEFAULT` pads a non-empty
-            // bundle up to the ZIP 317 two-action floor, and produces no bundle at all when the
-            // step requires no actions in that pool.
+            // The form governs padding on top of that count: `DEFAULT` pads a non-empty bundle up
+            // to the ZIP 317 two-action floor, and produces no bundle at all when the step requires
+            // no actions in that pool.
             let pad = |requested: usize| if requested == 0 { 0 } else { requested.max(2) };
-            prop_assert_eq!(
-                step.orchard_action_count(BundlePadding::DEFAULT, BundleVersion::orchard_v3()),
-                Ok(pad(orchard_spends + orchard_change))
-            );
-            prop_assert_eq!(
-                step.ironwood_action_count(BundlePadding::DEFAULT, BundleVersion::ironwood_v3()),
-                Ok(pad(ironwood_spends.max(ironwood_change)))
-            );
+            let default = counts_in(&step, BundleForms::DEFAULT, BranchId::Nu6_3);
+            prop_assert_eq!(default.orchard_actions(), pad(orchard_spends + orchard_change));
+            prop_assert_eq!(default.ironwood_actions(), pad(ironwood_spends.max(ironwood_change)));
         }
 
-        // The action count a caller obtains for a real target height, resolving the bundle
-        // version the way the fee and builder paths do: height -> consensus branch ->
-        // `BundleVersion`. This is the scenario the legacy hardcoded `max(spends, outputs)`
-        // formula got wrong: at a post-NU6.3 height it understated the Orchard action count
-        // whenever a step had both spends and outputs, and so understated the ZIP 317 fee.
+        // The action count a caller obtains for a real target height, resolving the consensus branch
+        // from the height as the fee and builder paths do. This is the scenario the legacy
+        // hardcoded `max(spends, outputs)` formula got wrong: at a post-NU6.3 height it understated
+        // the Orchard action count whenever a step had both spends and outputs, and so understated
+        // the ZIP 317 fee.
         #[test]
         fn orchard_action_count_grows_at_nu6_3_activation_height(
             spends in arb_note_count(),
@@ -3264,25 +3201,17 @@ mod tests {
             );
 
             // Pre-NU6.3, each change output shares an action with a spend: max(spends, change).
-            prop_assert_eq!(
-                orchard_step.orchard_action_count(
-                    BundlePadding::UNPADDED,
-                    bundle_version_at(pre_nu6_3, ValuePool::Orchard),
-                ),
-                Ok(spends.max(change))
-            );
+            let pre_nu6_3_counts =
+                counts_in(&orchard_step, BundleForms::UNPADDED, branch_at(pre_nu6_3));
+            prop_assert_eq!(pre_nu6_3_counts.orchard_actions(), spends.max(change));
 
             // From NU6.3, the Orchard pool disables cross-address transfers: a change output's
             // corresponding dummy input must be signed with the spending key for the internal
             // IVK the change is sent to, so it cannot share an action with a spend of a note
             // belonging to a different address. Hence spends + change actions.
-            prop_assert_eq!(
-                orchard_step.orchard_action_count(
-                    BundlePadding::UNPADDED,
-                    bundle_version_at(nu6_3_or_later, ValuePool::Orchard),
-                ),
-                Ok(spends + change)
-            );
+            let nu6_3_branch = branch_at(nu6_3_or_later);
+            let nu6_3_counts = counts_in(&orchard_step, BundleForms::UNPADDED, nu6_3_branch);
+            prop_assert_eq!(nu6_3_counts.orchard_actions(), spends + change);
 
             // The Ironwood pool retains cross-address transfers, so an equivalent Ironwood step
             // still pairs at a post-NU6.3 height.
@@ -3291,13 +3220,8 @@ mod tests {
                 std::iter::repeat_n(shielded_change(ShieldedPool::Ironwood, change_value), change)
                     .collect(),
             );
-            prop_assert_eq!(
-                ironwood_step.ironwood_action_count(
-                    BundlePadding::UNPADDED,
-                    bundle_version_at(nu6_3_or_later, ValuePool::Ironwood),
-                ),
-                Ok(spends.max(change))
-            );
+            let ironwood_counts = counts_in(&ironwood_step, BundleForms::UNPADDED, nu6_3_branch);
+            prop_assert_eq!(ironwood_counts.ironwood_actions(), spends.max(change));
         }
 
         // A non-empty bundle is charged the greater of the actions it requests and the bundle
@@ -3319,7 +3243,7 @@ mod tests {
                 std::iter::repeat_n(shielded_change(ShieldedPool::Orchard, change_value), change)
                     .collect(),
             );
-            let bundle_type = BundlePadding {
+            let padding = BundlePadding {
                 bundle_required: false,
                 pad_to_minimum: Some(pad_to_minimum),
             };
@@ -3331,10 +3255,102 @@ mod tests {
             } else {
                 requested.max(usize::from(pad_to_minimum))
             };
-            prop_assert_eq!(
-                step.orchard_action_count(bundle_type, BundleVersion::orchard_v3()),
-                Ok(expected)
+            let counts = counts_in(&step, padded(padding), BranchId::Nu6_3);
+            prop_assert_eq!(counts.orchard_actions(), expected);
+        }
+
+        // The counts of a step are those of the bundles in the forms that its balance holds. If no
+        // bundle of its form can have the outputs of the step, the step has no counts.
+        #[test]
+        fn a_step_counts_its_bundles_in_the_forms_of_its_balance(
+            sapling_note in arb_note(sapling::value::NoteValue::from_raw(1)),
+            [sapling_spends, sapling_change] in [0..MAX_BUNDLE_CONTENTS, 0..MAX_BUNDLE_CONTENTS],
+            [orchard_spends, orchard_change] in [0..MAX_BUNDLE_CONTENTS, 0..MAX_BUNDLE_CONTENTS],
+            [ironwood_spends, ironwood_change] in [0..MAX_BUNDLE_CONTENTS, 0..MAX_BUNDLE_CONTENTS],
+            bundle_forms in arb_bundle_forms(u8::MAX),
+        ) {
+            let spends = |pool| match pool {
+                ShieldedPool::Sapling => sapling_spends,
+                ShieldedPool::Orchard => orchard_spends,
+                ShieldedPool::Ironwood => ironwood_spends,
+            };
+            let outputs = |pool| match pool {
+                ShieldedPool::Sapling => sapling_change,
+                ShieldedPool::Orchard => orchard_change,
+                ShieldedPool::Ironwood => ironwood_change,
+            };
+            let step = step_with_contents(&sapling_note, spends, outputs, bundle_forms);
+            let contents = shielded_contents(spends, outputs);
+            let exp_counts = bundle_forms.shielded_counts(BranchId::Nu6_3, &contents);
+
+            let counts = step.shielded_counts(BranchId::Nu6_3).map_err(|e| match e {
+                ProposalError::UnsatisfiableForm(e) => e,
+                other => panic!("unexpected error: {other}"),
+            });
+
+            prop_assert_eq!(counts, exp_counts);
+        }
+
+        #[test]
+        fn a_step_with_an_output_in_a_bundle_without_outputs_has_no_counts(
+            pool in prop::sample::select(vec![ShieldedPool::Orchard, ShieldedPool::Ironwood]),
+            form in arb_action_bundle_form(u8::MAX),
+            change_count in 1..MAX_BUNDLE_CONTENTS,
+        ) {
+            let change = vec![shielded_change(pool, 1); change_count];
+            let step = step_with_notes_and_change(vec![], change);
+            let disabled = ActionBundleForm::new(form.padding(), ActionOutputs::Disabled);
+            let default = BundleForms::DEFAULT;
+            let bundle_forms = if pool == ShieldedPool::Orchard {
+                BundleForms::new(default.sapling(), disabled, default.ironwood())
+            } else {
+                BundleForms::new(default.sapling(), default.orchard(), disabled)
+            };
+
+            let result = with_forms(&step, bundle_forms).shielded_counts(BranchId::Nu6_3);
+
+            prop_assert!(
+                matches!(&result, Err(ProposalError::UnsatisfiableForm(e)) if e.pool() == pool),
+                "{:?}", result
             );
+        }
+
+        // The estimate covers the descriptions, proofs and signatures of the bundles that the
+        // transaction builder builds, whatever the forms of the bundles are.
+        #[test]
+        fn the_size_estimate_covers_the_bundles_of_every_form(
+            sapling_note in arb_note(sapling::value::NoteValue::from_raw(1)),
+            [sapling_spends, sapling_change] in [0..MAX_BUNDLE_CONTENTS, 0..MAX_BUNDLE_CONTENTS],
+            [orchard_spends, orchard_change] in [0..MAX_BUNDLE_CONTENTS, 0..MAX_BUNDLE_CONTENTS],
+            [ironwood_spends, ironwood_change] in [0..MAX_BUNDLE_CONTENTS, 0..MAX_BUNDLE_CONTENTS],
+            bundle_forms in arb_bundle_forms(u8::MAX),
+        ) {
+            let spends = |pool| match pool {
+                ShieldedPool::Sapling => sapling_spends,
+                ShieldedPool::Orchard => orchard_spends,
+                ShieldedPool::Ironwood => ironwood_spends,
+            };
+            // A bundle whose outputs are disabled has no output.
+            let allowed = |form: ActionBundleForm, outputs| match form.outputs() {
+                ActionOutputs::Enabled => outputs,
+                ActionOutputs::Disabled => 0,
+            };
+            let outputs = |pool| match pool {
+                ShieldedPool::Sapling => sapling_change,
+                ShieldedPool::Orchard => allowed(bundle_forms.orchard(), orchard_change),
+                ShieldedPool::Ironwood => allowed(bundle_forms.ironwood(), ironwood_change),
+            };
+            let step = step_with_contents(&sapling_note, spends, outputs, bundle_forms);
+            let counts = step.shielded_counts(BranchId::Nu6_3).unwrap();
+            let bundle_bytes = counts.sapling_spends() * SPEND_DESCRIPTION_SIZE
+                + counts.sapling_outputs() * OUTPUT_DESCRIPTION_SIZE
+                + orchard_style_bundle_bytes(counts.orchard_actions())
+                + orchard_style_bundle_bytes(counts.ironwood_actions());
+
+            let estimate = step
+                .estimated_serialized_size(TxVersion::V6, &|_| PoolType::LEGACY_TRANSPARENT);
+
+            prop_assert!(estimate >= bundle_bytes, "{} < {}", estimate, bundle_bytes);
         }
 
         // `Note::pool` reports the `ValuePool` recorded alongside an Orchard note.
@@ -3413,22 +3429,22 @@ mod tests {
     }
 
     /// A proposal with one step spending `orchard_spends` Orchard notes and `ironwood_spends`
-    /// Ironwood notes, with no outputs, at the activation height of `upgrade` on the test network.
+    /// Ironwood notes, with no outputs, in bundles of the given forms. It targets
+    /// [`LOCAL_ACTIVATION`].
     fn spend_only_proposal(
         orchard_spends: usize,
         ironwood_spends: usize,
-        upgrade: NetworkUpgrade,
+        bundle_forms: BundleForms,
     ) -> Proposal<(), u32> {
         /// Every note of these proposals is worth one zatoshi; an action count does not depend
         /// on note values.
         const NOTE_VALUE: u64 = 1;
         let notes =
             orchard_and_ironwood_notes((orchard_spends, NOTE_VALUE), (ironwood_spends, NOTE_VALUE));
-        let step = step_with_notes(notes);
-        let height = Network::TestNetwork.activation_height(upgrade).unwrap();
+        let step = with_forms(&step_with_notes(notes), bundle_forms);
         Proposal::multi_step(
             (),
-            TargetHeight::from(height),
+            TargetHeight::from(LOCAL_ACTIVATION),
             ConfirmationsPolicy::default(),
             NonEmpty::singleton(step),
         )
@@ -3445,18 +3461,15 @@ mod tests {
         const ORCHARD_SPENDS: usize = 1;
         const IRONWOOD_SPENDS: usize =
             zcash_protocol::zip218::GLOBAL_SHIELDED_BUDGET - ORCHARD_SPENDS;
-        let proposal = spend_only_proposal(ORCHARD_SPENDS, IRONWOOD_SPENDS, NetworkUpgrade::Nu7);
-        let params = Network::TestNetwork;
+        let params = network_through(NetworkUpgrade::Nu7);
+        let padded = spend_only_proposal(ORCHARD_SPENDS, IRONWOOD_SPENDS, BundleForms::DEFAULT);
+        let unpadded = spend_only_proposal(ORCHARD_SPENDS, IRONWOOD_SPENDS, BundleForms::UNPADDED);
 
         assert_matches::assert_matches!(
-            proposal.check_shielded_action_limits(&params),
+            padded.check_shielded_action_limits(&params),
             Err(ProposalError::ShieldedActionLimitExceeded(_))
         );
-        assert!(
-            proposal
-                .check_shielded_action_limits_with_padding(&params, BundlePadding::UNPADDED)
-                .is_ok()
-        );
+        assert!(unpadded.check_shielded_action_limits(&params).is_ok());
     }
 
     #[test]
@@ -3479,7 +3492,7 @@ mod tests {
             shielded_inputs_for(notes),
             Some(height - 1),
             vec![StepOutput::new(0, StepOutputIndex::Payment(0))],
-            TransactionBalance::new(vec![], fee).unwrap(),
+            TransactionBalance::new(vec![], fee, BundleForms::DEFAULT).unwrap(),
             false,
             true,
         )
@@ -3513,13 +3526,13 @@ mod tests {
             let exp_within_limits = exp_orchard_actions <= ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
                 && exp_ironwood_actions <= ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
                 && exp_orchard_actions + exp_ironwood_actions <= GLOBAL_SHIELDED_BUDGET;
-            let at_nu7 = spend_only_proposal(orchard_spends, ironwood_spends, NetworkUpgrade::Nu7);
-            let before_nu7 =
-                spend_only_proposal(orchard_spends, ironwood_spends, NetworkUpgrade::Nu6_3);
+            let proposal =
+                spend_only_proposal(orchard_spends, ironwood_spends, BundleForms::DEFAULT);
 
-            let at_nu7_result = at_nu7.check_shielded_action_limits(&Network::TestNetwork);
+            let at_nu7_result =
+                proposal.check_shielded_action_limits(&network_through(NetworkUpgrade::Nu7));
             let before_nu7_result =
-                before_nu7.check_shielded_action_limits(&Network::TestNetwork);
+                proposal.check_shielded_action_limits(&network_through(NetworkUpgrade::Nu6_3));
 
             prop_assert!(before_nu7_result.is_ok());
             match at_nu7_result {
@@ -3543,7 +3556,7 @@ mod v7_size_tests {
         address::{Script, TransparentAddress},
         bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
     };
-    use zcash_primitives::transaction::{TransactionData, TxVersion};
+    use zcash_primitives::transaction::{TransactionData, TxVersion, builder::BundleForms};
     use zcash_protocol::{
         PoolType,
         consensus::{BlockHeight, BranchId},
@@ -3598,6 +3611,7 @@ mod v7_size_tests {
                 balance: TransactionBalance::new(
                     vec![ChangeValue::legacy_transparent(change)],
                     FEE,
+                    BundleForms::DEFAULT,
                 )
                 .unwrap(),
                 is_shielding: false,

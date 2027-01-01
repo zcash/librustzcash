@@ -161,7 +161,9 @@ where
         .collect();
     #[cfg(not(feature = "orchard"))]
     let change = vec![];
-    let balance = TransactionBalance::new(change, selection.fee).map_err(Error::BalanceError)?;
+    // `shielded_fee_counts` counted the bundles in their default forms.
+    let balance = TransactionBalance::new(change, selection.fee, BundleForms::DEFAULT)
+        .map_err(Error::BalanceError)?;
     let retention = SimpleNoteRetention {
         sapling: true,
         #[cfg(feature = "orchard")]
@@ -326,7 +328,6 @@ where
         let bundle = |pool| BundleSizeEstimate {
             spends: spends[pool_index(pool)],
             outputs: usize::from(has_change && pool == ShieldedPool::Ironwood),
-            dummy: 0,
         };
         TransactionSizeEstimate {
             transparent_input_bytes: 0,
@@ -337,6 +338,7 @@ where
             orchard: bundle(ShieldedPool::Orchard),
             #[cfg(feature = "orchard")]
             ironwood: bundle(ShieldedPool::Ironwood),
+            bundle_forms: BundleForms::DEFAULT,
         }
     };
     {

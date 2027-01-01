@@ -402,9 +402,21 @@ mod tests {
     use {
         crate::{
             data_api::wallet::{TargetHeight, input_selection::OrchardPayment},
-            fees::{canonical_crossing_fee, orchard as orchard_fees, tests::TestOrchardInput},
+            fees::{
+                canonical_crossing_fee, orchard as orchard_fees,
+                tests::{LOCAL_ACTIVATION, TestOrchardInput, network_through},
+            },
         },
-        zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
+        proptest::{collection::vec, prelude::*, sample::select},
+        zcash_primitives::transaction::{
+            builder::{ActionBundleForm, BundleContents, BundleForms, ShieldedContents},
+            fees::FeeRule as _,
+        },
+        zcash_protocol::{
+            consensus::BranchId,
+            value::COIN,
+            zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE, is_canonical_denomination},
+        },
     };
 
     #[cfg(feature = "transparent-inputs")]
@@ -439,18 +451,6 @@ mod tests {
     };
 
     use super::SingleOutputChangeStrategy;
-
-    /// The height from which the network of [`network_through`] is in its one consensus branch.
-    #[cfg(feature = "orchard")]
-    const LOCAL_ACTIVATION: BlockHeight = BlockHeight::from_u32(1);
-
-    /// Returns the network on which every network upgrade through `upgrade` activates at
-    /// [`LOCAL_ACTIVATION`], and no later network upgrade activates.
-    #[cfg(feature = "orchard")]
-    fn network_through(upgrade: NetworkUpgrade) -> LocalNetwork {
-        LocalNetwork::new(&[(upgrade, LOCAL_ACTIVATION)])
-            .expect("one activation step is in activation order")
-    }
 
     #[test]
     #[cfg(feature = "transparent-inputs")]
@@ -1105,12 +1105,12 @@ mod tests {
         );
     }
 
-    /// The change strategy records the exact dummy outputs it charged the fee against, so the
-    /// builder can reproduce that action count. A canonical crossing has no Ironwood dummy output;
-    /// a payment one zatoshi off the denomination grid has one.
+    /// The change strategy records the forms it charged the fee against, so the builder can
+    /// reproduce that action count. The Ironwood bundle of a canonical crossing has no padding;
+    /// that of a payment one zatoshi off the denomination grid has.
     #[test]
     #[cfg(feature = "orchard")]
-    fn the_change_strategy_records_the_dummy_outputs_it_costed() {
+    fn the_change_strategy_records_the_forms_it_costed() {
         let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
             Zip317FeeRule::standard(),
             None,
@@ -1160,16 +1160,292 @@ mod tests {
                     &all_change_receivers(),
                 )
                 .expect("the input covers the payment and its fee")
-                .dummy_outputs()
-                .expect("the change strategy records dummy outputs")
-                .ironwood()
+                .bundle_forms()
         };
 
-        assert_eq!(recorded_for(MAX_RESIDUAL_VALUE), 0);
         assert_eq!(
-            recorded_for((MAX_RESIDUAL_VALUE + Zatoshis::const_from_u64(1)).unwrap()),
-            1
+            recorded_for(MAX_RESIDUAL_VALUE).ironwood(),
+            ActionBundleForm::UNPADDED
         );
+        assert_eq!(
+            recorded_for((MAX_RESIDUAL_VALUE + Zatoshis::const_from_u64(1)).unwrap()).ironwood(),
+            ActionBundleForm::DEFAULT
+        );
+    }
+
+    /// The values that a transaction spends and pays in each shielded pool. The notes that the
+    /// transaction spends are worth more than its payments and its fee.
+    #[cfg(feature = "orchard")]
+    #[derive(Clone, Debug)]
+    struct ShieldedFlows {
+        sapling_spends: Vec<Zatoshis>,
+        orchard_spends: Vec<Zatoshis>,
+        ironwood_spends: Vec<Zatoshis>,
+        sapling_payments: Vec<Zatoshis>,
+        orchard_payments: Vec<Zatoshis>,
+        ironwood_payments: Vec<Zatoshis>,
+        anchor: BlockHeight,
+    }
+
+    #[cfg(feature = "orchard")]
+    impl ShieldedFlows {
+        /// Computes the balance of a transaction with these flows at [`LOCAL_ACTIVATION`].
+        fn balance(&self, network: &LocalNetwork) -> TransactionBalance {
+            let sapling_inputs = self
+                .sapling_spends
+                .iter()
+                .map(|value| TestSaplingInput {
+                    note_id: 0,
+                    value: *value,
+                })
+                .collect::<Vec<_>>();
+            let action_inputs = |spends: &[Zatoshis]| {
+                spends
+                    .iter()
+                    .map(|value| TestOrchardInput {
+                        note_id: 0,
+                        value: *value,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let orchard_inputs = action_inputs(&self.orchard_spends);
+            let ironwood_inputs = action_inputs(&self.ironwood_spends);
+            SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+                Zip317FeeRule::standard(),
+                None,
+                ShieldedPool::Orchard,
+                DustOutputPolicy::default(),
+            )
+            .compute_balance::<_, u32>(
+                network,
+                LOCAL_ACTIVATION.into(),
+                TxVersion::suggested_for_height(network, LOCAL_ACTIVATION),
+                self.anchor,
+                &PoolMigrationParams::new(
+                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                    AnchorRetentionInterval::ZIP_318,
+                ),
+                &[] as &[TestTransparentInput],
+                &[] as &[TxOut<Zatoshis>],
+                &(&sapling_inputs[..], &self.sapling_payments[..]),
+                &(&orchard_inputs[..], &self.orchard_payments[..]),
+                &(&ironwood_inputs[..], &self.ironwood_payments[..]),
+                None,
+                &all_change_receivers(),
+            )
+            .expect("the spends cover the payments and the fee")
+        }
+
+        /// Returns the ZIP 317 fee of the bundles that the forms of `balance` give these flows and
+        /// the change of `balance`.
+        fn fee_of_forms(&self, network: &LocalNetwork, balance: &TransactionBalance) -> Zatoshis {
+            let contents = |spends: &[Zatoshis], payments: &[Zatoshis], pool| {
+                let change = balance
+                    .proposed_change()
+                    .iter()
+                    .filter(|change| change.output_pool() == pool)
+                    .count();
+                BundleContents::new(spends.len(), payments.len() + change)
+            };
+            let sapling = contents(
+                &self.sapling_spends,
+                &self.sapling_payments,
+                PoolType::SAPLING,
+            );
+            let orchard = contents(
+                &self.orchard_spends,
+                &self.orchard_payments,
+                PoolType::ORCHARD,
+            );
+            let ironwood = contents(
+                &self.ironwood_spends,
+                &self.ironwood_payments,
+                PoolType::IRONWOOD,
+            );
+            let contents = ShieldedContents::EMPTY
+                .with_sapling(sapling)
+                .with_orchard(orchard)
+                .with_ironwood(ironwood);
+            let branch_id = BranchId::for_height(network, LOCAL_ACTIVATION);
+            let counts = balance
+                .bundle_forms()
+                .shielded_counts(branch_id, &contents)
+                .expect("the consensus branch supports the pools of the flows");
+            Zip317FeeRule::standard()
+                .fee_required(
+                    network,
+                    LOCAL_ACTIVATION,
+                    [],
+                    [],
+                    counts.sapling_spends(),
+                    counts.sapling_outputs(),
+                    counts.orchard_actions(),
+                    counts.ironwood_actions(),
+                )
+                .expect("the fee of a few notes is a valid amount")
+        }
+
+        /// Returns whether the flows have the shape of a ZIP 318 migration transfer, for some
+        /// change.
+        fn can_be_canonical_crossing(&self) -> bool {
+            self.orchard_spends.len() == 1
+                && self.ironwood_spends.is_empty()
+                && matches!(self.ironwood_payments[..], [v] if is_canonical_denomination(v))
+                && anchor_grid().is_boundary(self.anchor)
+        }
+    }
+
+    /// Returns the grid of anchors of ZIP 318 migration transfers.
+    #[cfg(feature = "orchard")]
+    fn anchor_grid() -> zcash_protocol::zip318::AnchorGrid {
+        zcash_protocol::zip318::AnchorGrid::new(
+            AnchorBucketInterval::ZIP_318,
+            zcash_protocol::zip318::BlockSpacing::UNIFORM,
+        )
+    }
+
+    /// Generates an anchor height, often on the grid of ZIP 318.
+    #[cfg(feature = "orchard")]
+    fn arb_anchor() -> impl Strategy<Value = BlockHeight> {
+        const MAX_ANCHOR: u32 = 1_000_000;
+        let arb_height = (1_000..MAX_ANCHOR).prop_map(BlockHeight::from_u32);
+        (arb_height, any::<bool>()).prop_map(|(height, on_grid)| {
+            if on_grid {
+                anchor_grid().boundary_at_or_below(height)
+            } else {
+                height
+            }
+        })
+    }
+
+    /// Generates payments of a pool, often of one canonical denomination of ZIP 318.
+    #[cfg(feature = "orchard")]
+    fn arb_payments() -> impl Strategy<Value = Vec<Zatoshis>> {
+        let canonical = select(vec![
+            MAX_RESIDUAL_VALUE,
+            (MAX_RESIDUAL_VALUE * 2u64).unwrap(),
+        ]);
+        let arb_value = (1..=COIN / 10).prop_map(Zatoshis::const_from_u64);
+        prop_oneof![
+            canonical.prop_map(|value| vec![value]),
+            vec(arb_value, 0..3),
+        ]
+    }
+
+    /// Generates the spends of a pool. One note is worth more than all payments and the fee.
+    #[cfg(feature = "orchard")]
+    fn arb_spends() -> impl Strategy<Value = Vec<Zatoshis>> {
+        let arb_value = (COIN..10 * COIN).prop_map(Zatoshis::const_from_u64);
+        vec(arb_value, 0..3)
+    }
+
+    /// Generates flows for [`network_through`] the given upgrade, NU6.2 or NU6.3. A payment to an
+    /// Orchard receiver is in the Ironwood pool from NU6.3, and in the Orchard pool before.
+    #[cfg(feature = "orchard")]
+    fn arb_flows(upgrade: NetworkUpgrade) -> impl Strategy<Value = ShieldedFlows> {
+        let ironwood_active = upgrade == NetworkUpgrade::Nu6_3;
+        (
+            [arb_spends(), arb_spends(), arb_spends()],
+            [arb_payments(), arb_payments()],
+            arb_anchor(),
+        )
+            .prop_filter("the transaction spends a note", move |(spends, _, _)| {
+                let [sapling, orchard, ironwood] = spends;
+                !sapling.is_empty()
+                    || !orchard.is_empty()
+                    || (ironwood_active && !ironwood.is_empty())
+            })
+            .prop_map(move |(spends, payments, anchor)| {
+                let [sapling_spends, orchard_spends, ironwood_spends] = spends;
+                let [sapling_payments, action_payments] = payments;
+                let (orchard_payments, ironwood_payments) = if ironwood_active {
+                    (vec![], action_payments)
+                } else {
+                    (action_payments, vec![])
+                };
+                ShieldedFlows {
+                    sapling_spends,
+                    orchard_spends,
+                    ironwood_spends: if ironwood_active {
+                        ironwood_spends
+                    } else {
+                        vec![]
+                    },
+                    sapling_payments,
+                    orchard_payments,
+                    ironwood_payments,
+                    anchor,
+                }
+            })
+    }
+
+    /// Generates the flows of a canonical crossing.
+    #[cfg(feature = "orchard")]
+    fn arb_canonical_crossing() -> impl Strategy<Value = ShieldedFlows> {
+        let arb_denomination = (1..=3u64, 0..=2u32).prop_map(|(significand, exponent)| {
+            // The significands of the denominations are 1, 2 and 5.
+            let significand = if significand == 3 { 5 } else { significand };
+            (MAX_RESIDUAL_VALUE * (significand * 10u64.pow(exponent))).unwrap()
+        });
+        // The note is worth more than the largest payment and the fee.
+        let arb_note_value = (6 * COIN..100 * COIN).prop_map(Zatoshis::const_from_u64);
+        (arb_note_value, arb_denomination, arb_anchor()).prop_map(|(note, payment, height)| {
+            ShieldedFlows {
+                sapling_spends: vec![],
+                orchard_spends: vec![note],
+                ironwood_spends: vec![],
+                sapling_payments: vec![],
+                orchard_payments: vec![],
+                ironwood_payments: vec![payment],
+                anchor: anchor_grid().boundary_at_or_below(height),
+            }
+        })
+    }
+
+    #[cfg(feature = "orchard")]
+    proptest! {
+        #[test]
+        fn the_fee_is_the_fee_of_the_recorded_forms(
+            (network, flows) in select(vec![NetworkUpgrade::Nu6_2, NetworkUpgrade::Nu6_3])
+                .prop_flat_map(|upgrade| (Just(network_through(upgrade)), arb_flows(upgrade))),
+        ) {
+            let balance = flows.balance(&network);
+            let exp_fee = flows.fee_of_forms(&network, &balance);
+
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+        }
+
+        #[test]
+        fn a_transaction_that_is_not_a_canonical_crossing_records_the_default_forms(
+            (network, flows) in select(vec![NetworkUpgrade::Nu6_2, NetworkUpgrade::Nu6_3])
+                .prop_flat_map(|upgrade| (Just(network_through(upgrade)), arb_flows(upgrade)))
+                .prop_filter("the flows are not those of a canonical crossing", |(_, flows)| {
+                    !flows.can_be_canonical_crossing()
+                }),
+        ) {
+            let balance = flows.balance(&network);
+
+            prop_assert_eq!(balance.bundle_forms(), BundleForms::DEFAULT);
+        }
+
+        #[test]
+        fn a_canonical_crossing_records_an_ironwood_bundle_without_padding(
+            flows in arb_canonical_crossing(),
+        ) {
+            let network = network_through(NetworkUpgrade::Nu6_3);
+            let exp_forms = BundleForms::new(
+                BundleForms::DEFAULT.sapling(),
+                ActionBundleForm::DEFAULT,
+                ActionBundleForm::UNPADDED,
+            );
+            let exp_fee = canonical_crossing_fee(&network, LOCAL_ACTIVATION).unwrap();
+
+            let balance = flows.balance(&network);
+
+            prop_assert_eq!(balance.bundle_forms(), exp_forms);
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+            prop_assert_eq!(flows.fee_of_forms(&network, &balance), exp_fee);
+        }
     }
 
     /// A canonical crossing whose note leaves dust over the canonical fee in effect at the target
@@ -1242,7 +1518,7 @@ mod tests {
                 Ok(balance) if
                     balance.proposed_change() == [ChangeValue::orchard(DUST_CHANGE, None)] &&
                     balance.fee_required() == canonical_fee &&
-                    balance.dummy_outputs().is_some_and(|d| d.ironwood() == 0),
+                    balance.bundle_forms().ironwood() == ActionBundleForm::UNPADDED,
                 "at {target_height:?} the crossing should stay canonical with dust change",
             );
         }

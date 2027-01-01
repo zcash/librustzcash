@@ -28,8 +28,8 @@ use zcash_protocol::{
 use crate::data_api::{AccountMeta, ChangeReceivers, wallet::TargetHeight};
 
 use super::{
-    ChangeError, ChangeValue, DummyOutputCounts, DustAction, DustOutputPolicy, EphemeralBalance,
-    SplitPolicy, TransactionBalance, sapling as sapling_fees,
+    ChangeError, ChangeValue, DustAction, DustOutputPolicy, EphemeralBalance, SplitPolicy,
+    TransactionBalance, sapling as sapling_fees,
 };
 
 #[cfg(feature = "orchard")]
@@ -524,8 +524,7 @@ where
     // output whose value is a canonical ZIP 318 denomination, which is exactly the shape of a
     // ZIP 318 migration transfer. Building it unpadded puts an ordinary turnstile-crossing
     // payment into that anonymity set rather than leaving it distinguishable by action count.
-    // The resulting dummy-output count is recorded below. `Step::ironwood_bundle_padding`
-    // reconstructs the builder's action target from that finished transaction shape.
+    // The returned balance holds the resulting forms, and the transaction builder builds them.
     //
     // The value is only known here when the sole output is a PAYMENT, i.e. `change_count == 0`;
     // an Ironwood change value is what this function is in the middle of solving for. That costs
@@ -540,8 +539,9 @@ where
             // The Orchard bundle must be exactly two actions, and from NU6.3 a spend and an output
             // no longer share one; a second Orchard change output would make three. Change in any
             // other pool adds a bundle no migration transfer carries. `Step::is_canonical_crossing`
-            // applies the identical bounds, and the two must agree or the builder's exact-balance
-            // check rejects the transaction.
+            // applies the identical bounds, and requires the forms that this predicate chooses. The
+            // wallet gives a step the expiry height of a migration transfer only if that method
+            // returns `true`.
             && change.orchard() <= 1
             && change.sapling() == 0
             && change.transparent() == 0
@@ -941,9 +941,8 @@ where
         }
     }
 
-    // Record the exact number of dummy outputs in each shielded bundle. This is transaction
-    // shape, rather than a builder policy; it can therefore be serialized in a proposal and
-    // reproduced by every construction path without re-running the fee model.
+    // The balance states the forms of the bundles, so that the code that builds the transaction
+    // does not derive them again.
     let final_change = OutputManifest {
         transparent: change
             .iter()
@@ -962,34 +961,9 @@ where
             .filter(|c| c.output_pool() == PoolType::IRONWOOD)
             .count(),
     };
-    let final_counts = shielded_counts(final_change)?;
-    let sapling_real_outputs = sapling.outputs().len() + final_change.sapling();
-    let sapling_dummy_outputs = final_counts
-        .sapling_outputs()
-        .checked_sub(sapling_real_outputs)
-        .expect("the Sapling action count includes every real output");
-    #[cfg(feature = "orchard")]
-    let orchard_dummy_outputs = final_counts
-        .orchard_actions()
-        .checked_sub(orchard.outputs().len() + final_change.orchard())
-        .expect("the Orchard action count includes every real output");
-    #[cfg(feature = "orchard")]
-    let ironwood_dummy_outputs = final_counts
-        .ironwood_actions()
-        .checked_sub(ironwood.outputs().len() + final_change.ironwood())
-        .expect("the Ironwood action count includes every real output");
+    let bundle_forms = forms_for_fee(ironwood_is_canonical_crossing(final_change));
 
-    TransactionBalance::new(change, fee)
-        .map(|balance| {
-            balance.with_dummy_outputs(DummyOutputCounts::new(
-                sapling_dummy_outputs,
-                #[cfg(feature = "orchard")]
-                orchard_dummy_outputs,
-                #[cfg(feature = "orchard")]
-                ironwood_dummy_outputs,
-            ))
-        })
-        .map_err(|_| overflow())
+    TransactionBalance::new(change, fee, bundle_forms).map_err(|_| overflow())
 }
 
 /// Returns whether an account that can receive change in `change_receivers` can receive

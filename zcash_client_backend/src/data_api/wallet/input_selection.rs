@@ -2982,8 +2982,10 @@ where
     let tr0_change = vec![];
 
     // The transaction produces no change, unless this is a transaction to a TEX address; in this
-    // case, the first transaction produces a single ephemeral change output.
-    let tr0_balance = TransactionBalance::new(tr0_change, tr0_fee)
+    // case, the first transaction produces a single ephemeral change output. `shielded_fee_counts`
+    // counted the bundles of the first transaction in their default forms. The second transaction
+    // has no shielded bundle, and the default forms require none.
+    let tr0_balance = TransactionBalance::new(tr0_change, tr0_fee, BundleForms::DEFAULT)
         .expect("the sum of an single-element vector of fee values cannot overflow");
 
     let payment = zip321::Payment::new(
@@ -3027,7 +3029,7 @@ where
             .zip(tr1_fee)
             .map(|(ephemeral_output_value, tr1_fee)| EphemeralStepConfig {
                 ephemeral_output_value,
-                tr1_balance: TransactionBalance::new(vec![], tr1_fee)
+                tr1_balance: TransactionBalance::new(vec![], tr1_fee, BundleForms::DEFAULT)
                     .expect("the sum of an empty vector of fee values cannot overflow"),
                 tr1_payments: vec![payment],
                 tr1_payment_pools: BTreeMap::from_iter([(0, PoolType::LEGACY_TRANSPARENT)]),
@@ -3485,7 +3487,8 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             }
         };
         let branch_id = consensus::BranchId::for_height(params, BlockHeight::from(target_height));
-        let counts = BundleForms::DEFAULT
+        let bundle_forms = BundleForms::DEFAULT;
+        let counts = bundle_forms
             .shielded_counts(branch_id, &contents)
             .map_err(|e| InputSelectorError::Change(ChangeError::UnsatisfiableForm(e)))?;
 
@@ -3540,7 +3543,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         })?;
         let mut payment_pools = BTreeMap::new();
         payment_pools.insert(0usize, destination_pool);
-        let final_balance = TransactionBalance::new(vec![], fee).map_err(|_| {
+        let final_balance = TransactionBalance::new(vec![], fee, bundle_forms).map_err(|_| {
             InputSelectorError::Selection(GreedyInputSelectorError::Balance(BalanceError::Overflow))
         })?;
 
@@ -6424,7 +6427,7 @@ mod greedy_selection_tests {
                     None,
                     None,
                     vec![],
-                    TransactionBalance::new(vec![], Zatoshis::ZERO).unwrap(),
+                    TransactionBalance::new(vec![], Zatoshis::ZERO, BundleForms::DEFAULT).unwrap(),
                     false,
                     #[cfg(feature = "orchard")]
                     false,

@@ -19,13 +19,12 @@ pub struct Proposal {
     pub steps: ::prost::alloc::vec::Vec<ProposalStep>,
     /// The confirmations policy under which the proposal was constructed. It is used to resolve the
     /// anchor for any step that spends no shielded notes (such a step defers the choice of anchor).
-    /// Proposals serialized by older versions omit this field; they are interpreted using the
-    /// default confirmations policy.
+    /// A proposal that omits this field is interpreted using the default confirmations policy.
     #[prost(message, optional, tag = "5")]
     pub confirmations_policy: ::core::option::Option<ConfirmationsPolicy>,
     /// The transaction version header explicitly requested when the proposal was constructed.
-    /// Proposals serialized by older versions, or constructed without an explicit version request,
-    /// omit this field; they are built at the version implied by the target height.
+    /// A proposal constructed without an explicit version request omits this field; it is built at
+    /// the version implied by the target height.
     #[prost(uint32, optional, tag = "6")]
     pub proposed_version: ::core::option::Option<u32>,
 }
@@ -137,20 +136,55 @@ pub struct TransactionBalance {
     /// The fee to be paid by the proposed transaction, in zatoshis.
     #[prost(uint64, tag = "2")]
     pub fee_required: u64,
-    /// The exact number of dummy outputs in each shielded bundle. Omitted by
-    /// proposals created before transaction shape was modelled explicitly.
-    #[prost(message, optional, tag = "3")]
-    pub dummy_outputs: ::core::option::Option<DummyOutputs>,
+    /// The forms of the shielded bundles that the fee was computed for. The
+    /// transaction must be built with these forms. Required.
+    #[prost(message, optional, tag = "4")]
+    pub bundle_forms: ::core::option::Option<BundleForms>,
 }
-/// Exact per-pool dummy-output counts for the proposed transaction.
+/// The form of each shielded bundle of a transaction. Every field is required.
+///
+/// A bundle has the spends and the outputs of the proposal, and the dummies and
+/// the flags that its form adds to them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct DummyOutputs {
+pub struct BundleForms {
+    /// The form of the Sapling bundle.
+    #[prost(message, optional, tag = "1")]
+    pub sapling: ::core::option::Option<SaplingBundleForm>,
+    /// The form of the Orchard bundle.
+    #[prost(message, optional, tag = "2")]
+    pub orchard: ::core::option::Option<ActionBundleForm>,
+    /// The form of the Ironwood bundle.
+    #[prost(message, optional, tag = "3")]
+    pub ironwood: ::core::option::Option<ActionBundleForm>,
+}
+/// The form of a Sapling bundle. A transaction has a Sapling bundle only if the
+/// proposal has a Sapling spend or output.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SaplingBundleForm {
+    /// The minimum number of spends, at most 255. Dummy spends fill the bundle up
+    /// to this number.
     #[prost(uint32, tag = "1")]
-    pub sapling: u32,
+    pub min_spends: u32,
+    /// The minimum number of outputs, at most 255. Dummy outputs fill the bundle
+    /// up to this number.
     #[prost(uint32, tag = "2")]
-    pub orchard: u32,
-    #[prost(uint32, tag = "3")]
-    pub ironwood: u32,
+    pub min_outputs: u32,
+}
+/// The form of an Orchard or an Ironwood bundle.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionBundleForm {
+    /// Whether the transaction has the bundle even if the proposal has no spend
+    /// and no output in its value pool.
+    #[prost(bool, tag = "1")]
+    pub bundle_required: bool,
+    /// The minimum number of actions, at most 255. If this field is absent, the
+    /// minimum is the default minimum of the Orchard protocol, which is 2.
+    #[prost(uint32, optional, tag = "2")]
+    pub pad_to_minimum: ::core::option::Option<u32>,
+    /// Whether the actions of the bundle can create notes: the value of the
+    /// `enableOutputs` flag of the bundle.
+    #[prost(bool, tag = "3")]
+    pub outputs_enabled: bool,
 }
 /// A proposed change or ephemeral output. If the transparent value pool is
 /// selected, the `memo` field must be null.
