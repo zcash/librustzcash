@@ -3804,6 +3804,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_wider_viewing_key_without_its_spending_key_makes_an_account_view_only() {
+        let (_file, mut wdb) = test_wallet_db();
+        let ts = test_seed(0);
+        let usk = UnifiedSpendingKey::from_seed(
+            &TEST_NETWORK,
+            &test_seed_bytes(&ts),
+            zip32::AccountId::ZERO,
+        )
+        .unwrap();
+        let (sapling, sapling_entry) = sapling_account("sapling", usk.sapling().unwrap());
+        let mut store = ::zewif::SecretStore::new();
+        store.add_sapling_key(sapling_entry);
+        let part = document_with(vec![sapling], store, vec![]);
+        let whole = document_with(
+            vec![ufvk_account("whole", &ts.ufvk)],
+            ::zewif::SecretStore::new(),
+            vec![],
+        );
+
+        let report = import_wallet(&mut wdb, &part, &mut DiscardSecrets).unwrap();
+        let account = report.imported_accounts[0].account_uuid;
+        assert_eq!(
+            purpose_of(&wdb, account),
+            AccountPurpose::Spending { derivation: None }
+        );
+
+        // The Sapling key is not enough for the wider account, in either order.
+        for doc in [&whole, &part] {
+            import_wallet(&mut wdb, doc, &mut DiscardSecrets).unwrap();
+            assert_eq!(purpose_of(&wdb, account), AccountPurpose::ViewOnly);
+        }
+    }
+
     /// Returns the key index, the receiver and the public key of each post-quantum
     /// address in a wallet.
     #[cfg(feature = "pq-transparent")]

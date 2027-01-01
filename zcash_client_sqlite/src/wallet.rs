@@ -633,7 +633,7 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
                 // FVK import over an existing account. The upgrade function
                 // validates that the new FVK strictly adds capability.
                 let account =
-                    upgrade_account_ufvk(conn, params, &existing_account, new_ufvk, &uivk)?;
+                    upgrade_account_ufvk(conn, params, &existing_account, kind, new_ufvk, &uivk)?;
                 // A new item can change the default diversifier index and the receivers of the
                 // default address.
                 record_default_address(
@@ -959,7 +959,6 @@ pub(crate) fn set_account_name(
 ///   keeps the one that the account has.
 /// - Does not change the account if `source` is view-only. Does not change a ZIP 48 account or a
 ///   policy account, which are always view-only.
-#[cfg(feature = "zewif")]
 pub(crate) fn make_account_spending(
     conn: &rusqlite::Transaction,
     account_uuid: AccountUuid,
@@ -978,8 +977,11 @@ pub(crate) fn make_account_spending(
     };
     let seed_fingerprint = derivation.map(|d| d.seed_fingerprint().to_bytes());
     let account_index = derivation.map(|d| u32::from(d.account_index()));
+    #[cfg(feature = "zcashd-compat")]
     let legacy_address_index =
         encode_legacy_account_index(derivation.and_then(|d| d.legacy_address_index()));
+    #[cfg(not(feature = "zcashd-compat"))]
+    let legacy_address_index: i64 = LEGACY_ADDRESS_INDEX_NULL;
 
     // The right-hand sides use the values that the row has before the update.
     conn.execute(
@@ -2880,15 +2882,83 @@ pub(crate) fn get_account_for_uivk<P: consensus::Parameters>(
     Ok(None)
 }
 
-/// Upgrades an existing account to store a full viewing key, updating the UIVK
-/// and IVK cache columns to reflect any newly-added items.
+/// Sets the source of an account after an import added items to its viewing key.
 ///
-/// Returns [`SqliteClientError::AccountCollision`] if the new UFVK does not
-/// strictly add capability over the existing account's key material.
+/// An application must have the spending keys of all outputs that an account can detect, or of
+/// none of them ([`zcash_client_backend::data_api::Account`]). The source of the import says which
+/// of the two applies to the wider viewing key.
+///
+/// Preconditions: the account has the viewing key that the caller imported.
+///
+/// Inputs:
+/// - `existing_account`: the account before the import.
+/// - `source`: the source that the caller supplied for the import.
+///
+/// Outputs: `Ok(())`, or the errors of [`make_account_spending`].
+///
+/// Side effects:
+/// - Does not change the source of an account that was [`AccountSource::Derived`]. The
+///   application has the seed, which gives every spending key of the account.
+/// - Otherwise, if `source` is view-only, makes the account view-only and removes its derivation.
+/// - Otherwise, those of [`make_account_spending`].
+fn set_source_after_upgrade(
+    conn: &rusqlite::Transaction,
+    existing_account: &Account,
+    source: &AccountSource,
+) -> Result<(), SqliteClientError> {
+    match (existing_account.source(), source) {
+        (AccountSource::Derived { .. }, _) => Ok(()),
+        (
+            AccountSource::Imported { .. },
+            AccountSource::Imported {
+                purpose: AccountPurpose::ViewOnly,
+                ..
+            },
+        ) => {
+            conn.execute(
+                "UPDATE accounts
+                 SET has_spend_key = 0,
+                     hd_seed_fingerprint = NULL,
+                     hd_account_index = NULL,
+                     zcashd_legacy_address_index = :legacy_address_index_null
+                 WHERE id = :account_id",
+                named_params![
+                    ":legacy_address_index_null": LEGACY_ADDRESS_INDEX_NULL,
+                    ":account_id": existing_account.internal_id().0,
+                ],
+            )?;
+            Ok(())
+        }
+        (AccountSource::Imported { .. }, _) => {
+            make_account_spending(conn, existing_account.id(), source).map(|_| ())
+        }
+    }
+}
+
+/// Adds items to the viewing key of an existing account.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `existing_account`: the account.
+/// - `source`: the source that the caller supplied for the import of `ufvk`.
+/// - `ufvk`: the new full viewing key.
+/// - `uivk`: the incoming viewing key derived from `ufvk`.
+///
+/// Outputs: the account after the change, or one of these errors:
+/// - [`SqliteClientError::AccountCollision`], if `ufvk` does not contain every item of the
+///   viewing key of the account, if it adds no item, if the account is a ZIP 48 account, or if
+///   another account has the derivation in `source`.
+/// - [`SqliteClientError::UnifiedEncoding`], if a key has no encoding.
+/// - [`SqliteClientError::DbError`], if a statement fails.
+///
+/// Side effects: updates the viewing keys of the account and the columns derived from them, and
+/// has the side effects of [`set_source_after_upgrade`].
 fn upgrade_account_ufvk<P: consensus::Parameters>(
-    conn: &rusqlite::Connection,
+    conn: &rusqlite::Transaction,
     params: &P,
     existing_account: &Account,
+    source: &AccountSource,
     ufvk: &UnifiedFullViewingKey,
     uivk: &UnifiedIncomingViewingKey,
 ) -> Result<Account, SqliteClientError> {
@@ -2937,6 +3007,8 @@ fn upgrade_account_ufvk<P: consensus::Parameters>(
     if rows_affected != 1 {
         return Err(SqliteClientError::AccountCollision(existing_account.id()));
     }
+
+    set_source_after_upgrade(conn, existing_account, source)?;
 
     // Reload and return the updated account.
     let mut stmt = conn.prepare_cached(
