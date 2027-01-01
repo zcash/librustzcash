@@ -4618,8 +4618,9 @@ pub trait WalletWrite:
     /// of cosigners, and the user has confirmed a backup of the policy. The wallet does not record
     /// these facts.
     ///
-    /// The network, the threshold and the ordered cosigners of a policy identify its policy
-    /// account. A policy without a defined child has no address to watch and no viewing key, so
+    /// The network, the threshold and the set of cosigners of a policy identify its policy
+    /// account. The order of the cosigners does not, because it has no effect on the addresses of
+    /// the policy. A policy without a defined child has no address to watch and no viewing key, so
     /// the caller must keep such a policy until it has a defined child.
     ///
     /// The [`WalletWrite`] trait documentation has more details about account creation and
@@ -4642,8 +4643,8 @@ pub trait WalletWrite:
     /// - the coin type of the network of `policy` is not the coin type of the network of the
     ///   wallet. Testnet and Regtest have the same coin type;
     /// - `policy` has no defined child;
-    /// - a policy account of the wallet stores a policy with the threshold and the ordered
-    ///   cosigners of `policy`. [`Self::extend_account_threshold_policy`] adds contributions to
+    /// - a policy account of the wallet stores a policy with the threshold and the cosigners of
+    ///   `policy`, in any order. [`Self::extend_account_threshold_policy`] adds contributions to
     ///   that account;
     /// - an account of the wallet stores the receiver of a defined child of `policy`;
     /// - the viewing key of the policy account has no encoding, because it is too long.
@@ -4678,7 +4679,8 @@ pub trait WalletWrite:
     /// Inputs:
     /// - `account`: the policy account.
     /// - `policy`: the stored policy of the account, with zero or more further
-    ///   contributions.
+    ///   contributions. Its cosigners are in the order of the stored policy, which
+    ///   [`WalletRead::get_account_threshold_policy`] returns.
     ///
     /// Outputs: `Ok(())`, or an error in these cases:
     /// - the account is unknown, or is not a policy account;

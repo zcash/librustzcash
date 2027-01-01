@@ -74,7 +74,7 @@ use crate::{
 ///   `policy` is not the coin type of the network of `params`.
 /// - [`SqliteClientError::ThresholdPolicyWithoutAddress`], if `policy` has no defined child.
 /// - [`SqliteClientError::AccountCollision`], if a policy account stores a policy with the
-///   threshold and the cosigners of `policy`.
+///   threshold and the cosigners of `policy`, in any order.
 /// - [`SqliteClientError::PqReceiverConflict`], if an account stores the receiver of a defined
 ///   child at another key index or for another account.
 /// - The errors of [`add_account`], and [`SqliteClientError::DbError`] if a
@@ -256,7 +256,10 @@ fn policy_viewing_key(
 }
 
 /// Returns the policy account that stores a policy with the threshold and the cosigners of
-/// `policy`, in the same order, or `None` if there is no such account.
+/// `policy`, in any order, or `None` if there is no such account.
+///
+/// The order of the cosigners has no effect on the receivers of a policy, because a threshold
+/// body sorts its keys.
 ///
 /// Preconditions: the network of `policy` is the network of the wallet.
 ///
@@ -282,8 +285,12 @@ fn account_for_policy(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for (account_id, account_uuid) in candidates {
+        // No cosigner occurs twice in a policy, so two lists of the same length have the same
+        // cosigners if one contains each cosigner of the other.
         let stored = stored_cosigners(conn, account_id)?;
-        if stored.iter().eq(policy.cosigners().iter().map(|c| c.id())) {
+        if stored.len() == policy.cosigners().len()
+            && stored.iter().all(|id| policy.cosigner(id).is_some())
+        {
             return Ok(Some(account_uuid));
         }
     }
@@ -684,7 +691,7 @@ mod tests {
             zip273::{
                 FullViewingKey, PqKeyIndex, receiver_output,
                 zip48::{
-                    MAX_COSIGNERS, MIN_COSIGNERS, WalletPolicy,
+                    CosignerId, MAX_COSIGNERS, MIN_COSIGNERS, WalletPolicy,
                     testing::{
                         KeyLists, MAX_GENERATED_KEYS, arb_key_lists, arb_wallet_policy, key_batch,
                     },
@@ -901,28 +908,56 @@ mod tests {
         assert_eq!(account.uivk(), exp_uivk);
     }
 
-    /// Returns the policy that has the threshold, the cosigners and the contributions of
-    /// `policy` on `network`.
-    fn on_network(policy: &WalletPolicy, network: NetworkType) -> WalletPolicy {
-        let ids = policy
+    /// Returns the cosigners of `policy`, in the order of the policy.
+    fn cosigner_ids(policy: &WalletPolicy) -> Vec<CosignerId> {
+        policy
             .cosigners()
             .iter()
             .map(|cosigner| *cosigner.id())
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    /// Returns the policy on `network` that has the threshold of `policy`, the cosigners `ids`,
+    /// and the contributions of `policy` at the children that `keep_child` accepts.
+    fn rebuilt(
+        policy: &WalletPolicy,
+        network: NetworkType,
+        ids: &[CosignerId],
+        keep_child: impl Fn(PqKeyIndex) -> bool,
+    ) -> WalletPolicy {
         let batches = policy
             .cosigners()
             .iter()
             .flat_map(|cosigner| {
                 let contributions = cosigner
                     .keys()
+                    .filter(|(child, _)| keep_child(*child))
                     .map(|(child, key)| (child, *key))
                     .collect::<Vec<_>>();
                 consecutive_batches(*cosigner.id(), contributions).unwrap()
             })
             .collect::<Vec<_>>();
-        WalletPolicy::new(network, policy.required(), &ids)
+        WalletPolicy::new(network, policy.required(), ids)
             .and_then(|policy| policy.extend(&batches))
             .unwrap()
+    }
+
+    /// Returns the policy that has the threshold, the cosigners and the contributions of
+    /// `policy` on `network`.
+    fn on_network(policy: &WalletPolicy, network: NetworkType) -> WalletPolicy {
+        rebuilt(policy, network, &cosigner_ids(policy), |_| true)
+    }
+
+    /// Generates a policy in three stages, and the cosigners of the policy in another order.
+    fn arb_policy_stages_and_other_order() -> impl Strategy<Value = (PolicyStages, Vec<CosignerId>)>
+    {
+        arb_policy_stages().prop_flat_map(|stages| {
+            let ids = cosigner_ids(&stages.first);
+            let other_order = Just(ids.clone())
+                .prop_shuffle()
+                .prop_filter("the order of the policy", move |order| *order != ids);
+            (Just(stages), other_order)
+        })
     }
 
     /// Returns each defined child of `policy` with the receiver of the policy at that child.
@@ -1480,6 +1515,45 @@ mod tests {
             );
             prop_assert_eq!(st.wallet().get_account_ids().unwrap(), exp_accounts);
             prop_assert_eq!(st.wallet().get_account_threshold_policy(exp_account).unwrap(), exp_policy);
+        }
+
+        #[test]
+        fn policy_of_an_existing_policy_account_is_refused_in_any_cosigner_order(
+            (stages, other_order) in arb_policy_stages_and_other_order(),
+            prior_block_hash in arb_block_hash(),
+        ) {
+            let mut st = setup();
+            let exp_account = try_import_policy(&mut st, &stages.first, prior_block_hash).unwrap();
+            let exp_policy = Some(stages.first.clone());
+            let exp_accounts = st.wallet().get_account_ids().unwrap();
+            let exp_policy_rows = policy_row_count(&st);
+            let network = stages.first.network();
+            // The stored policy defines only child 0. The first reordered policy has the same
+            // receiver there, and the second has no defined child in common with it.
+            let common_child = rebuilt(&stages.first, network, &other_order, |_| true);
+            let no_common_child = rebuilt(&stages.second, network, &other_order, |child| {
+                child == stages.higher_child
+            });
+            prop_assert_eq!(defined_receivers(&common_child), defined_receivers(&stages.first));
+            prop_assert_eq!(
+                no_common_child.address_indices().collect::<Vec<_>>(),
+                vec![stages.higher_child]
+            );
+
+            for reordered in [common_child, no_common_child] {
+                let result = try_import_policy(&mut st, &reordered, prior_block_hash);
+
+                assert_matches!(
+                    result,
+                    Err(SqliteClientError::AccountCollision(id)) if id == exp_account
+                );
+                prop_assert_eq!(st.wallet().get_account_ids().unwrap(), exp_accounts.clone());
+                prop_assert_eq!(policy_row_count(&st), exp_policy_rows);
+                prop_assert_eq!(
+                    st.wallet().get_account_threshold_policy(exp_account).unwrap(),
+                    exp_policy.clone()
+                );
+            }
         }
 
         #[test]
