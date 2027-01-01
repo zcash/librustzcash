@@ -461,21 +461,44 @@ pub(crate) fn seed_matches_derived_account<P: consensus::Parameters>(
     }
 }
 
-// Returns the highest used account index for a given seed.
-pub(crate) fn max_zip32_account_index(
+/// Returns whether `index` is the account index that `zcashd` uses for its legacy account, which
+/// is the greatest ZIP 32 account index.
+fn is_zcashd_legacy_account_index(index: zip32::AccountId) -> bool {
+    index.next().is_none()
+}
+
+/// Returns the ZIP 32 account index for a new account of the seed with fingerprint `seed_id`: one
+/// more than the greatest index that the wallet has for the seed, or zero if it has none.
+///
+/// This function disregards an account at the index that `zcashd` uses for its legacy account, and
+/// never returns that index.
+///
+/// Returns [`SqliteClientError::Zip32AccountIndexOutOfRange`] if no index is left to return, or if
+/// the database has an invalid index for the seed.
+pub(crate) fn next_zip32_account_index(
     conn: &rusqlite::Connection,
     seed_id: &SeedFingerprint,
-) -> Result<Option<zip32::AccountId>, SqliteClientError> {
-    conn.query_row_and_then(
-        "SELECT MAX(hd_account_index) FROM accounts WHERE hd_seed_fingerprint = :hd_seed",
-        [seed_id.to_bytes()],
-        |row| {
-            row.get::<_, Option<u32>>(0)?
-                .map(zip32::AccountId::try_from)
-                .transpose()
+) -> Result<zip32::AccountId, SqliteClientError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT hd_account_index FROM accounts WHERE hd_seed_fingerprint = :hd_seed",
+    )?;
+    let existing_indices = stmt
+        .query_and_then([seed_id.to_bytes()], |row| {
+            zip32::AccountId::try_from(row.get::<_, u32>(0)?)
                 .map_err(|_| SqliteClientError::Zip32AccountIndexOutOfRange)
-        },
-    )
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    existing_indices
+        .into_iter()
+        .filter(|index| !is_zcashd_legacy_account_index(*index))
+        .max()
+        .map_or(Some(zip32::AccountId::ZERO), |greatest| {
+            greatest
+                .next()
+                .filter(|index| !is_zcashd_legacy_account_index(*index))
+        })
+        .ok_or(SqliteClientError::Zip32AccountIndexOutOfRange)
 }
 
 pub(crate) fn add_account<P: consensus::Parameters>(

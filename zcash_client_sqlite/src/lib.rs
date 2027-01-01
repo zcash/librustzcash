@@ -2533,13 +2533,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                     "Seed must be between 32 and 252 bytes in length.".to_owned(),
                 )
             })?;
-        let zip32_account_index = wallet::max_zip32_account_index(self.conn.0, &seed_fingerprint)?
-            .map(|a| {
-                a.next()
-                    .ok_or(SqliteClientError::Zip32AccountIndexOutOfRange)
-            })
-            .transpose()?
-            .unwrap_or(zip32::AccountId::ZERO);
+        let zip32_account_index = wallet::next_zip32_account_index(self.conn.0, &seed_fingerprint)?;
 
         let usk =
             UnifiedSpendingKey::from_seed(&self.params, seed.expose_secret(), zip32_account_index)
@@ -5335,6 +5329,54 @@ mod tests {
         assert_matches!(
             second.0.source(),
             AccountSource::Derived { derivation, .. } if derivation.account_index() == zip32_index_2);
+    }
+
+    /// The ZIP 32 account index that `zcashd` uses for its legacy account.
+    const ZCASHD_LEGACY_INDEX: u32 = 0x7FFF_FFFF;
+
+    /// `create_account` chooses the index that it would choose if the wallet did not have the
+    /// `zcashd` legacy account.
+    #[test]
+    fn create_account_disregards_zcashd_legacy_account() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .build();
+        let birthday = AccountBirthday::from_sapling_activation(st.network(), BlockHash([0; 32]));
+        let seed = Secret::new(vec![0u8; 32]);
+        let legacy_index = zip32::AccountId::try_from(ZCASHD_LEGACY_INDEX).unwrap();
+        st.wallet_mut()
+            .import_account_hd("legacy", &seed, legacy_index, &birthday, None)
+            .unwrap();
+
+        for exp_index in [0, 1] {
+            let (account_id, _) = st
+                .wallet_mut()
+                .create_account("", &seed, &birthday, None)
+                .unwrap();
+
+            let account = st.wallet().get_account(account_id).unwrap().unwrap();
+            let derivation = account.source().key_derivation().unwrap();
+            assert_eq!(u32::from(derivation.account_index()), exp_index);
+        }
+    }
+
+    /// `create_account` returns an error if the only index after the indices in use is the index
+    /// of the `zcashd` legacy account.
+    #[test]
+    fn create_account_never_chooses_zcashd_legacy_index() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .build();
+        let birthday = AccountBirthday::from_sapling_activation(st.network(), BlockHash([0; 32]));
+        let seed = Secret::new(vec![0u8; 32]);
+        let last_index = zip32::AccountId::try_from(ZCASHD_LEGACY_INDEX - 1).unwrap();
+        st.wallet_mut()
+            .import_account_hd("last", &seed, last_index, &birthday, None)
+            .unwrap();
+
+        let result = st.wallet_mut().create_account("", &seed, &birthday, None);
+
+        assert_matches!(result, Err(SqliteClientError::Zip32AccountIndexOutOfRange));
     }
 
     fn check_collisions<C, DbT: WalletTest + WalletWrite, P: consensus::Parameters>(
