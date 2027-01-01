@@ -12,19 +12,20 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::fmt;
+use core::{fmt, ops::RangeInclusive};
 
 use blake2b_simd::Params;
 use nonempty::NonEmpty;
 use transparent::bundle::pq::{
-    Commitment, Format, PqKeyIndex, Scheme,
+    Commitment, Format, PqKeyIndex, Scheme, SpendBody,
     bonsai::{KeyMode, PublicKey},
     threshold::{MAX_KEYS, MIN_KEYS, ThresholdBody},
 };
+use zcash_address::unified::Zip273Receiver;
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zip32::{AccountId, fingerprint::SeedFingerprint};
 
-use super::KeyOrigin;
+use super::{KeyOrigin, spend_body_receiver};
 
 mod encoding;
 pub use encoding::{BatchExport, ExportError, PolicyExport, PolicyMismatch};
@@ -354,6 +355,29 @@ impl WalletPolicy {
             .filter(|index| self.cosigners.iter().all(|c| c.keys.contains_key(index)))
     }
 
+    /// Returns the first range of consecutive children at which every cosigner has a key.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the range from the lowest child of [`Self::address_indices`] to the last child
+    /// before the next gap, or `None` if the policy has an address at no child.
+    /// [`Self::export_range`] accepts the range.
+    ///
+    /// Side effects: None.
+    pub fn first_address_range(&self) -> Option<RangeInclusive<PqKeyIndex>> {
+        let mut children = self.address_indices();
+        let start = children.next()?;
+        let end = (start.to_u32()..)
+            .skip(1)
+            .zip(children)
+            .take_while(|(next, child)| *next == child.to_u32())
+            .last()
+            .map_or(start, |(_, child)| child);
+        Some(start..=end)
+    }
+
     /// Returns the threshold body of the address at key index `index`, or `None` if the
     /// policy defines no address there. The body holds the cosigners' keys at `index`,
     /// sorted as ZIP 48 requires.
@@ -375,6 +399,15 @@ impl WalletPolicy {
     /// defines no address there.
     pub fn commitment(&self, index: PqKeyIndex) -> Option<Commitment> {
         self.threshold_body(index).map(|body| body.commitment())
+    }
+
+    /// Returns the post-quantum P2SH receiver of the address at key index `index`, or `None`
+    /// if the policy defines no address there. The receiver is [`spend_body_receiver`] of
+    /// the [threshold body](Self::threshold_body) at `index`.
+    pub fn receiver(&self, index: PqKeyIndex) -> Option<Zip273Receiver> {
+        let threshold_body = self.threshold_body(index)?;
+        let body = SpendBody::Threshold(threshold_body);
+        Some(spend_body_receiver(&body))
     }
 
     /// Returns whether this policy has identical parameters and preserves every
@@ -730,7 +763,7 @@ mod tests {
     use nonempty::NonEmpty;
     use proptest::{collection, prelude::*};
     use transparent::bundle::pq::{
-        PqKeyIndex,
+        PqKeyIndex, SpendBody,
         bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey},
     };
 
@@ -739,7 +772,7 @@ mod tests {
 
     use super::{
         CosignerId, KeyBatch, KeyBatchError, MAX_COSIGNERS, MIN_COSIGNERS, PolicyError,
-        WalletPolicy,
+        WalletPolicy, spend_body_receiver,
         testing::{
             KeyLists, MAX_GENERATED_KEYS, arb_cosigner_id, arb_key_lists, arb_wallet_policy,
             key_batch,
@@ -1006,9 +1039,12 @@ mod tests {
             prop_assert_eq!(usize::try_from(count).unwrap(), exp_count);
             prop_assert_eq!(policy.threshold_body(key_index(count)), None);
             prop_assert_eq!(policy.commitment(key_index(count)), None);
+            prop_assert_eq!(policy.receiver(key_index(count)), None);
             for index in 0..count {
                 let body = policy.threshold_body(key_index(index)).unwrap();
                 prop_assert_eq!(policy.commitment(key_index(index)), Some(body.commitment()));
+                let exp_receiver = spend_body_receiver(&SpendBody::Threshold(body.clone()));
+                prop_assert_eq!(policy.receiver(key_index(index)), Some(exp_receiver));
                 prop_assert_eq!(body.required(), policy.required());
                 prop_assert!(body.has_sorted_keys());
                 let mut exp_keys = policy
@@ -1019,6 +1055,45 @@ mod tests {
                 exp_keys.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
                 prop_assert_eq!(body.keys(), &exp_keys[..]);
             }
+        }
+
+        #[test]
+        fn a_policy_whose_addresses_have_gaps_exports_the_first_range_of_addresses(
+            (lists, required) in arb_key_lists(MIN_COSIGNERS..=MAX_COSIGNERS, 1..=MAX_GENERATED_KEYS)
+                .prop_flat_map(|lists| {
+                    let cosigners = u8::try_from(lists.len()).unwrap();
+                    (Just(lists), 1..=cosigners)
+                }),
+            start in 0..MAX_GENERATED_KEYS,
+            gap in 1..MAX_GENERATED_KEYS,
+        ) {
+            let ids = lists.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            let shortest = lists.iter().map(|(_, keys)| keys.len()).min().unwrap();
+            let empty = WalletPolicy::new(NetworkType::Test, required, &ids).unwrap();
+            for first_len in 1..=shortest {
+                // Each cosigner has two ranges of keys, with `gap` children between them.
+                let second_start = start + first_len + gap;
+                let batches = lists
+                    .iter()
+                    .flat_map(|(id, keys)| {
+                        let (first, second) = keys[..shortest].split_at(first_len);
+                        let first = key_batch(*id, start, first);
+                        let second = (!second.is_empty())
+                            .then(|| key_batch(*id, second_start, second));
+                        [Some(first)].into_iter().chain([second]).flatten()
+                    })
+                    .collect::<Vec<_>>();
+                let policy = empty.extend(&batches).unwrap();
+                let exp_start = key_index(u32::try_from(start).unwrap());
+                let exp_end = key_index(u32::try_from(start + first_len - 1).unwrap());
+
+                let range = policy.first_address_range().unwrap();
+                let export = policy.export_range(range.clone(), |_| false).unwrap();
+
+                prop_assert_eq!(range, exp_start..=exp_end);
+                prop_assert_eq!(export.address_count(), first_len);
+            }
+            prop_assert_eq!(empty.first_address_range(), None);
         }
 
         #[test]

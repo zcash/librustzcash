@@ -418,6 +418,44 @@ impl ViewingKey {
         }
     }
 
+    /// Constructs the viewing key of an account from the full viewing key that the wallet stores
+    /// for the account.
+    ///
+    /// The wallet stores a threshold policy with an index mapping that authorizes no address for
+    /// a policy account, and for no other account. [`Self::full`] refuses such a key, so that an
+    /// import of a viewing key cannot add an account without its policy.
+    ///
+    /// Preconditions: `ufvk` comes from the `accounts` table, or the caller stores the policy of
+    /// `ufvk` for the account in the same transaction.
+    ///
+    /// Inputs:
+    /// - `ufvk`: the full viewing key of the account.
+    ///
+    /// Outputs: the viewing key. For any other key than the key of a policy account, the outputs
+    /// are those of [`Self::full`]. Returns [`SqliteClientError::UnsupportedViewingKey`] if
+    /// `zcash_keys` cannot derive the incoming viewing key of `ufvk`.
+    ///
+    /// Side effects: None.
+    pub(crate) fn stored(ufvk: UnifiedFullViewingKey) -> Result<Self, SqliteClientError> {
+        if is_monitoring_only_policy(&ufvk) {
+            let uivk = ufvk
+                .to_unified_incoming_viewing_key()
+                .map_err(SqliteClientError::UnsupportedViewingKey)?;
+            Ok(ViewingKey::Full {
+                ufvk: Box::new(ufvk),
+                uivk: Box::new(uivk),
+            })
+        } else {
+            Self::full(ufvk)
+        }
+    }
+
+    /// Returns whether this is the viewing key of a policy account. The wallet watches the
+    /// receivers of such a key, and issues no address for the key.
+    fn is_monitoring_only(&self) -> bool {
+        self.ufvk().is_some_and(is_monitoring_only_policy)
+    }
+
     fn ufvk(&self) -> Option<&UnifiedFullViewingKey> {
         match self {
             ViewingKey::Full { ufvk, .. } => Some(ufvk),
@@ -430,6 +468,17 @@ impl ViewingKey {
             ViewingKey::Full { uivk, .. } | ViewingKey::Incoming(uivk) => uivk.as_ref().clone(),
         }
     }
+}
+
+/// Returns whether a full viewing key holds the threshold policy of a [ZIP 48] Revision 1 wallet,
+/// with an index mapping that authorizes no address.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+fn is_monitoring_only_policy(ufvk: &UnifiedFullViewingKey) -> bool {
+    ufvk.zip273().is_some_and(|item| item.policy().is_some())
+        && ufvk
+            .zip273_index_mapping()
+            .is_some_and(|mapping| mapping.records().is_empty())
 }
 
 /// Serialized IVK items extracted from a [`UnifiedIncomingViewingKey`] for storage
@@ -571,6 +620,12 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
 
     // Check whether any IVK component collides with an existing account.
     if let Some(existing_account) = get_account_for_uivk(conn, params, &uivk)? {
+        // The policy of a policy account determines its viewing key and its receivers, so an
+        // import of another viewing key cannot change them.
+        #[cfg(feature = "transparent-inputs")]
+        if transparent::threshold_policy::is_policy_account(conn, existing_account.internal_id())? {
+            return Err(SqliteClientError::AccountCollision(existing_account.id()));
+        }
         // Upgrading the key leaves the account's scan start unchanged.
         check_birthday(existing_account.birthday())?;
         match (&viewing_key, existing_account.ufvk()) {
@@ -824,6 +879,12 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
             false,
         )?;
     };
+
+    // A policy account has no default address, and the caller stores the receivers of the policy
+    // at the key indices equal to their children.
+    if account.viewing_key.is_monitoring_only() {
+        return Ok(account);
+    }
 
     // Always derive the default Unified Address for the account. If the account's viewing
     // key has fewer components than the wallet supports (most likely due to this being an
@@ -1450,6 +1511,9 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
     };
 
     #[cfg(feature = "transparent-inputs")]
+    transparent::threshold_policy::check_issuance(conn, &account)?;
+
+    #[cfg(feature = "transparent-inputs")]
     if let Some(req) = pq_requirements(&account, request) {
         // `ReceiverRequirements::with_zip273` admits only an Orchard receiver beside a
         // post-quantum receiver. The wallet issues post-quantum-only addresses, so it rejects a
@@ -1837,7 +1901,14 @@ fn find_account_by_viewing_key<P: consensus::Parameters>(
 /// wallet does not check a request that requires a post-quantum P2SH receiver against the
 /// UIVK.
 ///
+/// Returns `None` for an account that stores the policy of a [ZIP 48] threshold wallet. The
+/// wallet issues no address of such an account, but it marks an address of the account as
+/// exposed when it observes a payment to the address. [ZIP 48] does not permit the wallet to
+/// give out an address because of such a payment.
+///
 /// Side effects: None.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
 pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -1846,6 +1917,10 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
 ) -> Result<Option<(UnifiedAddress, DiversifierIndex)>, SqliteClientError> {
     let account: Account =
         get_account(conn, params, account_uuid)?.ok_or(SqliteClientError::AccountUnknown)?;
+
+    if account.viewing_key.is_monitoring_only() {
+        return Ok(None);
+    }
 
     // The wallet issues post-quantum P2SH addresses from its stored receivers, which a signer
     // may have provisioned after the wallet imported the account's UIVK, so the wallet does not
@@ -2065,6 +2140,10 @@ pub(crate) fn get_last_generated_address<P: consensus::Parameters + zip315::Para
 ) -> Result<Option<Address>, SqliteClientError> {
     let account =
         get_account(conn, params, account_uuid)?.ok_or(SqliteClientError::AccountUnknown)?;
+    // An observed payment marks an address of a policy account as exposed.
+    if account.viewing_key.is_monitoring_only() {
+        return Ok(None);
+    }
     let uivk = account.uivk();
     let Some(epoch) = params.epoch(height) else {
         return Ok(None);
@@ -2523,7 +2602,7 @@ fn parse_account_row<P: consensus::Parameters>(
 
     let ufvk_str: Option<String> = row.get("ufvk")?;
     let viewing_key = if let Some(ufvk_str) = ufvk_str {
-        ViewingKey::full(
+        ViewingKey::stored(
             UnifiedFullViewingKey::decode(params, &ufvk_str).map_err(|e| {
                 SqliteClientError::CorruptedData(format!(
                     "Could not decode unified full viewing key for account {}: {}",
@@ -2614,8 +2693,12 @@ pub(crate) fn get_account_internal<P: Parameters>(
     rows.next().transpose()
 }
 
-/// Returns the account id corresponding to a given [`UnifiedFullViewingKey`],
-/// if any.
+/// Returns the account that the given [`UnifiedFullViewingKey`] identifies, if any.
+///
+/// A key that holds a threshold policy identifies the policy account that stores one of the
+/// receivers of the key. The range of children in the key and its index mapping do not matter, so
+/// a key that the wallet exported before an extension of the policy still identifies the account.
+/// Any other key identifies the account that [`get_account_for_uivk`] returns for its UIVK.
 pub(crate) fn get_account_for_ufvk<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -2624,6 +2707,16 @@ pub(crate) fn get_account_for_ufvk<P: consensus::Parameters>(
     let uivk = ufvk
         .to_unified_incoming_viewing_key()
         .map_err(SqliteClientError::UnsupportedViewingKey)?;
+
+    #[cfg(feature = "transparent-inputs")]
+    if ufvk.zip273().is_some_and(|item| item.policy().is_some())
+        && let Some(receivers) = uivk.zip273()
+        && let Some(account_id) =
+            transparent::threshold_policy::account_for_receivers(conn, receivers.receivers())?
+    {
+        return get_account_internal(conn, params, account_id);
+    }
+
     get_account_for_uivk(conn, params, &uivk)
 }
 
@@ -2838,6 +2931,50 @@ fn upgrade_account_uivk<P: consensus::Parameters>(
     stmt.query_row(named_params![":account_id": account_id.0], |row| {
         Ok(parse_account_row(row, params))
     })?
+}
+
+/// Replaces the viewing key of a policy account.
+///
+/// Preconditions: `ufvk` holds the policy that the policy tables store for the account after the
+/// caller's transaction.
+///
+/// Inputs:
+/// - `account_id`: the policy account.
+/// - `ufvk`: the new full viewing key. The function derives the incoming viewing key from it.
+///
+/// Outputs: `Ok(())`, or one of these errors:
+/// - [`SqliteClientError::UnsupportedViewingKey`], if `zcash_keys` cannot derive the incoming
+///   viewing key.
+/// - [`SqliteClientError::UnifiedEncoding`], if a key has no encoding, for example because it is
+///   too long.
+/// - [`SqliteClientError::AccountUnknown`], if the wallet has no such account.
+/// - [`SqliteClientError::DbError`], if the statement fails.
+///
+/// Side effects: updates the `ufvk` and `uivk` columns of the account. The other columns that
+/// depend on the viewing key hold no value for a policy account.
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn replace_policy_viewing_key<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    account_id: AccountRef,
+    ufvk: &UnifiedFullViewingKey,
+) -> Result<(), SqliteClientError> {
+    let uivk = ufvk
+        .to_unified_incoming_viewing_key()
+        .map_err(SqliteClientError::UnsupportedViewingKey)?;
+    let rows_updated = conn.execute(
+        "UPDATE accounts SET ufvk = :ufvk, uivk = :uivk WHERE id = :account_id",
+        named_params![
+            ":ufvk": ufvk.encode(params)?,
+            ":uivk": uivk.encode(params)?,
+            ":account_id": account_id.0,
+        ],
+    )?;
+    if rows_updated == 1 {
+        Ok(())
+    } else {
+        Err(SqliteClientError::AccountUnknown)
+    }
 }
 
 /// Returns the account id corresponding to a given [`SeedFingerprint`]

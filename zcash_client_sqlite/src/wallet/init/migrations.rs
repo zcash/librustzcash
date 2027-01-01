@@ -157,6 +157,7 @@ migration_modules!(
     orchard_shardtree,
     pq_address_history,
     pq_external_addresses,
+    threshold_policy_accounts,
     pq_spending_keys,
     pq_transparent_coins,
     pq_transparent_pool_code,
@@ -371,8 +372,9 @@ pub(super) fn all_migrations<
     //
     // zip48_cosigners (<- zip48_account_descriptors)
     // ironwood_birthday_tree_size (<- ivk_item_cache)
+    // threshold_policy_accounts (<- pq_spending_keys)
     // expose_default_addresses (<- zip48_cosigners, pq_transparent_pool_code,
-    //     sapling_ironwood_migration_tables)
+    //     sapling_ironwood_migration_tables, threshold_policy_accounts)
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
@@ -525,6 +527,7 @@ pub(super) fn all_migrations<
         Box::new(orchard_ironwood_migration_source_change::Migration),
         Box::new(sapling_ironwood_migration_tables::Migration),
         Box::new(pq_spending_keys::Migration),
+        Box::new(threshold_policy_accounts::Migration),
         Box::new(pq_transparent_pool_code::Migration),
         Box::new(expose_default_addresses::Migration {
             params: params.clone(),

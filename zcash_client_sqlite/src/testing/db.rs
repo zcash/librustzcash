@@ -66,7 +66,7 @@ use {
         address::TransparentReceiver,
         keys::{
             transparent::{NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits},
-            zip273::{self, PqKeyIndex},
+            zip273::{self, PqKeyIndex, zip48::WalletPolicy},
         },
     },
 };

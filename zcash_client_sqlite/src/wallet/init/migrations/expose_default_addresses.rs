@@ -28,7 +28,8 @@ use crate::{
 use crate::{GapLimits, wallet::transparent};
 
 use super::{
-    pq_transparent_pool_code, sapling_ironwood_migration_tables, zip48_cosigners,
+    pq_transparent_pool_code, sapling_ironwood_migration_tables, threshold_policy_accounts,
+    zip48_cosigners,
 };
 
 /// Records the default address and the transparent addresses of each account whose viewing key
@@ -40,6 +41,7 @@ pub const MIGRATION_ID: Uuid = Uuid::from_u128(0xa1a88df5_4c70_427d_bae2_6201149
 pub(super) const DEPENDENCIES: &[Uuid] = &[
     pq_transparent_pool_code::MIGRATION_ID,
     sapling_ironwood_migration_tables::MIGRATION_ID,
+    threshold_policy_accounts::MIGRATION_ID,
     zip48_cosigners::MIGRATION_ID,
 ];
 

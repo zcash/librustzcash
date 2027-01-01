@@ -170,7 +170,7 @@ use {
                 gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
                 window::Window,
             },
-            zip273::{self, PqKeyIndex},
+            zip273::{self, PqKeyIndex, zip48::WalletPolicy},
         },
     },
 };
@@ -1562,6 +1562,14 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters + zip315::Paramet
         wallet::zip48::get_cosigner(self.conn.borrow(), &self.params, account)
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn get_account_threshold_policy(
+        &self,
+        account: Self::AccountId,
+    ) -> Result<Option<WalletPolicy>, Self::Error> {
+        wallet::transparent::threshold_policy::get_policy(self.conn.borrow(), &self.params, account)
+    }
+
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         wallet::list_addresses(self.conn.borrow(), &self.params, account)
     }
@@ -2277,6 +2285,28 @@ impl<
         })
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn import_account_threshold_policy(
+        &mut self,
+        account_name: &str,
+        policy: &WalletPolicy,
+        birthday: &AccountBirthday,
+        key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| {
+            wdb.import_account_threshold_policy(account_name, policy, birthday, key_source)
+        })
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn extend_account_threshold_policy(
+        &mut self,
+        account: <Self as WalletRead>::AccountId,
+        policy: &WalletPolicy,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| wdb.extend_account_threshold_policy(account, policy))
+    }
+
     fn delete_account(
         &mut self,
         account_uuid: <Self as WalletRead>::AccountId,
@@ -2762,6 +2792,46 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
         )
     }
 
+    /// When importing inside [`WalletDb::transactionally`], propagate an import error to roll
+    /// back the enclosing transaction. If the import fails partway through and the closure
+    /// handles the error and returns `Ok`, the rows written before the failure can be
+    /// committed.
+    #[cfg(feature = "transparent-inputs")]
+    fn import_account_threshold_policy(
+        &mut self,
+        account_name: &str,
+        policy: &WalletPolicy,
+        birthday: &AccountBirthday,
+        key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        wallet::transparent::threshold_policy::import_account(
+            self.conn.0,
+            &self.params,
+            account_name,
+            policy,
+            birthday,
+            key_source,
+            &self.gap_limits,
+        )
+    }
+
+    /// When extending inside [`WalletDb::transactionally`], propagate an error to roll back
+    /// the enclosing transaction. If the update fails partway through and the closure handles
+    /// the error and returns `Ok`, the rows written before the failure can be committed.
+    #[cfg(feature = "transparent-inputs")]
+    fn extend_account_threshold_policy(
+        &mut self,
+        account: <Self as WalletRead>::AccountId,
+        policy: &WalletPolicy,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        wallet::transparent::threshold_policy::extend_account(
+            self.conn.0,
+            &self.params,
+            account,
+            policy,
+        )
+    }
+
     fn delete_account(
         &mut self,
         account_uuid: <Self as WalletRead>::AccountId,
@@ -2863,6 +2933,9 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
         request: UnifiedAddressRequest,
     ) -> Result<Option<UnifiedAddress>, <Self as WalletRead>::Error> {
         if let Some(account) = self.get_account(account)? {
+            #[cfg(feature = "transparent-inputs")]
+            wallet::transparent::threshold_policy::check_issuance(self.conn.0, &account)?;
+
             match account.uivk().address(diversifier_index, request) {
                 Ok(address) => {
                     let chain_tip_height = wallet::chain_tip_height(self.conn.borrow())?;
@@ -3205,6 +3278,11 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
         receivers: &[Zip273Receiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         let account_ref = wallet::get_account_ref(self.conn.0, account_id)?;
+        if wallet::transparent::threshold_policy::is_policy_account(self.conn.0, account_ref)? {
+            return Err(SqliteClientError::ReceiversOfThresholdPolicyAccount(
+                account_id,
+            ));
+        }
         wallet::transparent::pq::store_receivers(
             self.conn.0,
             &self.params,
