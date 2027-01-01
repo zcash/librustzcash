@@ -142,6 +142,13 @@ pub(crate) fn proposal_fee_is_fixed_at_its_target_height_across_fee_reduction<
     )
 }
 
+pub(crate) fn priority_fee_rule_pays_a_multiple_of_the_standard_fee<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::priority_fee_rule_pays_a_multiple_of_the_standard_fee::<T>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
 pub(crate) fn dust_threshold_follows_marginal_fee_at_target_height<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::dust_threshold_follows_marginal_fee_at_target_height::<T, _>(
         TestDbFactory::default(),

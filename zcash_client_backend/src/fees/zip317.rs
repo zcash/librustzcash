@@ -76,11 +76,13 @@ impl Zip317FeeRule for StandardFeeRule {
         params: &P,
         target_height: TargetHeight,
     ) -> Zatoshis {
-        prim_zip317::marginal_fee(params, target_height.into())
+        let rule = self.zip317_rule();
+        Zip317FeeRule::marginal_fee(&rule, params, target_height)
     }
 
     fn grace_actions(&self) -> usize {
-        prim_zip317::FeeRule::standard().grace_actions()
+        let rule = self.zip317_rule();
+        Zip317FeeRule::grace_actions(&rule)
     }
 }
 

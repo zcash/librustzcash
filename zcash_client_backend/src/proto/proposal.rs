@@ -256,6 +256,8 @@ pub enum FeeRule {
     /// ZIP 317: MAX(10000, 5000 * logical_actions) ZAT, or
     /// MAX(2000, 1000 * logical_actions) ZAT once the ZIP 2009 fee reduction is in effect
     Zip317 = 3,
+    /// ZIP 317 priority: 10 times the fee of the Zip317 rule
+    Zip317Priority = 4,
 }
 impl FeeRule {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -268,6 +270,7 @@ impl FeeRule {
             Self::PreZip313 => "PreZip313",
             Self::Zip313 => "Zip313",
             Self::Zip317 => "Zip317",
+            Self::Zip317Priority => "Zip317Priority",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -277,6 +280,7 @@ impl FeeRule {
             "PreZip313" => Some(Self::PreZip313),
             "Zip313" => Some(Self::Zip313),
             "Zip317" => Some(Self::Zip317),
+            "Zip317Priority" => Some(Self::Zip317Priority),
             _ => None,
         }
     }

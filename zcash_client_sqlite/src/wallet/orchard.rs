@@ -986,6 +986,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn priority_fee_rule_pays_a_multiple_of_the_standard_fee() {
+        testing::pool::priority_fee_rule_pays_a_multiple_of_the_standard_fee::<OrchardPoolTester>()
+    }
+
+    #[test]
     fn dust_threshold_follows_marginal_fee_at_target_height() {
         testing::pool::dust_threshold_follows_marginal_fee_at_target_height::<OrchardPoolTester>()
     }
