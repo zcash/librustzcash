@@ -22,7 +22,9 @@
 //!    all others are imported from their viewing keys, as spending accounts when
 //!    corresponding spending material was delivered to the sink and as view-only
 //!    accounts otherwise. Account birthdays are constructed from the tree-state
-//!    frontiers carried by the document where present.
+//!    frontiers carried by the document where present. If the wallet already has an
+//!    account with the viewing key of an account of the document, the import uses the
+//!    account of the wallet and does not create another one.
 //! 4. Registers standalone transparent keys: each transparent spending key in the
 //!    secret store whose pay-to-public-key-hash address appears under an imported
 //!    account is registered with that account (its secret half having already been
@@ -39,8 +41,20 @@
 //! The database must already have been initialized with
 //! [`crate::wallet::init::WalletMigrator`] before calling [`import_wallet`].
 //!
+//! # Repeated imports
+//!
+//! An application can import a document into a wallet that already has some or all
+//! of its accounts, for example to import a later export of the same wallet, or to
+//! deliver the secrets again to a [`SecretSink`] that did not store all of them.
+//! The import then adds the accounts, addresses and transactions that the wallet
+//! lacks. The [`ZewifImportReport`] lists the accounts that the wallet already had
+//! in [`ZewifImportReport::known_accounts`].
+//!
 //! # Limitations
 //!
+//! * The import does not change the name, the birthday or the [`AccountPurpose`] of
+//!   an account that the wallet already has. In particular, a view-only account
+//!   stays view-only if the import delivers its spending key to the sink.
 //! * Sprout accounts and Sprout spending keys are not representable in the wallet
 //!   database. Sprout spending keys are still delivered to the [`SecretSink`];
 //!   Sprout accounts are skipped and recorded in the [`ZewifImportReport`].
@@ -58,10 +72,7 @@
 //! * Encrypted secret stores must be decrypted by the caller (using the `zewif`
 //!   crate's decryption support) before import.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    fmt,
-};
+use std::{collections::HashMap, fmt};
 
 use bech32::primitives::decode::CheckedHrpstring;
 use bip0039::{
@@ -79,10 +90,7 @@ use zcash_client_backend::{
 };
 use zcash_keys::{
     encoding::AddressCodec,
-    keys::{
-        UnifiedFullViewingKey, UnifiedSpendingKey,
-        transparent::{Key, TransparentKeyScope},
-    },
+    keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::Key},
 };
 use zcash_primitives::{block::BlockHash, transaction::Transaction};
 use zcash_protocol::{
@@ -94,7 +102,12 @@ use zip32::fingerprint::SeedFingerprint;
 
 use ::transparent::address::TransparentAddress;
 
-use crate::{AccountUuid, WalletDb, error::SqliteClientError, util::Clock};
+use crate::{
+    AccountUuid, WalletDb,
+    error::SqliteClientError,
+    util::Clock,
+    wallet::transparent::{HeightsByIndex, first_use_heights},
+};
 use ::zewif::MnemonicLanguage as L;
 use incrementalmerkletree::frontier::Frontier;
 use zcash_script::script::{Code, Redeem};
@@ -486,6 +499,16 @@ pub struct ImportedAccount {
     pub birthday_basis: BirthdayBasis,
 }
 
+/// An account of the document that the wallet already had before the import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownAccount {
+    /// The name of the account in the document. The account can have a different
+    /// name in the wallet.
+    pub name: String,
+    /// The identifier of the account in the wallet database.
+    pub account_uuid: AccountUuid,
+}
+
 /// An account that could not be imported.
 #[derive(Debug, Clone)]
 pub struct SkippedAccount {
@@ -521,8 +544,13 @@ pub struct SkippedTransparentKey {
 /// A summary of the effects of a ZeWIF document import.
 #[derive(Debug, Clone, Default)]
 pub struct ZewifImportReport {
-    /// The accounts that were imported, in document order.
+    /// The accounts that were imported, in document order. Each of them is a new
+    /// account of the wallet, or an account to whose viewing key the import added
+    /// an item.
     pub imported_accounts: Vec<ImportedAccount>,
+    /// The accounts that the wallet already had with every item of their viewing
+    /// keys, in document order.
+    pub known_accounts: Vec<KnownAccount>,
     /// The accounts that could not be imported.
     pub skipped_accounts: Vec<SkippedAccount>,
     /// The number of standalone transparent spending keys registered with
@@ -993,8 +1021,9 @@ where
         // exposed before any of the document's data was applied. Account import
         // exposes each account's default address, which sits at whatever child
         // index the account's default unified address diversifier selects and is
-        // no evidence that the indices below it were ever handed out; only the
-        // exposures the document itself accounts for may be used to infer that.
+        // no evidence that the indices below it were ever handed out. Only the
+        // exposures that the document accounts for, and payments in mined
+        // transactions, may be used to infer that.
         let pre_existing_exposures = exposed_receivers(wdb, &accounts)?;
 
         // Storing transactions requires a view of the chain tip, which account
@@ -1003,7 +1032,7 @@ where
         // exist at or below the maximum of its export height and their recorded
         // mined heights, clamped to the wallet birthday so that scanning is
         // never requested below it.
-        if !report.imported_accounts.is_empty()
+        if !(report.imported_accounts.is_empty() && report.known_accounts.is_empty())
             && wdb
                 .chain_height()
                 .map_err(ZewifImportError::Wallet)?
@@ -1032,12 +1061,14 @@ where
         // that the wallet's exposure state already reflects every address the
         // document's transactions reveal to have been used on-chain.
         import_transactions(wdb, &params, document, &mut report)?;
+        let first_uses = first_use_heights(wdb.conn.0).map_err(ZewifImportError::Wallet)?;
         mark_addresses_exposed(
             wdb,
             &params,
             &taddrs,
             &accounts,
             &pre_existing_exposures,
+            first_uses,
             &mut report,
         )?;
 
@@ -1231,28 +1262,33 @@ where
 /// can be marked; unrecognized addresses are counted in the report.
 ///
 /// An address recorded without an exposure height is treated as exposed if
-/// either of the following holds:
+/// one of the following holds:
 ///
 /// - The wallet already considers it exposed. [`import_transactions`] runs
 ///   first, so any address involved in one of the document's transactions has
 ///   by this point been marked exposed at its true mined height; this covers
 ///   both receive addresses and wallet-owned change addresses.
+/// - A mined transaction in the wallet pays it, or pays a shielded receiver of
+///   the unified address at the same index. The wallet can have this transaction
+///   from the document or from an earlier scan.
 /// - An address at a higher child index under the same account and key scope is
-///   exposed by the document. Transparent addresses are handed out in child
-///   index order, so an exposure at a higher index implies that every lower
-///   index was handed out before it; treating the lower indices as unexposed
-///   would strand them inside the gap window. Such an address is marked exposed
-///   at the lowest height at which any higher index is known to have been
-///   exposed, which is an upper bound on its own exposure height.
+///   exposed by the document, or a mined transaction in the wallet pays such an
+///   address as above. Transparent addresses are handed out in child index
+///   order, so an exposure at a higher index implies that every lower index was
+///   handed out before it; treating the lower indices as unexposed would strand
+///   them inside the gap window. Such an address is marked exposed at the lowest
+///   of the heights that the document and these payments give for the higher
+///   indices, which is an upper bound on its own exposure height.
 ///
-/// Only the exposures the document accounts for — those it records directly and
-/// those its transactions reveal — imply exposure of the indices below them.
 /// `pre_existing_exposures` names the receivers the wallet had already exposed
-/// on its own before the document was applied (in particular each imported
-/// account's default address, which sits at whatever child index its default
-/// unified address diversifier selects), and those are excluded.
+/// before the document was applied, in particular each account's default
+/// address, which sits at whatever child index its default unified address
+/// diversifier selects. Such an exposure alone does not imply the exposure of
+/// the indices below it. `first_uses` is the result of [`first_use_heights`]. Its
+/// indices imply the exposure of the indices below them, even if
+/// `pre_existing_exposures` contains their addresses.
 ///
-/// A recognized address that satisfies neither condition is a keypool reserve
+/// A recognized address that satisfies none of these conditions is a keypool reserve
 /// that was never handed out, and is left unexposed so that it does not consume
 /// the transparent gap limit.
 fn mark_addresses_exposed<DbT, P, S>(
@@ -1261,6 +1297,7 @@ fn mark_addresses_exposed<DbT, P, S>(
     taddrs: &TransparentAddressRecords,
     accounts: &std::collections::HashSet<AccountUuid>,
     pre_existing_exposures: &std::collections::HashSet<TransparentAddress>,
+    first_uses: HeightsByIndex,
     report: &mut ZewifImportReport,
 ) -> Result<(), ZewifImportError<S>>
 where
@@ -1288,19 +1325,12 @@ where
         );
     }
 
-    // The heights at which the document accounts for addresses having been
-    // exposed, keyed by the account and key scope they were derived under and
-    // ordered by child index, so that the exposures above a given index can be
-    // found.
-    let mut exposed_indices: HashMap<
-        (AccountUuid, TransparentKeyScope),
-        BTreeMap<u32, BlockHeight>,
-    > = HashMap::new();
+    // The heights at which addresses were exposed, without the pre-existing
+    // exposures of addresses that no mined transaction pays. They are ordered by
+    // child index, so that the exposures above a given index can be found.
+    let mut exposed_indices = first_uses;
     fn note_exposure(
-        exposed_indices: &mut HashMap<
-            (AccountUuid, TransparentKeyScope),
-            BTreeMap<u32, BlockHeight>,
-        >,
+        exposed_indices: &mut HeightsByIndex,
         account_uuid: AccountUuid,
         meta: &TransparentAddressMetadata,
         height: BlockHeight,
@@ -1317,8 +1347,8 @@ where
 
     // The addresses the wallet considers exposed. `import_transactions` has
     // already run, so this includes every address observed in one of the
-    // document's transactions, marked at its true mined height; those, but not
-    // the exposures that predate the import, imply exposure below them.
+    // document's transactions, marked at its true mined height. An exposure that
+    // predates the import implies exposure below it only if it is in `first_uses`.
     let already_exposed: std::collections::HashSet<TransparentAddress> = known
         .iter()
         .filter_map(|(taddr, (account_uuid, meta))| match meta.exposure() {
@@ -1353,8 +1383,8 @@ where
     }
 
     // An address with no recorded exposure height is exposed only if the wallet
-    // already considers it so, or if an address at a higher child index under
-    // the same account and key scope is exposed.
+    // already considers it so, if a mined transaction pays it, or if an address at
+    // a higher child index under the same account and key scope is exposed.
     for taddr in unheighted {
         if already_exposed.contains(&taddr) {
             continue;
@@ -1366,7 +1396,7 @@ where
             .and_then(|(scope, index)| {
                 exposed_indices
                     .get(&(*account_uuid, scope))?
-                    .range((index.index() + 1)..)
+                    .range(index.index()..)
                     .map(|(_, height)| *height)
                     .min()
             });
@@ -1484,6 +1514,12 @@ where
             });
         }
 
+        // The wallet can have learned after the export of the document that the
+        // transaction was mined, or that it was mined at another height.
+        let mined_height = wdb
+            .get_tx_height(recorded_txid)
+            .map_err(ZewifImportError::Wallet)?
+            .or(mined_height);
         decrypt_and_store_transaction(params, wdb, &parsed, mined_height)
             .map_err(ZewifImportError::Wallet)?;
 
@@ -1546,7 +1582,7 @@ where
         _ => None,
     };
 
-    let account_uuid = if let Some((seed, source)) = hd_derivation {
+    let account_in_wallet = if let Some((seed, source)) = hd_derivation {
         // Re-derive the account from its seed, preserving the recorded ZIP 32
         // account index.
         let account_index = derived_account_index(account.name(), source)?;
@@ -1557,10 +1593,22 @@ where
         if let ::zewif::AccountViewingKey::Ufvk(ufvk) = account.viewing_key() {
             verify_hd_derivation(params, account.name(), ufvk, seed, account_index)?;
         }
-        let (imported, _usk) = wdb
-            .import_account_hd(account.name(), seed, account_index, &birthday, key_source)
-            .map_err(ZewifImportError::Wallet)?;
-        imported.id()
+        // `import_account_hd` reports a failure of the derivation.
+        let derived =
+            UnifiedSpendingKey::from_seed(params, seed.expose_secret(), account_index).ok();
+        let known = derived
+            .map(|usk| find_known_account(wdb, &usk.to_unified_full_viewing_key(), report))
+            .transpose()?
+            .flatten();
+        match known {
+            Some(account_uuid) => WalletAccount::Known(account_uuid),
+            None => {
+                let (imported, _usk) = wdb
+                    .import_account_hd(account.name(), seed, account_index, &birthday, key_source)
+                    .map_err(ZewifImportError::Wallet)?;
+                WalletAccount::Imported(imported.id())
+            }
+        }
     } else {
         match account.viewing_key() {
             ::zewif::AccountViewingKey::Ufvk(ufvk) => {
@@ -1571,15 +1619,26 @@ where
                             message: e.to_string(),
                         }
                     })?;
-                let purpose = account_purpose(
-                    account,
-                    available.unified_fvks.iter().any(|s| s == ufvk.encoding()),
-                    derived_source,
-                )?;
-                let imported = wdb
-                    .import_account_ufvk(account.name(), &decoded, &birthday, purpose, key_source)
-                    .map_err(ZewifImportError::Wallet)?;
-                imported.id()
+                match find_known_account(wdb, &decoded, report)? {
+                    Some(account_uuid) => WalletAccount::Known(account_uuid),
+                    None => {
+                        let purpose = account_purpose(
+                            account,
+                            available.unified_fvks.iter().any(|s| s == ufvk.encoding()),
+                            derived_source,
+                        )?;
+                        let imported = wdb
+                            .import_account_ufvk(
+                                account.name(),
+                                &decoded,
+                                &birthday,
+                                purpose,
+                                key_source,
+                            )
+                            .map_err(ZewifImportError::Wallet)?;
+                        WalletAccount::Imported(imported.id())
+                    }
+                }
             }
             ::zewif::AccountViewingKey::SaplingExtFvk(efvk) => {
                 let decoded = zcash_keys::encoding::decode_extended_full_viewing_key(
@@ -1596,15 +1655,26 @@ where
                     account_name: account.name().to_owned(),
                     message: e.to_string(),
                 })?;
-                let purpose = account_purpose(
-                    account,
-                    available.sapling_fvks.iter().any(|s| s == efvk.encoding()),
-                    derived_source,
-                )?;
-                let imported = wdb
-                    .import_account_ufvk(account.name(), &ufvk, &birthday, purpose, key_source)
-                    .map_err(ZewifImportError::Wallet)?;
-                imported.id()
+                match find_known_account(wdb, &ufvk, report)? {
+                    Some(account_uuid) => WalletAccount::Known(account_uuid),
+                    None => {
+                        let purpose = account_purpose(
+                            account,
+                            available.sapling_fvks.iter().any(|s| s == efvk.encoding()),
+                            derived_source,
+                        )?;
+                        let imported = wdb
+                            .import_account_ufvk(
+                                account.name(),
+                                &ufvk,
+                                &birthday,
+                                purpose,
+                                key_source,
+                            )
+                            .map_err(ZewifImportError::Wallet)?;
+                        WalletAccount::Imported(imported.id())
+                    }
+                }
             }
             ::zewif::AccountViewingKey::SproutViewingKey(_) => {
                 report.skipped_accounts.push(SkippedAccount {
@@ -1623,6 +1693,24 @@ where
                 });
                 return Ok(());
             }
+        }
+    };
+
+    let account_uuid = match account_in_wallet {
+        WalletAccount::Imported(account_uuid) => {
+            report.imported_accounts.push(ImportedAccount {
+                name: account.name().to_owned(),
+                account_uuid,
+                birthday_basis,
+            });
+            account_uuid
+        }
+        WalletAccount::Known(account_uuid) => {
+            report.known_accounts.push(KnownAccount {
+                name: account.name().to_owned(),
+                account_uuid,
+            });
+            account_uuid
         }
     };
 
@@ -1650,12 +1738,55 @@ where
         }
     }
 
-    report.imported_accounts.push(ImportedAccount {
-        name: account.name().to_owned(),
-        account_uuid,
-        birthday_basis,
-    });
     Ok(())
+}
+
+/// The account of the wallet that corresponds to an account of the document.
+enum WalletAccount {
+    /// The import created the account, or added an item to its viewing key.
+    Imported(AccountUuid),
+    /// The wallet already had the account with every item of its viewing key.
+    Known(AccountUuid),
+}
+
+/// Returns the account that the wallet had before the import and whose viewing
+/// key contains every item of a viewing key of the document.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `wdb`: the wallet database.
+/// - `ufvk`: the viewing key of an account of the document.
+/// - `report`: the report of the accounts that the import has processed so far.
+///
+/// Outputs:
+/// - The identifier of the account.
+/// - `None` if the wallet has no such account. This includes an account that has
+///   only a part of the items of `ufvk`.
+/// - `None` if `report` already lists the account. Two accounts of the document
+///   then have the same viewing key, and the wallet database refuses the second
+///   one.
+/// - [`ZewifImportError::Wallet`] if the wallet database cannot be read, or if the
+///   items of `ufvk` belong to more than one account.
+///
+/// Side effects: None.
+fn find_known_account<DbT, S>(
+    wdb: &DbT,
+    ufvk: &UnifiedFullViewingKey,
+    report: &ZewifImportReport,
+) -> Result<Option<AccountUuid>, ZewifImportError<S>>
+where
+    DbT: WalletRead<AccountId = AccountUuid, Error = SqliteClientError>,
+{
+    let imported = report.imported_accounts.iter().map(|a| a.account_uuid);
+    let known = report.known_accounts.iter().map(|a| a.account_uuid);
+    let processed: Vec<AccountUuid> = imported.chain(known).collect();
+    Ok(wdb
+        .get_account_for_ufvk(ufvk)
+        .map_err(ZewifImportError::Wallet)?
+        .filter(|account| account.ufvk().is_some_and(|held| held.subsumes_ufvk(ufvk)))
+        .map(|account| account.id())
+        .filter(|account_uuid| !processed.contains(account_uuid)))
 }
 
 /// Determines the [`AccountPurpose`] with which to import a viewing key,
@@ -1756,7 +1887,7 @@ mod tests {
     use std::collections::BTreeMap;
     use tempfile::NamedTempFile;
     use zcash_client_backend::{
-        data_api::{AccountPurpose, AccountSource, WalletRead},
+        data_api::{AccountPurpose, AccountSource, TransactionStatus, WalletRead},
         wallet::Exposure,
     };
     use zcash_keys::{
@@ -3020,6 +3151,348 @@ mod tests {
             .expect("transaction was stored");
         assert_eq!(stored.txid(), txid);
         assert_eq!(stored.expiry_height(), consensus::BlockHeight::from(0));
+    }
+
+    /// Returns every row of every table of the wallet database, by table name.
+    fn database_contents(conn: &rusqlite::Connection) -> BTreeMap<String, Vec<String>> {
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        tables
+            .into_iter()
+            .map(|table| {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+                let columns = stmt.column_count();
+                let mut rows: Vec<String> = stmt
+                    .query_map([], |row| {
+                        (0..columns)
+                            .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                            .collect::<Result<Vec<_>, _>>()
+                            .map(|values| format!("{values:?}"))
+                    })
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                rows.sort();
+                (table, rows)
+            })
+            .collect()
+    }
+
+    /// Returns an account of the document that contains `ufvk` and no derivation.
+    fn ufvk_account(name: &str, ufvk: &UnifiedFullViewingKey) -> ::zewif::Account {
+        let mut account = ::zewif::Account::new(::zewif::AccountViewingKey::Ufvk(
+            ::zewif::UnifiedFullViewingKey::new(ufvk.encode(&TEST_NETWORK).unwrap()),
+        ));
+        account.set_name(name);
+        account.set_birthday_height(::zewif::BlockHeight::from(2_600_000));
+        account
+    }
+
+    /// Returns the secret store entry and the address of a standalone
+    /// transparent key.
+    fn standalone_key(secret: [u8; 32]) -> (::zewif::TransparentKeyEntry, TransparentAddress) {
+        let secret_key = secp256k1::SecretKey::from_secret_bytes(secret).unwrap();
+        let pubkey = secret_key.public_key();
+        let wif = Key::new(secret_key, true).encode_base58(NetworkType::Test);
+        let entry = TransparentKeyEntry::new(
+            TransparentPubKey::from_bytes(pubkey.serialize().to_vec()).unwrap(),
+            TransparentSpendingKey::new(wif.expose_secret().to_owned()),
+        );
+        (entry, TransparentAddress::from_pubkey(&pubkey))
+    }
+
+    /// Returns a document with the given accounts, secrets and transactions.
+    fn document_with(
+        accounts: Vec<::zewif::Account>,
+        store: ::zewif::SecretStore,
+        transactions: Vec<::zewif::Transaction>,
+    ) -> ::zewif::Zewif {
+        let (mut doc, mut wallet) = document(::zewif::Network::Testnet);
+        for account in accounts {
+            wallet.add_account(account);
+        }
+        doc.add_wallet(wallet);
+        doc.set_secrets(::zewif::Secrets::Plain(store));
+        for tx in transactions {
+            doc.add_transaction(tx.txid(), tx);
+        }
+        doc
+    }
+
+    proptest! {
+        // Each case creates a wallet database.
+        #![proptest_config(ProptestConfig::with_cases(8))]
+
+        /// The document has a seed-derived account, an account with only a viewing
+        /// key, a standalone address, a multisig script, and a transaction that pays
+        /// the standalone address.
+        #[test]
+        fn a_repeated_import_changes_nothing(
+            secret in uniform32(1u8..0xFF),
+            value in 1_000u64..1_000_000,
+            exposed in any::<bool>(),
+            mined in any::<bool>(),
+        ) {
+            let (_file, mut wdb) = test_wallet_db();
+            let ts = test_seed(0);
+            let (entry, address) = standalone_key(secret);
+            let (redeem_script, script_address) = {
+                let pubkey = entry.pubkey().as_slice();
+                // OP_1 <pubkey> OP_1 OP_CHECKMULTISIG
+                let script = [&[0x51, 0x21][..], pubkey, &[0x51, 0xae]].concat();
+                let hash = ::transparent::util::hash160::hash(&script);
+                (script, TransparentAddress::ScriptHash(hash))
+            };
+            let mut store = ::zewif::SecretStore::new();
+            store.add_seed(seed_entry(&ts));
+            store.add_transparent_key(entry);
+
+            let mut derived = hd_account(&ts, ts.fingerprint_encoding.clone(), 0);
+            let mut standalone = ::zewif::Address::new(::zewif::ProtocolAddress::Transparent(
+                ::zewif::transparent::Address::new(address.encode(&TEST_NETWORK)),
+            ));
+            if exposed {
+                standalone.set_exposed_at_height(::zewif::BlockHeight::from(2_600_050));
+            }
+            derived.add_address(standalone);
+            let mut multisig =
+                ::zewif::transparent::Address::new(script_address.encode(&TEST_NETWORK));
+            multisig.set_redeem_script(::zewif::Script::from(::zewif::Data::from_bytes(&redeem_script)));
+            derived.add_address(::zewif::Address::new(
+                ::zewif::ProtocolAddress::Transparent(multisig),
+            ));
+
+            let height = 2_600_100;
+            let (txid, raw) = testnet_transparent_tx(&[(&address, value)], height);
+            let tx = if mined {
+                raw_zewif_tx(txid, &raw, height)
+            } else {
+                let mut tx = ::zewif::Transaction::new(::zewif::TxId::from_bytes(*txid.as_ref()));
+                tx.set_tx_data(::zewif::TransactionData::Raw(::zewif::RawTxData::new(
+                    ::zewif::Data::from_bytes(&raw),
+                )));
+                tx.set_expiry_height(::zewif::BlockHeight::from(height + 100));
+                tx
+            };
+            let doc = document_with(
+                vec![derived, ufvk_account("viewing", &test_seed(1).ufvk)],
+                store,
+                vec![tx],
+            );
+
+            let first = import_wallet(&mut wdb, &doc, &mut DiscardSecrets).unwrap();
+            let exp_contents = database_contents(&wdb.conn);
+            let second = import_wallet(&mut wdb, &doc, &mut DiscardSecrets).unwrap();
+
+            prop_assert_eq!(first.imported_accounts.len(), 2);
+            prop_assert_eq!(&first.known_accounts, &vec![]);
+            prop_assert_eq!(first.transparent_keys_registered, 1);
+            prop_assert_eq!(first.redeem_scripts_registered, 1);
+            prop_assert_eq!(first.transactions_stored, 1);
+            let exp_known: Vec<_> = first
+                .imported_accounts
+                .iter()
+                .map(|a| KnownAccount { name: a.name.clone(), account_uuid: a.account_uuid })
+                .collect();
+            prop_assert_eq!(second.known_accounts, exp_known);
+            prop_assert!(second.imported_accounts.is_empty());
+            let contents = database_contents(&wdb.conn);
+            for (table, exp_rows) in &exp_contents {
+                prop_assert_eq!(&contents[table], exp_rows, "table {}", table);
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_export_adds_what_the_wallet_lacks() {
+        let (_file, mut wdb) = test_wallet_db();
+        let ts = test_seed(0);
+        let mut store = ::zewif::SecretStore::new();
+        store.add_seed(seed_entry(&ts));
+        let account = hd_account(&ts, ts.fingerprint_encoding.clone(), 0);
+        let earlier = document_with(vec![account.clone()], store.clone(), vec![]);
+        let first = import_wallet(&mut wdb, &earlier, &mut DiscardSecrets).unwrap();
+
+        // The later export also has a standalone key, a transaction that pays its
+        // address, and another account.
+        let (entry, address) = standalone_key([0x42; 32]);
+        store.add_transparent_key(entry);
+        let mut account = account;
+        account.add_address(::zewif::Address::new(
+            ::zewif::ProtocolAddress::Transparent(::zewif::transparent::Address::new(
+                address.encode(&TEST_NETWORK),
+            )),
+        ));
+        let height = 2_600_100;
+        let (txid, raw) = testnet_transparent_tx(&[(&address, 100_000)], height);
+        let later = document_with(
+            vec![account, ufvk_account("viewing", &test_seed(1).ufvk)],
+            store,
+            vec![raw_zewif_tx(txid, &raw, height)],
+        );
+        let mut sink = RecordingSink::default();
+        let second = import_wallet(&mut wdb, &later, &mut sink).unwrap();
+
+        let exp_account = first.imported_accounts[0].account_uuid;
+        assert_eq!(second.known_accounts.len(), 1);
+        assert_eq!(second.known_accounts[0].account_uuid, exp_account);
+        assert_eq!(second.imported_accounts.len(), 1);
+        assert_eq!(second.imported_accounts[0].name, "viewing");
+        assert_eq!(second.transparent_keys_registered, 1);
+        assert_eq!(second.transactions_stored, 1);
+        assert_eq!(sink.transparent.len(), 1);
+        let receivers = wdb
+            .get_transparent_receivers(exp_account, true, true)
+            .unwrap();
+        assert!(receivers.contains_key(&address.into()));
+    }
+
+    #[test]
+    fn a_payment_that_the_wallet_knows_exposes_the_addresses_below_it() {
+        const HEIGHT: u32 = 2_600_100;
+        const PAID: u32 = 5;
+        let ts = test_seed(0);
+        let mut store = ::zewif::SecretStore::new();
+        store.add_seed(seed_entry(&ts));
+        let external_ivk = ts.ufvk.p2pkh().unwrap().derive_external_ivk().unwrap();
+        let addresses: Vec<TransparentAddress> = (0..8)
+            .map(|index| NonHardenedChildIndex::from_index(index).unwrap())
+            .map(|index| external_ivk.derive_address(index).unwrap())
+            .collect();
+        let account = hd_account(&ts, ts.fingerprint_encoding.clone(), 0);
+        // zcashd records no exposure heights for its addresses.
+        let mut with_addresses = account.clone();
+        for address in &addresses {
+            with_addresses.add_address(::zewif::Address::new(
+                ::zewif::ProtocolAddress::Transparent(::zewif::transparent::Address::new(
+                    address.encode(&TEST_NETWORK),
+                )),
+            ));
+        }
+        let paid = &addresses[PAID as usize];
+        let (txid, raw) = testnet_transparent_tx(&[(paid, 100_000)], HEIGHT);
+        let payment = vec![raw_zewif_tx(txid, &raw, HEIGHT)];
+
+        // Imports the documents, and returns the height at which each address was exposed.
+        let exposures = |documents: &[::zewif::Zewif]| -> Vec<Option<u32>> {
+            let (_file, mut wdb) = test_wallet_db();
+            for document in documents {
+                import_wallet(&mut wdb, document, &mut DiscardSecrets).unwrap();
+            }
+            let account = wdb.get_account_ids().unwrap()[0];
+            let receivers = wdb.get_transparent_receivers(account, true, true).unwrap();
+            addresses
+                .iter()
+                .map(|address| match receivers[&(*address).into()].exposure() {
+                    Exposure::Exposed { at_height, .. } => Some(u32::from(at_height)),
+                    Exposure::Unknown | Exposure::CannotKnow => None,
+                })
+                .collect()
+        };
+        let document = |account: &::zewif::Account, transactions: &[_]| {
+            document_with(vec![account.clone()], store.clone(), transactions.to_vec())
+        };
+
+        // The import of an account exposes its default address, and no address below it.
+        let unpaid = exposures(&[document(&account, &[]), document(&with_addresses, &[])]);
+        assert_eq!(unpaid, exposures(&[document(&account, &[])]));
+
+        let exp_exposures: Vec<Option<u32>> = (0..)
+            .zip(&unpaid)
+            .map(|(index, default)| {
+                let implied = (index <= PAID).then_some(HEIGHT);
+                default.iter().copied().chain(implied).min()
+            })
+            .collect();
+        let new = exposures(&[document(&with_addresses, &payment)]);
+        // The wallet has the account and the payment before the import of the later export, which
+        // can lack the payment.
+        let earlier = document(&account, &payment);
+        for later in [&payment[..], &[]] {
+            let known = exposures(&[earlier.clone(), document(&with_addresses, later)]);
+            assert_eq!(known, exp_exposures);
+        }
+        assert_eq!(new, exp_exposures);
+    }
+
+    #[test]
+    fn a_repeated_import_keeps_the_mined_height_that_the_wallet_knows() {
+        let (_file, mut wdb) = test_wallet_db();
+        let ts = test_seed(0);
+        let usk = UnifiedSpendingKey::from_seed(
+            &TEST_NETWORK,
+            &test_seed_bytes(&ts),
+            zip32::AccountId::ZERO,
+        )
+        .unwrap();
+        let (address, _) = usk.default_transparent_address();
+        let height = 2_600_100;
+        let (txid, raw) = testnet_transparent_tx(&[(&address, 100_000)], height);
+        let doc = document_with(
+            vec![ufvk_account("viewing", &ts.ufvk)],
+            ::zewif::SecretStore::new(),
+            vec![raw_zewif_tx(txid, &raw, height)],
+        );
+        import_wallet(&mut wdb, &doc, &mut DiscardSecrets).unwrap();
+        let exp_height = BlockHeight::from(height + 3);
+        wdb.set_transaction_status(txid, TransactionStatus::Mined(exp_height))
+            .unwrap();
+
+        import_wallet(&mut wdb, &doc, &mut DiscardSecrets).unwrap();
+
+        assert_eq!(wdb.get_tx_height(txid).unwrap(), Some(exp_height));
+    }
+
+    #[test]
+    fn two_accounts_with_the_same_viewing_key_are_refused() {
+        let (_file, mut wdb) = test_wallet_db();
+        let ts = test_seed(0);
+        let doc = document_with(
+            vec![ufvk_account("a", &ts.ufvk), ufvk_account("b", &ts.ufvk)],
+            ::zewif::SecretStore::new(),
+            vec![],
+        );
+
+        let result = import_wallet(&mut wdb, &doc, &mut DiscardSecrets);
+
+        assert!(matches!(
+            result,
+            Err(ZewifImportError::Wallet(
+                SqliteClientError::AccountCollision(_)
+            ))
+        ));
+    }
+
+    #[test]
+    fn a_failed_repeated_import_commits_nothing() {
+        let (_file, mut wdb) = test_wallet_db();
+        let ts = test_seed(0);
+        let account = ufvk_account("viewing", &ts.ufvk);
+        let store = ::zewif::SecretStore::new();
+        let doc = document_with(vec![account.clone()], store.clone(), vec![]);
+        import_wallet(&mut wdb, &doc, &mut DiscardSecrets).unwrap();
+        let exp_contents = database_contents(&wdb.conn);
+
+        // The import adds the second account, and then fails on a transaction that
+        // is recorded under the wrong transaction ID.
+        let (_, address) = standalone_key([0x42; 32]);
+        let height = 2_600_100;
+        let (_, raw) = testnet_transparent_tx(&[(&address, 100_000)], height);
+        let wrong_txid = zcash_protocol::TxId::from_bytes([0xFF; 32]);
+        let later = document_with(
+            vec![account, ufvk_account("other", &test_seed(1).ufvk)],
+            store,
+            vec![raw_zewif_tx(wrong_txid, &raw, height)],
+        );
+        let result = import_wallet(&mut wdb, &later, &mut DiscardSecrets);
+
+        assert!(matches!(result, Err(ZewifImportError::TxidMismatch { .. })));
+        assert_eq!(database_contents(&wdb.conn), exp_contents);
     }
 
     #[test]
