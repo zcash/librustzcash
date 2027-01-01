@@ -97,6 +97,9 @@ use {
     zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
 };
 
+#[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+use zcash_primitives::transaction::builder::{BundleContents, ShieldedContents};
+
 #[cfg(not(feature = "orchard"))]
 use zcash_address::{
     ZcashAddress,
@@ -15108,6 +15111,92 @@ pub fn multi_note_crossing_is_not_bucketed<Dsf: DataStoreFactory>(
     assert_eq!(
         step.shielded_counts(branch_id).unwrap().ironwood_actions(),
         2
+    );
+}
+
+/// Tests that the wallet can build the two transactions that make a payment of a canonical ZIP 318
+/// denomination to an Orchard receiver, and a payment to a TEX address, from one Orchard note, if
+/// the anchor is on the ZIP 318 grid.
+///
+/// The first transaction has an ephemeral output beside the flows of a migration transfer. It is not
+/// a canonical crossing, so its Ironwood bundle has the default padding.
+#[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+pub fn canonical_payment_beside_a_tex_payment_is_built<Dsf: DataStoreFactory>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) {
+    const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(10_000_000);
+    const TEX_PAYMENT: Zatoshis = Zatoshis::const_from_u64(50_000);
+
+    // A short grid, so the test need not mine 144 blocks to cross a boundary.
+    let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
+    let activation = BlockHeight::from_u32(100_000);
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(ds_factory)
+            .with_block_cache(cache)
+            .with_anchor_retention_interval(interval)
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<OrchardPoolTester>();
+    let account = st.test_account().cloned().unwrap();
+    let fvk = OrchardPoolTester::test_account_fvk(&st);
+    let (received_height, _, _) = st.add_a_single_note_checking_balance(NOTE_VALUE);
+
+    // The ordinary anchor is the chain tip, so mine up to a boundary.
+    let boundary = anchor_grid(st.network(), interval).boundary_at_or_above(received_height + 1);
+    let not_our_fvk = OrchardPoolTester::sk_to_fvk(&OrchardPoolTester::sk(&[0xf5; 32]));
+    let filler_count = boundary - received_height;
+    for _ in 0..filler_count {
+        st.generate_next_block(&not_our_fvk, AddressType::DefaultExternal, NOTE_VALUE);
+    }
+    st.scan_cached_blocks(received_height + 1, filler_count as usize);
+
+    let recipient = OrchardPoolTester::fvk_default_address(&fvk).to_zcash_address(st.network());
+    let tex_recipient = Address::Tex([0x4; 20]).to_zcash_address(st.network());
+    // The input selector gives the payment of the second transaction the index zero, so the payment
+    // to the TEX address must be the first one of the request.
+    let request = TransactionRequest::new(vec![
+        Payment::without_memo(tex_recipient, TEX_PAYMENT),
+        Payment::without_memo(recipient, MAX_RESIDUAL_VALUE),
+    ])
+    .unwrap();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Orchard);
+    let proposal = st
+        .propose_transfer(
+            account.id(),
+            &GreedyInputSelector::new(),
+            &change_strategy,
+            request,
+            ConfirmationsPolicy::MIN,
+        )
+        .unwrap();
+    let step = proposal.steps().first();
+    assert_eq!(step.anchor_height(), Some(boundary));
+    assert_eq!(step.input_count_in_pool(PoolType::ORCHARD), 1);
+    assert_eq!(step.bundle_forms(), BundleForms::DEFAULT);
+
+    let txids = st.create_proposed_expecting(&proposal, 2);
+
+    // The Ironwood bundle of the first transaction has the payment, and no spend and no change.
+    let branch_id = consensus::BranchId::for_height(
+        st.network(),
+        BlockHeight::from(proposal.min_target_height()),
+    );
+    let contents = ShieldedContents::EMPTY.with_ironwood(BundleContents::new(0, 1));
+    let exp_counts = BundleForms::DEFAULT
+        .shielded_counts(branch_id, &contents)
+        .unwrap();
+    let first = st.wallet().get_transaction(txids[0]).unwrap().unwrap();
+    let ironwood_bundle = first.ironwood_bundle().unwrap();
+    assert_eq!(
+        ironwood_bundle.actions().len(),
+        exp_counts.ironwood_actions()
     );
 }
 

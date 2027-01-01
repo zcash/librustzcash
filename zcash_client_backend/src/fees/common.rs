@@ -22,7 +22,6 @@ use zcash_protocol::{
     consensus::{self, BlockHeight, BranchId, NetworkUpgrade},
     memo::MemoBytes,
     value::{BalanceError, Zatoshis},
-    zip218::ShieldedCounts,
 };
 
 use crate::data_api::{AccountMeta, ChangeReceivers, wallet::TargetHeight};
@@ -72,6 +71,13 @@ fn forms_for_fee(is_canonical_crossing: bool) -> BundleForms {
     } else {
         BundleForms::DEFAULT
     }
+}
+
+/// A fee, and the forms of the shielded bundles that the fee was computed for.
+#[derive(Clone, Copy, Debug)]
+struct FeeOfForms {
+    fee: Zatoshis,
+    bundle_forms: BundleForms,
 }
 
 /// Returns the numbers of spends and outputs that the views of the shielded bundles request.
@@ -524,6 +530,8 @@ where
     // output whose value is a canonical ZIP 318 denomination, which is exactly the shape of a
     // ZIP 318 migration transfer. Building it unpadded puts an ordinary turnstile-crossing
     // payment into that anonymity set rather than leaving it distinguishable by action count.
+    // A migration transfer has no transparent output, so a transaction with an ephemeral output
+    // is not a canonical crossing.
     // The returned balance holds the resulting forms, and the transaction builder builds them.
     //
     // The value is only known here when the sole output is a PAYMENT, i.e. `change_count == 0`;
@@ -545,6 +553,7 @@ where
             && change.orchard() <= 1
             && change.sapling() == 0
             && change.transparent() == 0
+            && !ephemeral_balance.is_some_and(|b| b.is_output())
             && match ironwood.outputs() {
                 [output] => constants.is_canonical_denomination(output.value()),
                 _ => false,
@@ -555,9 +564,6 @@ where
     #[cfg(not(feature = "orchard"))]
     let ironwood_is_canonical_crossing = |_: OutputManifest| false;
 
-    // The numbers of spends, outputs and actions of the bundles that the transaction builder will
-    // construct for the requested spends and outputs and the given change. The builder's
-    // exact-balance check succeeds only for the fee of these numbers.
     let consensus_branch_id = BranchId::for_height(cfg.params, BlockHeight::from(target_height));
     let requested = requested_contents(
         sapling,
@@ -566,19 +572,6 @@ where
         #[cfg(feature = "orchard")]
         ironwood,
     );
-    let shielded_counts =
-        |change: OutputManifest| -> Result<ShieldedCounts, ChangeError<E, NoteRefT>> {
-            let with_change = |bundle: BundleContents, change_count| {
-                BundleContents::new(bundle.spends(), bundle.outputs() + change_count)
-            };
-            let contents = ShieldedContents::EMPTY
-                .with_sapling(with_change(requested.sapling(), change.sapling()))
-                .with_orchard(with_change(requested.orchard(), change.orchard()))
-                .with_ironwood(with_change(requested.ironwood(), change.ironwood()));
-            forms_for_fee(ironwood_is_canonical_crossing(change))
-                .shielded_counts(consensus_branch_id, &contents)
-                .map_err(ChangeError::UnsatisfiableForm)
-        };
 
     let transparent_input_sizes = transparent_inputs
         .iter()
@@ -601,6 +594,45 @@ where
                 .map(|_| P2PKH_STANDARD_OUTPUT_SIZE),
         );
 
+    // Returns the fee of the transaction with the given change, and the forms of its shielded
+    // bundles. `transparent_change_size` is the size of the transparent output of the change, if
+    // it has one.
+    //
+    // This is the only place that chooses the forms. The transaction builder accepts only the fee
+    // of the numbers of spends, outputs and actions of the bundles that it constructs, so the
+    // forms must stay with the fee that was computed from their counts.
+    let fee_with_change = |change: OutputManifest,
+                           transparent_change_size: Option<usize>|
+     -> Result<FeeOfForms, ChangeError<E, NoteRefT>> {
+        let with_change = |bundle: BundleContents, change_count| {
+            BundleContents::new(bundle.spends(), bundle.outputs() + change_count)
+        };
+        let contents = ShieldedContents::EMPTY
+            .with_sapling(with_change(requested.sapling(), change.sapling()))
+            .with_orchard(with_change(requested.orchard(), change.orchard()))
+            .with_ironwood(with_change(requested.ironwood(), change.ironwood()));
+        let bundle_forms = forms_for_fee(ironwood_is_canonical_crossing(change));
+        let counts = bundle_forms
+            .shielded_counts(consensus_branch_id, &contents)
+            .map_err(ChangeError::UnsatisfiableForm)?;
+        let fee = cfg
+            .fee_rule
+            .fee_required(
+                cfg.params,
+                BlockHeight::from(target_height),
+                transparent_input_sizes.clone(),
+                transparent_output_sizes
+                    .clone()
+                    .chain(transparent_change_size),
+                counts.sapling_spends(),
+                counts.sapling_outputs(),
+                counts.orchard_actions(),
+                counts.ironwood_actions(),
+            )
+            .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?;
+        Ok(FeeOfForms { fee, bundle_forms })
+    };
+
     // Once we calculate the balance with minimum fee (i.e. with no change),
     // there are three cases:
     //
@@ -621,25 +653,12 @@ where
     // Note that using the `DustAction::AddDustToFee` policy inherently leaks
     // more information.
 
-    let min_counts = shielded_counts(OutputManifest::ZERO)?;
-    let min_fee = cfg
-        .fee_rule
-        .fee_required(
-            cfg.params,
-            BlockHeight::from(target_height),
-            transparent_input_sizes.clone(),
-            transparent_output_sizes.clone(),
-            min_counts.sapling_spends(),
-            min_counts.sapling_outputs(),
-            min_counts.orchard_actions(),
-            min_counts.ironwood_actions(),
-        )
-        .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?;
+    let min_fee = fee_with_change(OutputManifest::ZERO, None)?;
 
-    let total_out_with_min_fee = (subtotal_out + min_fee).ok_or_else(overflow)?;
+    let total_out_with_min_fee = (subtotal_out + min_fee.fee).ok_or_else(overflow)?;
 
     // The value that would remain if the transaction paid only the minimum (changeless)
-    // fee is an upper bound on the change value: the fee never falls below `min_fee`.
+    // fee is an upper bound on the change value: the fee never falls below `min_fee.fee`.
     let change_pool = select_change_pool(
         &net_flows,
         cfg.fallback_change_pool,
@@ -735,7 +754,8 @@ where
     }
 
     #[allow(unused_mut)]
-    let (mut change, fee) = match total_in.cmp(&total_out_with_min_fee) {
+    let (mut change, FeeOfForms { fee, bundle_forms }) = match total_in.cmp(&total_out_with_min_fee)
+    {
         Ordering::Less => {
             // Case 1. Insufficient input value exists to pay the minimum fee; there's no way
             // we can construct the transaction.
@@ -752,28 +772,14 @@ where
             (vec![], min_fee)
         }
         _ => {
-            let target_counts = shielded_counts(target_change_counts)?;
-            let max_fee = max(
-                min_fee,
-                cfg.fee_rule
-                    .fee_required(
-                        cfg.params,
-                        BlockHeight::from(target_height),
-                        transparent_input_sizes.clone(),
-                        transparent_output_sizes
-                            .clone()
-                            // Count the change output when change is to be returned to the
-                            // transparent pool.
-                            .chain(transparent_change_size),
-                        target_counts.sapling_spends(),
-                        target_counts.sapling_outputs(),
-                        target_counts.orchard_actions(),
-                        target_counts.ironwood_actions(),
-                    )
-                    .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?,
-            );
+            let target_fee = fee_with_change(target_change_counts, transparent_change_size)?;
+            let max_fee = if min_fee.fee > target_fee.fee {
+                min_fee
+            } else {
+                target_fee
+            };
 
-            let total_out_with_max_fee = (subtotal_out + max_fee).ok_or_else(overflow)?;
+            let total_out_with_max_fee = (subtotal_out + max_fee.fee).ok_or_else(overflow)?;
 
             // We obtain a split count based on the total number of notes of sufficient size
             // available in the wallet, irrespective of pool. If we don't have any wallet metadata
@@ -797,24 +803,12 @@ where
             // If we don't have as many change outputs as we expected, recompute the fee.
             let total_fee = if split_count < target_change_count {
                 let split_change = OutputManifest::for_pool(change_pool, split_count);
-                let split_counts = shielded_counts(split_change)?;
-                cfg.fee_rule
-                    .fee_required(
-                        cfg.params,
-                        BlockHeight::from(target_height),
-                        transparent_input_sizes,
-                        transparent_output_sizes,
-                        split_counts.sapling_spends(),
-                        split_counts.sapling_outputs(),
-                        split_counts.orchard_actions(),
-                        split_counts.ironwood_actions(),
-                    )
-                    .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?
+                fee_with_change(split_change, None)?
             } else {
                 max_fee
             };
 
-            let total_out = (subtotal_out + total_fee).ok_or_else(overflow)?;
+            let total_out = (subtotal_out + total_fee.fee).ok_or_else(overflow)?;
             let total_change =
                 (total_in - total_out).ok_or_else(|| ChangeError::InsufficientFunds {
                     available: total_in,
@@ -895,14 +889,17 @@ where
                     DustAction::AddDustToFee => {
                         // Zero-valued change is also always allowed for this policy, but when
                         // no change memo is given, we might omit the change output instead.
-                        let fee_with_dust = (total_change + total_fee).ok_or_else(overflow)?;
+                        let fee_with_dust = FeeOfForms {
+                            fee: (total_change + total_fee.fee).ok_or_else(overflow)?,
+                            ..total_fee
+                        };
 
                         let dust_cap = (minimum_fee(cfg.params, target_height.into())
                             * DUST_TO_FEE_CAP_MINIMUM_FEES)
                             .ok_or_else(overflow)?;
-                        let reasonable_fee = (total_fee + dust_cap).ok_or_else(overflow)?;
+                        let reasonable_fee = (total_fee.fee + dust_cap).ok_or_else(overflow)?;
 
-                        if fee_with_dust > reasonable_fee {
+                        if fee_with_dust.fee > reasonable_fee {
                             // Defend against losing money by using AddDustToFee with a too-high
                             // dust threshold.
                             simple_case()
@@ -940,28 +937,6 @@ where
             ));
         }
     }
-
-    // The balance states the forms of the bundles, so that the code that builds the transaction
-    // does not derive them again.
-    let final_change = OutputManifest {
-        transparent: change
-            .iter()
-            .filter(|c| matches!(c.output_pool(), PoolType::Transparent(_)))
-            .count(),
-        sapling: change
-            .iter()
-            .filter(|c| c.output_pool() == PoolType::SAPLING)
-            .count(),
-        orchard: change
-            .iter()
-            .filter(|c| c.output_pool() == PoolType::ORCHARD)
-            .count(),
-        ironwood: change
-            .iter()
-            .filter(|c| c.output_pool() == PoolType::IRONWOOD)
-            .count(),
-    };
-    let bundle_forms = forms_for_fee(ironwood_is_canonical_crossing(final_change));
 
     TransactionBalance::new(change, fee, bundle_forms).map_err(|_| overflow())
 }
@@ -1348,6 +1323,7 @@ where
             let is_canonical_crossing = orchard_contents.spends() == 1
                 && ironwood_contents.spends() == 0
                 && change.ironwood == 0
+                && !ephemeral_balance.is_some_and(|b| b.is_output())
                 && match ironwood.outputs() {
                     [output] => zip318.is_canonical_denomination(output.value()),
                     _ => false,

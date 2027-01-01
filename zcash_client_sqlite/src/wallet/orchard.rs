@@ -1468,6 +1468,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn canonical_payment_beside_a_tex_payment_is_built() {
+        testing::pool::canonical_payment_beside_a_tex_payment_is_built()
+    }
+
+    #[test]
     fn self_migration_keeps_spending_orchard() {
         testing::pool::self_migration_keeps_spending_orchard()
     }
