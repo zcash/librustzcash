@@ -2307,18 +2307,20 @@ attempt without a crossing, whose value pool holds the payments and is open. Its
 those of section 10.3, with the lock classes of the group. The steps of section 10.6 after a result
 are those of every attempt.
 
-Condition 4 fails only if `X` is the first of the value pools in the source sets and the selector
+A request that passes its checks has no payment in `X` (the sixth precondition of section 6.1), so the
+attempt without a crossing has another source value pool. For such a request, condition 4 fails only
+if `X` is the first of the value pools in the source sets and the selector
 makes an attempt with that value pool without a transparent input. If conditions 1 to 3 hold, the
 further attempt therefore exists in two cases, which can hold together. In the first case,
 an earlier value pool of the pool order is in every source set that
 has `X`. In the second case, the last legacy set of section 15.4 is not empty, and every ordinary
 attempt with notes has all inputs of that legacy set.
 
-The reason for the attempt: beside another source class, rule V2 has form 3 at `X`
-(section 6.6). The value of the other inputs can then raise the change above what rule V2 admits,
+The reason for the attempt: in a call with change in `X`, rule V2 has form 3 at `X` beside another
+source class (section 6.6). The value of the other inputs can then raise the change above what rule V2 admits,
 and without change in `X` the surplus can be without a destination. The notes of `X` alone can
-still pay. Beside no other source class, rule V2 has form 2 at `X`, which puts no bound on the input
-total.
+still pay. In the call with change in `X`, rule V2 then has form 2 at `X`, which puts no bound on the
+input total. In a call without a change output, rule V2 has form 1 at `X`.
 
 The further attempts come last among the attempts for their lock classes. So they change no result
 of the attempts before them. Each of the two groups below can have further attempts. Those of the
@@ -3588,8 +3590,11 @@ report in these ways:
   missing amount for reason 4: the first note of another value pool can cost more than the note is
   worth (section 8.3).
 
-The fixed set of transparent inputs of a call of a further attempt is empty (section 15.4). So rule
-V2 has form 2 there, and the call gives reason 3 only if `P` plus the mode fee is 0.
+The fixed set of transparent inputs of a call of a further attempt is empty (section 15.4). So, in the
+call with change in the value pool of the attempt, rule V2 has form 2 at that value pool. That call
+gives reason 3 only if `P` plus the mode fee is 0. In a call without a change output, rule V2 has
+form 1 at that value pool. Form 1 holds, because the request has no payment in that value pool, so
+that call does not give reason 3.
 
 **Why reason 2 is true.** If some source value pool of the attempt has more eligible notes
 than its cap, the all-notes candidate breaks a limit, by the argument for the cap
@@ -3823,7 +3828,10 @@ rows D9, D10, D12 and D15 ask.
   sufficient with change in `X` and within the limits, and no error ends the search, the selector
   returns a proposal without an input of the other lock class. If an attempt before the
   further attempt has a result, the proposal is the
-  one of that attempt.
+  one of that attempt. The statement on the other lock class rests on three facts. The attempt of the
+  result has the preferred lock class alone. The selector takes the free inputs from lists with the
+  lock classes of that attempt alone. And the sweep plan is valid: every note of its lists has
+  a lock class of that attempt (section 10.6).
 - **The locks of a migration.** Under `Exclude`, no proposal spends a locked note. Under
   `PreferUnlocked`, a proposal spends an admitted locked note only if no attempt with the
   unlocked notes alone has a result (section 10.7).
@@ -5492,8 +5500,8 @@ are, in this order:
 
 - for `X` alone, if `X` is not empty, one call for each change mode that the strategy lists for `X`
   alone;
-- for the ordinary attempts of the group with the set `X`, in their order. The fixed set of these
-  calls is `X`;
+- for the ordinary attempts of the group with notes beside the set `X`, in their order. The fixed set
+  of these calls is `X`;
 - for the further attempts of the group, in their order. The fixed set of these calls is empty,
   whatever `X` is.
 
