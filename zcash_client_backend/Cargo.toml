@@ -14,7 +14,7 @@ rust-version.workspace = true
 categories.workspace = true
 
 # Exclude proto files so crates.io consumers don't need protoc.
-exclude = ["*.proto"]
+exclude = ["*.proto", "model/"]
 
 [package.metadata.cargo-udeps.ignore]
 development = ["zcash_proofs"]

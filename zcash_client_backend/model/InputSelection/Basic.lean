@@ -1,0 +1,290 @@
+import InputSelection.ListPrefix
+
+/-!
+# Value pools and sets of value pools
+
+This module defines the shielded value pools with their pool order, and sets of value pools with
+their value pools in the pool order, each once, and their first value pools in that order. The
+module `InputSelection.InputClass` defines the input classes.
+
+No other model module names a particular value pool in code.
+-/
+
+namespace InputSelection
+
+/-! ## Value pools -/
+
+/-- A value pool: one of the shielded value pools Sapling, Orchard and Ironwood. The
+constructors are listed in the pool order: the order in which the network upgrades
+introduced the value pools. -/
+inductive Pool where
+  /-- The Sapling value pool. -/
+  | sapling
+  /-- The Orchard value pool. -/
+  | orchard
+  /-- The Ironwood value pool. -/
+  | ironwood
+  deriving DecidableEq, Repr
+
+namespace Pool
+
+/-- The list of all value pools, in the pool order: Sapling, Orchard, Ironwood. -/
+def all : List Pool := [sapling, orchard, ironwood]
+
+/-- Every value pool occurs in `Pool.all`. -/
+theorem mem_all (p : Pool) : p ∈ all := by
+  cases p <;> simp [all]
+
+/-- `Pool.all` lists each value pool once. -/
+theorem all_nodup : all.Nodup := by
+  simp [all]
+
+/-- A predicate holds for every value pool exactly when the predicate holds for Sapling,
+for Orchard and for Ironwood. -/
+theorem forall_iff (P : Pool → Prop) :
+    (∀ p, P p) ↔ (P sapling ∧ P orchard ∧ P ironwood) := by
+  constructor
+  · intro h
+    exact ⟨h sapling, h orchard, h ironwood⟩
+  · intro ⟨hs, ho, hi⟩ p
+    cases p
+    · exact hs
+    · exact ho
+    · exact hi
+
+/-- A predicate holds for some value pool exactly when the predicate holds for Sapling,
+for Orchard or for Ironwood. -/
+theorem exists_iff (P : Pool → Prop) :
+    (∃ p, P p) ↔ (P sapling ∨ P orchard ∨ P ironwood) := by
+  constructor
+  · intro ⟨p, hp⟩
+    cases p
+    · exact Or.inl hp
+    · exact Or.inr (Or.inl hp)
+    · exact Or.inr (Or.inr hp)
+  · intro h
+    match h with
+    | .inl hs => exact ⟨sapling, hs⟩
+    | .inr (.inl ho) => exact ⟨orchard, ho⟩
+    | .inr (.inr hi) => exact ⟨ironwood, hi⟩
+
+/-- For a decidable predicate `P` on value pools, the statement "`P` holds for every value
+pool" is decidable. The instance is the conjunction of `P` at each of the three value
+pools. -/
+instance decForall (P : Pool → Prop) [DecidablePred P] : Decidable (∀ p, P p) :=
+  decidable_of_iff _ (forall_iff P).symm
+
+/-- For a decidable predicate `P` on value pools, the statement "`P` holds for some value
+pool" is decidable. The instance is the disjunction of `P` at each of the three value
+pools. -/
+instance decExists (P : Pool → Prop) [DecidablePred P] : Decidable (∃ p, P p) :=
+  decidable_of_iff _ (exists_iff P).symm
+
+/-- Equality of functions on the value pools is decidable when equality of their values is
+decidable. Two functions are equal exactly when they have the same value at each value pool. The
+instance is the conjunction of the equalities at the three value pools, so `decide` can evaluate it.
+For a set of value pools (`PoolSet`), two sets are equal exactly when each value pool is in both
+sets or in neither. -/
+instance decEqFun {α : Type} [DecidableEq α] : DecidableEq (Pool → α) := fun f g =>
+  decidable_of_iff (∀ p, f p = g p) ⟨funext, fun h _ => h ▸ rfl⟩
+
+/-- The position of a value pool in the pool order. The argument is the value pool. The
+result is 0 for Sapling, 1 for Orchard and 2 for Ironwood. -/
+def index : Pool → Nat
+  | sapling => 0
+  | orchard => 1
+  | ironwood => 2
+
+/-- The position of `x` in the list `Pool.all` is `x.index`. -/
+theorem idxOf_all (x : Pool) : all.idxOf x = x.index := by
+  cases x <;> rfl
+
+/-- The first value pool in the pool order that satisfies a predicate. The argument `p`
+is the predicate. The result is `some x` for the first value pool `x` of `Pool.all` with
+`p x = true`, and `none` when no value pool satisfies `p`. -/
+def first? (p : Pool → Bool) : Option Pool :=
+  all.find? p
+
+/-- `Pool.first? p` is `none` exactly when no value pool satisfies `p`. -/
+theorem first?_eq_none_iff (p : Pool → Bool) : first? p = none ↔ ∀ y, p y = false := by
+  rw [forall_iff]
+  cases hs : p sapling <;> cases ho : p orchard <;> cases hi : p ironwood <;>
+    simp [first?, all, hs, ho, hi]
+
+/-- `Pool.first? p` is `some x` exactly when `x` satisfies `p` and no value pool before `x`
+in the pool order satisfies `p`. -/
+theorem first?_eq_some_iff (p : Pool → Bool) (x : Pool) :
+    first? p = some x ↔ (p x = true ∧ ∀ y, y.index < x.index → p y = false) := by
+  rw [forall_iff]
+  cases hs : p sapling <;> cases ho : p orchard <;> cases hi : p ironwood <;>
+    cases x <;> simp [first?, all, index, hs, ho, hi]
+
+/-- The first value pool in the pool order at which a proposition does not hold. The argument `P` is
+the proposition for each value pool. The result is `some x` for the first value pool `x` of
+`Pool.all` for which `P x` does not hold, and `none` when `P` holds at every value pool. -/
+def firstFailing? (P : Pool → Prop) [DecidablePred P] : Option Pool :=
+  first? fun x => !decide (P x)
+
+/-- `Pool.firstFailing? P` is `none` exactly when `P` holds at every value pool. -/
+theorem firstFailing?_eq_none_iff (P : Pool → Prop) [DecidablePred P] :
+    firstFailing? P = none ↔ ∀ x, P x := by
+  rw [firstFailing?, first?_eq_none_iff]
+  simp only [Bool.not_eq_eq_eq_not, Bool.not_false, decide_eq_true_eq]
+
+/-- `Pool.firstFailing? P` is `some x` exactly when `P` does not hold at `x` and holds at every
+value pool before `x` in the pool order. -/
+theorem firstFailing?_eq_some_iff (P : Pool → Prop) [DecidablePred P] (x : Pool) :
+    firstFailing? P = some x ↔ ¬ P x ∧ ∀ y, y.index < x.index → P y := by
+  rw [firstFailing?, first?_eq_some_iff]
+  simp only [Bool.not_eq_eq_eq_not, Bool.not_true, Bool.not_false, decide_eq_false_iff_not,
+    decide_eq_true_eq]
+
+end Pool
+
+/-! ## Sets of value pools -/
+
+/-- A set of value pools. The value pool `x` is in the set `s` when `s x = true`. -/
+abbrev PoolSet := Pool → Bool
+
+namespace PoolSet
+
+/-- The set of value pools with the given membership of each value pool. The argument `s`
+is the membership of Sapling, `o` is the membership of Orchard, and `i` is the membership
+of Ironwood. -/
+def ofBools (s o i : Bool) : PoolSet
+  | .sapling => s
+  | .orchard => o
+  | .ironwood => i
+
+/-- Every set of value pools `s` is `ofBools (s .sapling) (s .orchard) (s .ironwood)`. -/
+theorem eq_ofBools (s : PoolSet) : s = ofBools (s .sapling) (s .orchard) (s .ironwood) := by
+  funext p
+  cases p <;> rfl
+
+/-- A predicate holds for every set of value pools exactly when the predicate holds for
+`ofBools a b c` for all Booleans `a`, `b` and `c`. -/
+theorem forall_iff (P : PoolSet → Prop) :
+    (∀ s, P s) ↔ ∀ a b c : Bool, P (ofBools a b c) := by
+  constructor
+  · intro h a b c
+    exact h (ofBools a b c)
+  · intro h s
+    rw [eq_ofBools s]
+    exact h (s .sapling) (s .orchard) (s .ironwood)
+
+/-- For a decidable predicate `P` on sets of value pools, the statement "`P` holds for
+every set of value pools" is decidable. The instance is the conjunction of `P` at each of
+the eight sets of value pools. -/
+instance decForall (P : PoolSet → Prop) [DecidablePred P] : Decidable (∀ s, P s) :=
+  decidable_of_iff _ (forall_iff P).symm
+
+/-- The list of the eight sets of value pools: `ofBools a b c` for all Booleans `a`, `b` and
+`c`. -/
+def all : List PoolSet :=
+  [false, true].flatMap fun a => [false, true].flatMap fun b => [false, true].map (ofBools a b)
+
+/-- Every set of value pools is an element of `PoolSet.all`. -/
+theorem mem_all (s : PoolSet) : s ∈ all := by
+  rw [eq_ofBools s]
+  cases s .sapling <;> cases s .orchard <;> cases s .ironwood <;> decide
+
+/-! ### Sets of value pools in the pool order -/
+
+/-- The set of the value pools of a list. The argument `l` is the list. The value pool `x` is
+in the result when `x` is an element of `l`. -/
+def ofList (l : List Pool) : PoolSet := fun x => decide (x ∈ l)
+
+/-- The set whose only value pool is `x`. The argument `x` is the value pool. The result is
+`ofList [x]`. -/
+def single (x : Pool) : PoolSet := ofList [x]
+
+/-- The value pools of a set in the pool order. The argument `s` is the set. The result is the
+list of the value pools `x` of `Pool.all` with `s x = true`, in the order of `Pool.all`. -/
+def members (s : PoolSet) : List Pool := Pool.all.filter s
+
+/-- The number of value pools of a set. The argument `s` is the set. The result is the length
+of `s.members`. -/
+def card (s : PoolSet) : Nat := s.members.length
+
+/-- The first value pools of a set in the pool order. The argument `s` is the set, and `k` is a
+number. The result is the set of the first `k` value pools of `s.members`: the set
+`ofList (s.members.take k)`. When `s` has at most `k` value pools, the result has the value
+pools of `s`. -/
+def firstPools (s : PoolSet) (k : Nat) : PoolSet := ofList (s.members.take k)
+
+/-- The value pool `x` is in `ofList l` exactly when `x` is an element of `l`. -/
+theorem ofList_eq_true_iff (l : List Pool) (x : Pool) : ofList l x = true ↔ x ∈ l :=
+  decide_eq_true_iff
+
+/-- The value pool `y` is in `single x` exactly when `y = x`. -/
+theorem single_eq_true_iff (x y : Pool) : single x y = true ↔ y = x := by
+  rw [single, ofList_eq_true_iff, List.mem_singleton]
+
+/-- The value pool `x` is in `single x`. -/
+theorem single_self (x : Pool) : single x x = true :=
+  (single_eq_true_iff x x).mpr rfl
+
+/-- The value pool `y` is not in `single x` exactly when `y ≠ x`. -/
+theorem single_eq_false_iff (x y : Pool) : single x y = false ↔ y ≠ x := by
+  rw [← Bool.not_eq_true, single_eq_true_iff]
+
+/-- The value pool `x` is an element of `s.members` exactly when `x` is in `s`. -/
+theorem mem_members_iff (s : PoolSet) (x : Pool) : x ∈ s.members ↔ s x = true := by
+  rw [members, List.mem_filter]
+  exact ⟨fun h => h.2, fun h => ⟨Pool.mem_all x, h⟩⟩
+
+/-- For a sublist `l` of `Pool.all`, the value pools of `ofList l` in the pool order are `l`. -/
+theorem members_ofList_of_sublist {l : List Pool} (h : l.Sublist Pool.all) :
+    (ofList l).members = l :=
+  ListFilter.filter_mem_eq_of_sublist h Pool.all_nodup
+
+/-- The value pools of `s.firstPools k` in the pool order are the first `k` value pools of
+`s.members`. -/
+theorem members_firstPools (s : PoolSet) (k : Nat) :
+    (s.firstPools k).members = s.members.take k :=
+  members_ofList_of_sublist ((List.take_sublist k _).trans List.filter_sublist)
+
+/-- The set `s.firstPools k` has the lesser of `k` and the number of value pools of `s` as its
+number of value pools. -/
+theorem card_firstPools (s : PoolSet) (k : Nat) : (s.firstPools k).card = min k s.card := by
+  rw [card, members_firstPools, List.length_take]
+  rfl
+
+/-- Every value pool of `s.firstPools k` is in `s`. -/
+theorem eq_true_of_firstPools {s : PoolSet} {k : Nat} {x : Pool} (h : s.firstPools k x = true) :
+    s x = true := by
+  rw [firstPools, ofList_eq_true_iff] at h
+  exact (mem_members_iff s x).mp (List.mem_of_mem_take h)
+
+/-- The value pools of `single x` in the pool order are `[x]`. -/
+theorem members_single (x : Pool) : (single x).members = [x] :=
+  members_ofList_of_sublist (List.singleton_sublist.mpr (Pool.mem_all x))
+
+/-- The set `single x` has one value pool. -/
+theorem card_single (x : Pool) : (single x).card = 1 := by
+  rw [card, members_single]
+  rfl
+
+
+/-- The list `s.members` lists each value pool once. -/
+theorem nodup_members (s : PoolSet) : s.members.Nodup :=
+  Pool.all_nodup.filter s
+
+/-- A set whose value pools in the pool order are `[x]` is `single x`. -/
+theorem eq_single_of_members_eq {s : PoolSet} {x : Pool} (h : s.members = [x]) :
+    s = single x := by
+  funext y
+  rw [Bool.eq_iff_iff, ← mem_members_iff, h, single_eq_true_iff, List.mem_singleton]
+
+/-- A set with a positive number of value pools has a value pool. -/
+theorem exists_of_card_pos {s : PoolSet} (h : 0 < s.card) : ∃ x, s x = true := by
+  cases hm : s.members with
+  | nil =>
+    rw [card, hm] at h
+    exact absurd h (Nat.lt_irrefl 0)
+  | cons x _ =>
+    exact ⟨x, (mem_members_iff s x).mp (by rw [hm]; exact List.mem_cons_self)⟩
+
+end PoolSet
+
+end InputSelection

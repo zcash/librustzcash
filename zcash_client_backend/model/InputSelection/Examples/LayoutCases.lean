@@ -1,0 +1,400 @@
+import InputSelection.Cap
+import InputSelection.Examples.SplitFixtures
+import InputSelection.Examples.PoolSetFixtures
+
+/-!
+# Examples for the layout, the limits and the cap
+
+The styles of the bundles from NU5 until NU6.3 and from NU6.3, the layout of bundles of
+each style, the layout of a transaction that crosses value pools, layouts that break one
+limit each, and the caps with the default limits. The root module `InputSelection` and the
+model modules import no example module. `lake build` checks every example module.
+-/
+
+namespace InputSelection.Examples.LayoutCases
+
+open InputSelection
+open InputSelection.Examples.PoolSetFixtures (notIronwood)
+open InputSelection.Examples.Fixtures
+  (fromNU5UntilNU6_3 fromNU6_3 saplingSecondStage rejectSettings allPools ironwoodOne orchardOne
+    saplingOne ironwoodPayment saplingPayment countsOf stylesFromNU6_3 stylesUntilNU6_3
+    partialContext defaultLimits)
+open InputSelection.Examples.SplitFixtures (splitOf)
+
+/-! ## The layout of one bundle -/
+
+/-- The five numbers of a bundle layout `b`, in the order of the fields of `BundleLayout`:
+spends, real outputs, dummy outputs, logical actions, and the ZIP 218 number. -/
+def numbers (b : BundleLayout) : List Nat :=
+  [b.spends, b.realOutputs, b.dummyOutputs, b.logicalActions, b.zip218Count]
+
+/-- The pairs of a number of spends and a number of real outputs in the examples of the
+layout of one bundle. -/
+def countPairs : List (Nat × Nat) :=
+  [(0, 0), (1, 0), (0, 1), (1, 1), (3, 1), (1, 3)]
+
+/-- The numbers of the layout of a bundle with the style `style` in an open value pool,
+for each pair of `countPairs`. -/
+def numbersOfStyle (style : BundleStyle) : List (List Nat) :=
+  countPairs.map fun (s, o) => numbers (BundleLayout.ofCounts style .notClosed .default s o)
+
+/-- A bundle with separate spends and outputs, in an open value pool. The builder pads the
+outputs to 2, so the ZIP 218 number is `s + max o 2`. -/
+example :
+    numbersOfStyle .spendsAndOutputs =
+      [[0, 0, 0, 0, 0], [1, 0, 2, 2, 3], [0, 1, 1, 2, 2], [1, 1, 1, 2, 3], [3, 1, 1, 3, 5],
+        [1, 3, 0, 3, 4]] := by
+  decide
+
+/-- An action bundle with shared actions: `max (max s o) 2` actions. -/
+example :
+    numbersOfStyle .sharedActions =
+      [[0, 0, 0, 0, 0], [1, 0, 2, 2, 2], [0, 1, 1, 2, 2], [1, 1, 1, 2, 2], [3, 1, 2, 3, 3],
+        [1, 3, 0, 3, 3]] := by
+  decide
+
+/-- An action bundle with separate actions: `max (s + o) 2` actions. -/
+example :
+    numbersOfStyle .separateActions =
+      [[0, 0, 0, 0, 0], [1, 0, 2, 2, 2], [0, 1, 1, 2, 2], [1, 1, 1, 2, 2], [3, 1, 3, 4, 4],
+        [1, 3, 1, 4, 4]] := by
+  decide
+
+/-- A bundle with separate spends and outputs, in a value pool in the second stage of
+closure, with spends only: the bundle has no output, and the logical actions and the
+ZIP 218 number equal the spends. -/
+example :
+    numbers (BundleLayout.ofCounts .spendsAndOutputs .secondStage .default 1 0) =
+        [1, 0, 0, 1, 1] ∧
+      numbers (BundleLayout.ofCounts .spendsAndOutputs .secondStage .default 3 0) =
+        [3, 0, 0, 3, 3] := by
+  decide
+
+/-- An action bundle in a value pool in the second stage of closure with one spend keeps
+its minimum of two actions, with two dummy outputs. -/
+example :
+    numbers (BundleLayout.ofCounts .sharedActions .secondStage .default 1 0) = [1, 0, 2, 2, 2] ∧
+      numbers (BundleLayout.ofCounts .separateActions .secondStage .default 1 0) =
+        [1, 0, 2, 2, 2] := by
+  decide
+
+/-- The dummy outputs alone can fall when a real output is added. With shared actions and
+no spend, one real output comes with one dummy output, and two real outputs come with
+none. -/
+example :
+    (BundleLayout.ofCounts .sharedActions .notClosed .default 0 1).dummyOutputs = 1 ∧
+      (BundleLayout.ofCounts .sharedActions .notClosed .default 0 2).dummyOutputs = 0 := by
+  decide
+
+/-- The ZIP 218 number depends on the style, not only on the spends, the real outputs and
+the dummy outputs. With one spend, one real output and one dummy output, the ZIP 218 number
+is 3 with separate spends and outputs, and 2 with shared actions. The logical actions are 2
+in both styles: the three counts fix the logical actions
+(`BundleLayout.logicalActions_ofCounts`). -/
+example :
+    numbers (BundleLayout.ofCounts .spendsAndOutputs .notClosed .default 1 1) = [1, 1, 1, 2, 3] ∧
+      numbers (BundleLayout.ofCounts .sharedActions .notClosed .default 1 1) = [1, 1, 1, 2, 2] := by
+  decide
+
+/-! ## One more spend -/
+
+/-- The first spend of an empty bundle adds 2 logical actions in each style in an open
+value pool: the logical actions go from 0 to 2. One more spend in the non-empty bundle adds
+at most 1. -/
+example :
+    [BundleStyle.spendsAndOutputs, .sharedActions, .separateActions].map
+        (fun style => [(BundleLayout.ofCounts style .notClosed .default 0 0).logicalActions,
+          (BundleLayout.ofCounts style .notClosed .default 1 0).logicalActions,
+          (BundleLayout.ofCounts style .notClosed .default 2 0).logicalActions,
+          (BundleLayout.ofCounts style .notClosed .default 3 0).logicalActions]) =
+      [[0, 2, 2, 3], [0, 2, 2, 3], [0, 2, 2, 3]] := by
+  decide
+
+/-- The first spend of an empty bundle with separate spends and outputs in a value pool in
+the second stage of closure adds 1 logical action and 1 to the ZIP 218 number. -/
+example :
+    (BundleLayout.ofCounts .spendsAndOutputs .secondStage .default 1 0).logicalActions = 1 ∧
+      (BundleLayout.ofCounts .spendsAndOutputs .secondStage .default 1 0).zip218Count = 1 := by
+  decide
+
+/-! ## A context of the rules from NU6.3 -/
+
+/-- A context of the rules with the closure states from NU6.3 and the payouts `po`. Every
+value pool is usable, the account can receive change in every value pool, the mode fee is
+10,000, and the change strategy lists one change output in Ironwood. -/
+def nu6_3Context (po : Payouts) : RuleContext :=
+  { closures := fromNU6_3
+    payouts := po
+    settings := rejectSettings
+    usable := allPools
+    canReceiveChange := allPools
+    modeFee := fun _ _ => 10_000
+    changeModes := fun _ => [ironwoodOne] }
+
+/-- The layout context from NU6.3: the styles `stylesFromNU6_3` and the partial estimate
+`partialEstimate`. -/
+def nu6_3Layout : LayoutContext := partialContext stylesFromNU6_3
+
+/-! ## A transaction that crosses value pools -/
+
+/-- A transaction that spends 2 notes from Sapling and 3 notes from Orchard, pays 40,000
+in Ironwood, and has one change output in Orchard. The Sapling bundle has 2 dummy outputs.
+The Orchard bundle has separate actions: 3 spends and 1 change output in 4 actions. The
+Ironwood bundle has 2 actions for its one payment. The shielded logical actions are 8,
+and the sum of the ZIP 218 numbers is 10. -/
+example :
+    let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) orchardOne (countsOf 2 3 0)
+    numbers (L.shielded .sapling) = [2, 0, 2, 2, 4] ∧
+      numbers (L.shielded .orchard) = [3, 1, 3, 4, 4] ∧
+      numbers (L.shielded .ironwood) = [0, 1, 1, 2, 2] ∧ L.logicalActions = 8 ∧
+      L.zip218Total = 10 := by
+  decide
+
+/-- The same transaction is within the default limits, and `firstBreak?` returns `none`.
+Its partial estimate is 29,940 bytes. -/
+example :
+    let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) orchardOne (countsOf 2 3 0)
+    nu6_3Layout.sizeEstimate L = 29_940 ∧ defaultLimits.WithinLimits nu6_3Layout L ∧
+      defaultLimits.firstBreak? nu6_3Layout L = none := by
+  decide
+
+/-- One more Sapling spend in a transaction with no Sapling spend and no Sapling output adds
+2 shielded logical actions: the Sapling bundle goes from empty to 2 logical actions. -/
+example :
+    let ctx := nu6_3Context ironwoodPayment
+    (nu6_3Layout.layout ctx ironwoodOne (countsOf 0 0 0)).logicalActions = 2 ∧
+      (nu6_3Layout.layout ctx ironwoodOne ((countsOf 0 0 0).addOne (.notes
+          .sapling))).logicalActions =
+        4 := by
+  decide
+
+/-! ## Payments in a bundle with separate actions -/
+
+/-- Payouts: one payment of 1 in Orchard. -/
+def orchardPayment : Payouts :=
+  { payments := fun
+      | .orchard => [1]
+      | _ => []
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
+
+/-- With the styles from NU6.3, a payment in Ironwood is in a bundle with shared actions,
+and a payment in Orchard is in a bundle with separate actions, which a builder refuses. A
+request with the payment in Orchard does not pass the checks of a request, because Orchard
+is in the first stage of closure and holds a payment
+(`RuleContext.NoClosedPoolPayment`). -/
+example :
+    nu6_3Layout.NoPaymentInSeparateActions (nu6_3Context ironwoodPayment) ∧
+      ¬ nu6_3Layout.NoPaymentInSeparateActions (nu6_3Context orchardPayment) := by
+  decide
+
+/-- The outputs of a bundle are disabled only in the second stage of closure. -/
+example :
+    outputsEnabled .notClosed = true ∧ outputsEnabled .firstStage = true ∧
+      outputsEnabled .secondStage = false ∧ outputsEnabled .notActive = true := by
+  decide
+
+/-! ## Layouts that break one limit -/
+
+/-- The limits that the layout `L` respects under the limits `limits`, in the order of
+`Limit.order`: the bundle limit of Sapling, of Orchard and of Ironwood, the global limit,
+the size bound and the byte budget. Each element is `true` when the layout respects the limit. -/
+def respected (limits : Limits) (L : TransactionLayout) : List Bool :=
+  Limit.order.map fun k => decide (limits.Respects nu6_3Layout L k)
+
+/-- 299 Sapling spends with one change output in Ironwood break only the bundle limit of
+Sapling: the ZIP 218 number of the Sapling bundle is 301. -/
+example :
+    let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
+      (countsOf 299 0 0)
+    (L.shielded .sapling).zip218Count = 301 ∧
+      respected defaultLimits L = [false, true, true, true, true, true] := by
+  decide
+
+/-- The default limits with a bundle limit of 10 for Orchard and for Ironwood. -/
+def smallActionLimits : Limits :=
+  { defaultLimits with bundleLimit := fun
+      | .sapling => 300
+      | _ => 10 }
+
+/-- With a bundle limit of 10 for Orchard and for Ironwood, 11 Orchard spends break only
+the bundle limit of Orchard, and 11 Ironwood spends break only the bundle limit of
+Ironwood. -/
+example :
+    let ctx := nu6_3Context ironwoodPayment
+    respected smallActionLimits (nu6_3Layout.layout ctx ironwoodOne (countsOf 0 11 0)) =
+        [true, false, true, true, true, true] ∧
+      respected smallActionLimits (nu6_3Layout.layout ctx ironwoodOne (countsOf 0 0 11)) =
+        [true, true, false, true, true, true] := by
+  decide
+
+/-- 298 Sapling spends and 31 Ironwood spends break only the global limit: the ZIP 218
+numbers are 300 and 31, and their sum is 331. -/
+example :
+    let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
+      (countsOf 298 0 31)
+    L.zip218Total = 331 ∧ respected defaultLimits L = [true, true, true, false, true, true] := by
+  decide
+
+/-- For the layout with 298 Sapling spends and 31 Ironwood spends, the first limit that
+the layout breaks is the global limit. The layout respects the bundle limit of Orchard,
+which precedes the global limit (`Limits.respects_of_precedes_of_firstBreak?_eq_some`). -/
+example :
+    let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
+      (countsOf 298 0 31)
+    defaultLimits.firstBreak? nu6_3Layout L = some .global ∧
+      Limit.Precedes (.bundle .orchard) .global ∧ ¬ Limit.Precedes .size .global := by
+  decide
+
+/-- The bundle of Orchard respects its limit, by the first limit that the layout breaks. -/
+example :
+    defaultLimits.Respects nu6_3Layout
+      (nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne (countsOf 298 0 31))
+      (.bundle .orchard) :=
+  Limits.respects_of_precedes_of_firstBreak?_eq_some (k := .global) (by decide) (by decide)
+
+/-- 100 Ironwood spends break only the size bound of the partial estimate: the partial
+estimate has 104 actions, which is 328,224 bytes. The cap of Ironwood is 101, so a spend
+count below the cap can still break a limit. -/
+example :
+    let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
+      (countsOf 0 0 100)
+    nu6_3Layout.sizeEstimate L = 328_224 ∧
+      respected defaultLimits L = [true, true, true, true, false, true] := by
+  decide
+
+/-- 299 Sapling spends and 331 Orchard spends break the bundle limits of Sapling and of
+Orchard, the global limit and the size bound. The first limit that the layout breaks, in
+the order of `Limit.order`, is the bundle limit of Sapling. -/
+example :
+    let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
+      (countsOf 299 331 0)
+    respected defaultLimits L = [false, false, true, false, false, true] ∧
+      defaultLimits.firstBreak? nu6_3Layout L = some (.bundle .sapling) := by
+  decide
+
+/-- A split into two change outputs breaks the Sapling limit, and one change output does
+not. With one payment in Sapling and 298 Sapling spends, and with one change output in
+Sapling, the ZIP 218 number is 300; with two, it is 301. -/
+example :
+    let twoOutputs : ChangeMode := splitOf .sapling [5_000, 5_000]
+    let ctx := nu6_3Context saplingPayment
+    ((nu6_3Layout.layout ctx saplingOne (countsOf 298 0 0)).shielded .sapling).zip218Count =
+        300 ∧
+      ((nu6_3Layout.layout ctx twoOutputs (countsOf 298 0 0)).shielded .sapling).zip218Count =
+        301 ∧
+      defaultLimits.WithinLimits nu6_3Layout
+        (nu6_3Layout.layout ctx saplingOne (countsOf 298 0 0)) ∧
+      ¬ defaultLimits.WithinLimits nu6_3Layout
+        (nu6_3Layout.layout ctx twoOutputs (countsOf 298 0 0)) := by
+  decide
+
+/-- Without a payment in Sapling, the ZIP 218 number is the same with one and with two
+change outputs in Sapling, because the builder pads the outputs to two. -/
+example :
+    let twoOutputs : ChangeMode := splitOf .sapling [5_000, 5_000]
+    let ctx := nu6_3Context ironwoodPayment
+    ((nu6_3Layout.layout ctx saplingOne (countsOf 298 0 0)).shielded .sapling).zip218Count =
+        300 ∧
+      ((nu6_3Layout.layout ctx twoOutputs (countsOf 298 0 0)).shielded .sapling).zip218Count =
+        300 := by
+  decide
+
+/-! ## The caps -/
+
+/-- With the default limits and the closure states from NU6.3, the cap of Sapling is 298,
+from its bundle limit, and the caps of Orchard and Ironwood are 101, from the size
+bound. -/
+example :
+    defaultLimits.cap nu6_3Layout fromNU6_3 .sapling = 298 ∧
+      defaultLimits.sizeCap nu6_3Layout .sapling = 833 ∧
+      defaultLimits.cap nu6_3Layout fromNU6_3 .orchard = 101 ∧
+      defaultLimits.cap nu6_3Layout fromNU6_3 .ironwood = 101 := by
+  decide
+
+/-- With Sapling in the second stage of closure, the builder does not pad the Sapling
+outputs, and the cap of Sapling is 300. -/
+example : defaultLimits.cap nu6_3Layout saplingSecondStage .sapling = 300 := by
+  decide
+
+/-- With a size bound of 2,000,000 bytes, the cap from the size bound is 633 for Orchard
+and for Ironwood, and their caps are 330. -/
+example :
+    let limits : Limits := { defaultLimits with sizeBound := 2_000_000 }
+    limits.sizeCap nu6_3Layout .orchard = 633 ∧
+      limits.cap nu6_3Layout fromNU6_3 .orchard = 330 ∧
+      limits.cap nu6_3Layout fromNU6_3 .ironwood = 330 := by
+  decide
+
+/-- With 386 bytes for each Sapling spend and 3,158 bytes for each action, the sizes at
+transaction version 7, the cap from the size bound is 829 for Sapling and 101 for Orchard
+and for Ironwood. Only the divisor of `Limits.sizeCap` changes: the partial estimate of this
+module keeps the sizes of versions 5 and 6. -/
+example :
+    let lctx : LayoutContext :=
+      { nu6_3Layout with spendSize := fun
+          | .sapling => 386
+          | _ => 3_158 }
+    defaultLimits.sizeCap lctx .sapling = 829 ∧ defaultLimits.sizeCap lctx .orchard = 101 := by
+  decide
+
+/-- With a Sapling limit of 1, less than the padding minimum, the cap of Sapling is 0. One
+Sapling spend then breaks the limit, with the ZIP 218 number 3. -/
+example :
+    let limits : Limits :=
+      { defaultLimits with bundleLimit := fun
+          | .sapling => 1
+          | _ => 330 }
+    limits.cap nu6_3Layout fromNU6_3 .sapling = 0 ∧
+      ¬ limits.WithinLimits nu6_3Layout
+        (nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
+          (countsOf 1 0 0)) := by
+  decide
+
+/-! ## The styles and closure states before NU6.3 -/
+
+/-- Payouts with no payment. -/
+def noPayment : Payouts :=
+  { payments := fun _ => []
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
+
+/-- A context of the rules with the closure states from NU5 until NU6.3 and no payment.
+Sapling and Orchard are usable, and the account can receive change in them. Ironwood is
+not active and not usable. The mode fee is 10,000, and the change strategy lists one
+change output in Orchard. -/
+def untilNU6_3Context : RuleContext :=
+  { closures := fromNU5UntilNU6_3
+    payouts := noPayment
+    settings := rejectSettings
+    usable := notIronwood
+    canReceiveChange := notIronwood
+    modeFee := fun _ _ => 10_000
+    changeModes := fun _ => [orchardOne] }
+
+/-- A candidate with 3 notes in Orchard, worth 90,000 in all. -/
+def orchardCandidate : Candidate :=
+  { counts := countsOf 0 3 0
+    totals := countsOf 0 90_000 0 }
+
+/-- From NU5 until NU6.3, an Orchard bundle with 3 spends and 1 change output has shared
+actions: 3 actions, not 4 as from NU6.3. -/
+example :
+    numbers (((partialContext stylesUntilNU6_3).layout untilNU6_3Context orchardOne
+        (countsOf 0 3 0)).shielded .orchard) = [3, 1, 2, 3, 3] ∧
+      numbers ((nu6_3Layout.layout untilNU6_3Context orchardOne
+        (countsOf 0 3 0)).shielded .orchard) = [3, 1, 3, 4, 4] := by
+  decide
+
+/-- From NU5 until NU6.3, Ironwood is not active, and its bundle is empty by
+`LayoutContext.layout_notActive`. The context satisfies its guarantees, the source value
+pools of the candidate are usable, rule V3 holds, and the default padding does not require the
+bundle. -/
+example :
+    ((partialContext stylesUntilNU6_3).layout untilNU6_3Context orchardOne
+        orchardCandidate.counts).shielded .ironwood = BundleLayout.empty :=
+  LayoutContext.layout_notActive (by decide) (by decide) (by decide) rfl rfl
+
+end InputSelection.Examples.LayoutCases
