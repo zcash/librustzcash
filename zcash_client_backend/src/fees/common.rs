@@ -462,10 +462,15 @@ where
         .total_out()
         .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
 
-    let sapling_input_count = sapling
-        .bundle_type()
-        .num_spends(sapling.inputs().len())
-        .map_err(ChangeError::BundleError)?;
+    let sapling_input_count = |change_count| {
+        sapling
+            .bundle_type()
+            .num_spends(
+                sapling.inputs().len(),
+                sapling.outputs().len() + change_count,
+            )
+            .map_err(ChangeError::BundleError)
+    };
     let sapling_output_count = |change_count| {
         sapling
             .bundle_type()
@@ -612,7 +617,7 @@ where
             BlockHeight::from(target_height),
             transparent_input_sizes.clone(),
             transparent_output_sizes.clone(),
-            sapling_input_count,
+            sapling_input_count(0)?,
             sapling_output_count(0)?,
             orchard_action_count(0)?,
             ironwood_action_count(OutputManifest::ZERO)?,
@@ -749,7 +754,7 @@ where
                             // Count the change output when change is to be returned to the
                             // transparent pool.
                             .chain(transparent_change_size),
-                        sapling_input_count,
+                        sapling_input_count(target_change_counts.sapling())?,
                         sapling_output_count(target_change_counts.sapling())?,
                         orchard_action_count(target_change_counts.orchard())?,
                         ironwood_action_count(target_change_counts)?,
@@ -780,18 +785,19 @@ where
 
             // If we don't have as many change outputs as we expected, recompute the fee.
             let total_fee = if split_count < target_change_count {
+                let sapling_change_count = if change_pool == ShieldedPool::Sapling {
+                    split_count
+                } else {
+                    0
+                };
                 cfg.fee_rule
                     .fee_required(
                         cfg.params,
                         BlockHeight::from(target_height),
                         transparent_input_sizes,
                         transparent_output_sizes,
-                        sapling_input_count,
-                        sapling_output_count(if change_pool == ShieldedPool::Sapling {
-                            split_count
-                        } else {
-                            0
-                        })?,
+                        sapling_input_count(sapling_change_count)?,
+                        sapling_output_count(sapling_change_count)?,
                         orchard_action_count(if change_pool == ShieldedPool::Orchard {
                             split_count
                         } else {
@@ -1341,7 +1347,7 @@ where
         let hypothetical_actions = |t_extra, s_extra, _o_extra, _i_extra| {
             let s_spend_count = sapling
                 .bundle_type()
-                .num_spends(s_req_inputs + s_extra)
+                .num_spends(s_req_inputs + s_extra, s_outputs_len + change.sapling)
                 .map_err(ChangeError::BundleError)?;
 
             let s_output_count = sapling

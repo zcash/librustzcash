@@ -1321,13 +1321,18 @@ impl PoolClosures {
 ///
 /// [§ 7.1.2 Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
 fn orchard_is_disabled<P: Parameters>(params: &P, height: BlockHeight) -> bool {
-    let disabled_height = match params.network_type() {
+    orchard_disabled_height(params.network_type()).is_some_and(|start| start <= height)
+        && !params.is_nu_active(NetworkUpgrade::Nu6_2, height)
+}
+
+/// Returns the height from which the consensus rules disable the Orchard pool on a network of this
+/// type, until NU6.2 activates, or `None` if they do not disable the pool there.
+const fn orchard_disabled_height(network_type: NetworkType) -> Option<BlockHeight> {
+    match network_type {
         NetworkType::Main => Some(MAINNET_ORCHARD_DISABLED_HEIGHT),
         NetworkType::Test => Some(TESTNET_ORCHARD_DISABLED_HEIGHT),
         NetworkType::Regtest => None,
-    };
-    disabled_height.is_some_and(|start| start <= height)
-        && !params.is_nu_active(NetworkUpgrade::Nu6_2, height)
+    }
 }
 
 #[cfg(any(test, feature = "test-dependencies"))]
@@ -1347,6 +1352,25 @@ pub mod testing {
             NetworkType::Test,
             NetworkType::Regtest,
         ])
+    }
+
+    /// Returns the height from which the consensus rules disable the Orchard pool on a network, until
+    /// NU6.2 activates ([§ 7.1.2 Transaction Consensus Rules]).
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `network_type`: the type of the network.
+    ///
+    /// Outputs: the height, or `None` for [`NetworkType::Regtest`], on which the consensus rules do not
+    /// disable the pool. From this height until NU6.2 activates, [`PoolClosures::at_height`] gives the
+    /// Orchard pool the state [`PoolClosure::NotActive`].
+    ///
+    /// Side effects: None.
+    ///
+    /// [§ 7.1.2 Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
+    pub const fn orchard_disabled_height(network_type: NetworkType) -> Option<BlockHeight> {
+        super::orchard_disabled_height(network_type)
     }
 
     pub fn arb_branch_id() -> impl Strategy<Value = BranchId> {
@@ -1520,17 +1544,13 @@ mod tests {
     use crate::ShieldedPool;
 
     use super::{
-        BlockHeight, BranchId, MAIN_NETWORK, NetworkUpgrade, Parameters, PoolClosure, PoolClosures,
-        TEST_NETWORK, UPGRADES_IN_ORDER,
-        testing::{arb_pool_closure, arb_pool_closures},
+        BlockHeight, BranchId, MAIN_NETWORK, NetworkType, NetworkUpgrade, Parameters, PoolClosure,
+        PoolClosures, TEST_NETWORK, UPGRADES_IN_ORDER,
+        testing::{arb_pool_closure, arb_pool_closures, orchard_disabled_height},
     };
 
     #[cfg(feature = "local-consensus")]
-    use {
-        super::{H0, NetworkType},
-        crate::local_consensus::LocalNetwork,
-        alloc::vec::Vec,
-    };
+    use {super::H0, crate::local_consensus::LocalNetwork, alloc::vec::Vec};
 
     /// Every shielded value pool.
     const SHIELDED_POOLS: [ShieldedPool; 3] = [
@@ -1552,6 +1572,19 @@ mod tests {
         (NetworkType::Main, SPECIFIED_MAINNET_DISABLED_HEIGHT),
         (NetworkType::Test, SPECIFIED_TESTNET_DISABLED_HEIGHT),
     ];
+
+    #[test]
+    fn the_orchard_disabled_height_of_each_network_type_is_the_specified_one() {
+        for (network_type, exp_height) in [
+            (NetworkType::Main, Some(SPECIFIED_MAINNET_DISABLED_HEIGHT)),
+            (NetworkType::Test, Some(SPECIFIED_TESTNET_DISABLED_HEIGHT)),
+            (NetworkType::Regtest, None),
+        ] {
+            let height = orchard_disabled_height(network_type);
+
+            assert_eq!(height, exp_height, "{network_type:?}");
+        }
+    }
 
     /// The greatest block height that [`BlockHeight`] can represent.
     #[cfg(feature = "local-consensus")]

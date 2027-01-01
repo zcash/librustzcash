@@ -10,7 +10,7 @@ use zcash_primitives::transaction::{
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 
 use super::{
-    crossing::{Crossing, Preparable, SaplingToIronwood, const_limit, sapling_preparation_builder},
+    crossing::{Crossing, Preparable, SaplingToIronwood, const_limit, sapling_preparation_forms},
     orchard_family::Ironwood,
     sapling::Sapling,
     sealed::{CrossingOps, Internal, PreparableOps, Sealed},
@@ -74,6 +74,7 @@ impl<const SPENDS: u32, const OUTPUTS: u32> PreparableOps
     where
         P: Parameters,
     {
-        sapling_preparation_builder(params, target_height, Self::PREPARATION_SHAPE)
+        let forms = const { sapling_preparation_forms(Self::PREPARATION_SHAPE) };
+        DeferredPcztBuilder::new_with_forms(params, target_height, forms)
     }
 }

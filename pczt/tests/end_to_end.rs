@@ -46,7 +46,10 @@ use zcash_keys::{
 };
 use zcash_note_encryption::try_note_decryption;
 use zcash_primitives::transaction::{
-    builder::{BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, PcztResult},
+    builder::{
+        ActionBundleForm, ActionOutputs, BuildConfig, Builder, BundleAnchors, BundleForms,
+        BundlePadding, DeferredPcztBuilder, PcztResult,
+    },
     fees::{FeeRule, transparent::InputSize, zip317},
     sighash::{PrecomputedSighashData, SignableInput, V7SighashData},
     txid::to_txid,
@@ -4105,17 +4108,18 @@ fn sapling_to_ironwood_fee(spends: usize, outputs: usize, ironwood_actions: usiz
 
 /// Returns the builder of a V7 transaction with deferred anchors and this Sapling padding.
 fn deferred_sapling_builder(padding: Padding) -> DeferredPcztBuilder<LocalNetwork> {
-    let orchard_padding = BundlePadding::DEFAULT;
-    let ironwood_padding = BundlePadding::DEFAULT;
     let params = nu8_test_network();
-    let mut builder = DeferredPcztBuilder::new::<zip317::FeeRule>(
+    let forms = BundleForms::new(
+        padding,
+        ActionBundleForm::DEFAULT,
+        ActionBundleForm::DEFAULT,
+    );
+    let mut builder = DeferredPcztBuilder::new_with_forms::<zip317::FeeRule>(
         params,
         DEFERRED_SAPLING_TARGET_HEIGHT,
-        orchard_padding,
-        ironwood_padding,
+        forms,
     )
-    .unwrap()
-    .with_sapling_padding(padding);
+    .unwrap();
     builder
         .propose_version::<zip317::FeeRule>(TxVersion::V7)
         .unwrap();
@@ -4187,7 +4191,7 @@ fn extract_sapling_bundle(
 #[test]
 fn sapling_spend_is_signed_before_its_anchor_is_known() {
     // One spend and one output, padded to two outputs by default.
-    let padding = Padding::NONE;
+    let padding = Padding::DEFAULT;
     let (exp_spends, exp_outputs) = (1, 2);
     check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
 }
@@ -4196,8 +4200,9 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
 /// transaction, like the genuine one.
 #[test]
 fn padded_sapling_spends_share_the_deferred_anchor() {
-    let (exp_spends, exp_outputs) = (3, 4);
-    let padding = Padding::new(exp_spends, exp_outputs);
+    let (min_spends, min_outputs) = (3, 4);
+    let padding = Padding::new(min_spends, min_outputs);
+    let (exp_spends, exp_outputs) = (usize::from(min_spends), usize::from(min_outputs));
     check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
 }
 
@@ -4219,7 +4224,8 @@ fn padded_sapling_transactions_have_one_shape() {
 
     // Split one note, merge every note, and move one note.
     for (spent, created) in [(1, NOTES), (NOTES, 1), (1, 1)] {
-        let padding = Padding::new(NOTES, NOTES);
+        let minimum = u8::try_from(NOTES).unwrap();
+        let padding = Padding::new(minimum, minimum);
         let mut builder = deferred_sapling_builder(padding);
         for (i, note) in wallet.notes[..spent].iter().enumerate() {
             let position = SaplingWallet::<NOTES>::position(i);
@@ -4816,4 +4822,230 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
             .verify(&other_sapling_sighash, spend.spend_auth_sig())
             .is_err()
     );
+}
+
+/// The form of an Orchard or an Ironwood bundle with the default padding, whose outputs are
+/// disabled.
+const OUTPUTS_DISABLED: ActionBundleForm =
+    ActionBundleForm::new(BundlePadding::DEFAULT, ActionOutputs::Disabled);
+
+/// Fails unless the encoded flags of the bundle have `enableOutputs` 0 and `enableSpends` 1.
+fn assert_outputs_disabled(bundle: &orchard::Bundle<orchard::bundle::Authorized, ZatBalance>) {
+    assert!(bundle.flags().spends_enabled());
+    assert!(!bundle.flags().outputs_enabled());
+}
+
+/// A Sapling bundle with one spend and no Output description is signed, updated with its anchor,
+/// proved and extracted. The extraction verifies the proof and the signatures.
+#[test]
+fn a_sapling_bundle_without_outputs_completes_the_roles() {
+    const FUNDING: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+    const NOTE: usize = 0;
+    let (exp_spends, exp_outputs) = (1, 0);
+    let wallet = SaplingWallet::<1>::new(FUNDING);
+    let orchard_sk = orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap();
+    let orchard_fvk = orchard::keys::FullViewingKey::from(&orchard_sk);
+    let recipient = orchard_fvk.address_at(0u32, orchard::keys::Scope::External);
+    let fee_rule = zip317::FeeRule::standard();
+    let ironwood_flags = orchard::bundle::BundleVersion::ironwood_v3().default_flags();
+    let ironwood_actions = BundlePadding::DEFAULT
+        .bundle_type()
+        .num_actions(ironwood_flags, 0, 1)
+        .unwrap();
+    let exp_fee = sapling_to_ironwood_fee(exp_spends, exp_outputs, ironwood_actions);
+    let crossing = (FUNDING - exp_fee).unwrap();
+    let prover = LocalTxProver::bundled();
+    let no_padding = Padding::new(0, 0);
+    let mut builder = deferred_sapling_builder(no_padding);
+    builder
+        .add_sapling_spend::<zip317::FeeRule>(
+            wallet.fvk.clone(),
+            wallet.notes[NOTE].clone(),
+            SaplingWallet::<1>::position(NOTE),
+        )
+        .unwrap();
+    builder
+        .add_ironwood_output::<zip317::FeeRule>(None, recipient, crossing, MemoBytes::empty())
+        .unwrap();
+
+    let PcztResult {
+        pczt_parts,
+        sapling_meta,
+        ..
+    } = builder
+        .build_for_pczt(UnwrapErr(SysRng), &fee_rule)
+        .unwrap();
+    let index = sapling_meta.spend_index(0).unwrap();
+    let created = transport(Creator::build_from_parts(pczt_parts).unwrap());
+    let signed = transport(sign_sapling_spends(created, &[index], &wallet.extsk));
+    let updated = Updater::new(signed)
+        .expect("valid PCZT")
+        .set_sapling_anchor(wallet.anchor)
+        .unwrap()
+        .set_sapling_spend_witnesses([(index, wallet.merkle_paths[NOTE].clone())])
+        .unwrap()
+        .set_ironwood_anchor(orchard::Anchor::empty_tree())
+        .unwrap()
+        .finish();
+    let proved = Prover::new(updated)
+        .expect("valid PCZT")
+        .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover)
+        .unwrap()
+        .create_ironwood_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
+        .unwrap()
+        .finish();
+    let received = transport(proved);
+    let bundle = extract_sapling_bundle(received, &prover, exp_spends, exp_outputs, wallet.anchor);
+
+    assert_eq!(*bundle.value_balance(), ZatBalance::from(FUNDING));
+}
+
+/// An Orchard bundle whose `enableOutputs` flag is 0 is signed, updated with its anchor, proved
+/// and extracted. The extraction verifies the proof and the signatures.
+#[test]
+fn an_orchard_bundle_with_outputs_disabled_completes_the_roles() {
+    const FUNDING: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+    let sk = orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap();
+    let ask = orchard::keys::SpendAuthorizingKey::from(&sk);
+    let fvk = orchard::keys::FullViewingKey::from(&sk);
+    let recipient = fvk.address_at(0u32, orchard::keys::Scope::External);
+    let note = received_orchard_note(recipient, FUNDING, [1; 32], NoteVersion::V2);
+    let (anchor, [merkle_path]) = witnessed_orchard_notes([&note]);
+    let fee_rule = zip317::FeeRule::standard();
+    for version in [TxVersion::V6, TxVersion::V7] {
+        let builder_with_output = |value| {
+            let forms = BundleForms::new(
+                Padding::DEFAULT,
+                OUTPUTS_DISABLED,
+                ActionBundleForm::DEFAULT,
+            );
+            let mut builder = DeferredPcztBuilder::new_with_forms::<zip317::FeeRule>(
+                nu8_test_network(),
+                DEFERRED_SAPLING_TARGET_HEIGHT,
+                forms,
+            )
+            .unwrap();
+            builder.propose_version::<zip317::FeeRule>(version).unwrap();
+            builder
+                .add_orchard_spend::<zip317::FeeRule>(fvk.clone(), note)
+                .unwrap();
+            builder
+                .add_ironwood_output::<zip317::FeeRule>(None, recipient, value, MemoBytes::empty())
+                .unwrap();
+            builder
+        };
+        let fee = builder_with_output(FUNDING).get_fee(&fee_rule).unwrap();
+        let crossing = (FUNDING - fee).unwrap();
+
+        let PcztResult {
+            pczt_parts,
+            orchard_meta,
+            ..
+        } = builder_with_output(crossing)
+            .build_for_pczt(UnwrapErr(SysRng), &fee_rule)
+            .unwrap();
+        let index = orchard_meta.spend_action_index(0).unwrap();
+        let created = transport(Creator::build_from_parts(pczt_parts).unwrap());
+        let finalized = IoFinalizer::new(created)
+            .finalize_io(UnwrapErr(SysRng))
+            .unwrap();
+        let mut signer = Signer::new(finalized, NetworkType::Regtest).unwrap();
+        signer.sign_orchard(UnwrapErr(SysRng), index, &ask).unwrap();
+        let signed = transport(signer.finish());
+        let updated = Updater::new(signed)
+            .expect("valid PCZT")
+            .set_orchard_anchor(anchor)
+            .unwrap()
+            .set_orchard_spend_witnesses([(index, merkle_path.clone())])
+            .unwrap()
+            .set_ironwood_anchor(orchard::Anchor::empty_tree())
+            .unwrap()
+            .finish();
+        let proved = Prover::new(updated)
+            .expect("valid PCZT")
+            .create_orchard_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
+            .unwrap()
+            .create_ironwood_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
+            .unwrap()
+            .finish();
+        let tx = TransactionExtractor::new(transport(proved))
+            .extract(UnwrapErr(SysRng))
+            .unwrap();
+
+        let bundle = tx.orchard_bundle().expect("the transaction spends a note");
+        assert_eq!(tx.version(), version);
+        assert_outputs_disabled(bundle);
+        assert_eq!(*bundle.value_balance(), ZatBalance::from(FUNDING));
+    }
+}
+
+/// An Ironwood bundle whose `enableOutputs` flag is 0 pays a transparent output. It is signed,
+/// proved and extracted. The extraction verifies the proof and the signatures.
+#[test]
+fn an_ironwood_bundle_with_outputs_disabled_completes_the_roles() {
+    const FUNDING: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+    let sk = orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap();
+    let ask = orchard::keys::SpendAuthorizingKey::from(&sk);
+    let fvk = orchard::keys::FullViewingKey::from(&sk);
+    let address = fvk.address_at(0u32, orchard::keys::Scope::External);
+    let note = received_orchard_note(address, FUNDING, [1; 32], NoteVersion::V3);
+    let (anchor, [merkle_path]) = witnessed_orchard_notes([&note]);
+    let recipient = TransparentAddress::PublicKeyHash([0; 20]);
+    let fee_rule = zip317::FeeRule::standard();
+    for version in [TxVersion::V6, TxVersion::V7] {
+        let builder_with_output = |value| {
+            let anchors = BundleAnchors::NONE.with_ironwood(Some(anchor));
+            let forms = BundleForms::new(
+                Padding::DEFAULT,
+                ActionBundleForm::DEFAULT,
+                OUTPUTS_DISABLED,
+            );
+            let mut builder = Builder::new_with_forms::<zip317::FeeRule>(
+                nu8_test_network(),
+                DEFERRED_SAPLING_TARGET_HEIGHT,
+                anchors,
+                forms,
+            )
+            .unwrap();
+            builder.propose_version::<zip317::FeeRule>(version).unwrap();
+            builder
+                .add_ironwood_spend::<zip317::FeeRule>(fvk.clone(), note, merkle_path.clone())
+                .unwrap();
+            builder.add_transparent_output(&recipient, value).unwrap();
+            builder
+        };
+        let fee = builder_with_output(FUNDING).get_fee(&fee_rule).unwrap();
+        let paid = (FUNDING - fee).unwrap();
+
+        let PcztResult {
+            pczt_parts,
+            ironwood_meta,
+            ..
+        } = builder_with_output(paid)
+            .build_for_pczt(UnwrapErr(SysRng), &fee_rule)
+            .unwrap();
+        let index = ironwood_meta.spend_action_index(0).unwrap();
+        let created = transport(Creator::build_from_parts(pczt_parts).unwrap());
+        let finalized = IoFinalizer::new(created)
+            .finalize_io(UnwrapErr(SysRng))
+            .unwrap();
+        let mut signer = Signer::new(finalized, NetworkType::Regtest).unwrap();
+        signer
+            .sign_ironwood(UnwrapErr(SysRng), index, &ask)
+            .unwrap();
+        let signed = transport(signer.finish());
+        let proved = Prover::new(signed)
+            .expect("valid PCZT")
+            .create_ironwood_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
+            .unwrap()
+            .finish();
+        let tx = TransactionExtractor::new(transport(proved))
+            .extract(UnwrapErr(SysRng))
+            .unwrap();
+
+        let bundle = tx.ironwood_bundle().expect("the transaction spends a note");
+        assert_eq!(tx.version(), version);
+        assert_outputs_disabled(bundle);
+        assert_eq!(*bundle.value_balance(), ZatBalance::from(FUNDING));
+    }
 }

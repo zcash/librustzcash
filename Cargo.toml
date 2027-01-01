@@ -234,3 +234,11 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(live_network_tests)',
   'cfg(zcash_unrecognized_consensus_branch, values("allow"))',
 ] }
+
+[patch.crates-io]
+# The revision that makes the padding a field of `BundleType::Transactional`, lets a `Padding` set a
+# minimum number of outputs below two, holds the minimums of a `Padding` in `u8`, and makes
+# `Builder::try_value_balance` public. With this revision, a spend or an output that `Builder`
+# refuses also leaves that builder unchanged. To be dropped when a release of `sapling-crypto` has
+# all of these changes.
+sapling-crypto = { git = "https://github.com/zcash/sapling-crypto.git", rev = "a46ec70037ab0cd349a6e28838a5074fcf46fb4e" }

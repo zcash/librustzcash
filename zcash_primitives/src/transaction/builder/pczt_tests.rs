@@ -2,6 +2,7 @@
 
 use core::convert::Infallible;
 
+use sapling::builder::Padding;
 use zcash_protocol::{
     consensus::{BlockHeight, NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD},
     local_consensus::LocalNetwork,
@@ -11,7 +12,8 @@ use zcash_protocol::{
 use crate::transaction::{
     TxVersion,
     builder::{
-        BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, PcztParts,
+        ActionBundleForm, BuildConfig, Builder, BundleForms, BundlePadding, DeferredPcztBuilder,
+        PcztParts,
         tests::{nu6_3_test_network, nu8_test_network},
     },
     fees::{FeeRule, fixed, transparent::InputSize, zip317},
@@ -36,7 +38,7 @@ mod versions;
 const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
 
 /// The largest number of Sapling spends or outputs that the tests pad a bundle to.
-const MAX_SAPLING_PADDING: usize = 16;
+const MAX_SAPLING_PADDING: u8 = 16;
 
 /// The actions of a bundle with one spend and one output, under [`BundlePadding::DEFAULT`].
 const TRANSFER_ACTIONS: usize = 2;
@@ -92,6 +94,25 @@ fn deferred_with_padding(
     let mut builder =
         DeferredPcztBuilder::new::<Infallible>(params, height, orchard_padding, ironwood_padding)
             .unwrap();
+    builder.propose_version::<Infallible>(version).unwrap();
+    builder
+}
+
+fn deferred_with_sapling_padding(
+    version: TxVersion,
+    padding: Padding,
+) -> DeferredPcztBuilder<LocalNetwork> {
+    let action_form = ActionBundleForm::DEFAULT;
+    deferred_with_forms(version, BundleForms::new(padding, action_form, action_form))
+}
+
+fn deferred_with_forms(
+    version: TxVersion,
+    forms: BundleForms,
+) -> DeferredPcztBuilder<LocalNetwork> {
+    let (params, height) = network();
+    let mut builder =
+        DeferredPcztBuilder::new_with_forms::<Infallible>(params, height, forms).unwrap();
     builder.propose_version::<Infallible>(version).unwrap();
     builder
 }

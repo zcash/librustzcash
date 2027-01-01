@@ -11,7 +11,7 @@ use orchard::{
 use rand_core::{CryptoRng, Rng};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::{
-    builder::{BundlePadding, DeferredPcztBuilder, Error as BuilderError, PcztResult},
+    builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
     fees::zip317::FeeError as Zip317FeeError,
 };
 use zcash_protocol::{
@@ -24,7 +24,7 @@ use super::{
     binding::BindingTime,
     crossing::{
         Crossing, ExternallySignable, OrchardToIronwood, Preparable, const_limit,
-        orchard_preparation_padding,
+        orchard_preparation_forms,
     },
     orchard_family::{Ironwood, Orchard},
     sealed::{CrossingOps, Internal, PoolOps, PreparableOps, RealSpend, Sealed, SpendableOps},
@@ -197,11 +197,7 @@ impl<const ACTIONS: u32> PreparableOps for LateBoundCrossing<ACTIONS> {
     where
         P: Parameters,
     {
-        DeferredPcztBuilder::new(
-            params,
-            target_height,
-            const { orchard_preparation_padding(Self::PREPARATION_SHAPE) },
-            BundlePadding::DEFAULT,
-        )
+        let forms = const { orchard_preparation_forms(Self::PREPARATION_SHAPE) };
+        DeferredPcztBuilder::new_with_forms(params, target_height, forms)
     }
 }

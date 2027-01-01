@@ -7,15 +7,12 @@ use orchard::{keys::Scope, note::NoteVersion};
 use proptest::prelude::*;
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
-use sapling::{
-    builder::{BundleType, Padding},
-    zip32::testing::arb_extended_spending_key,
-};
+use sapling::{builder::Padding, zip32::testing::arb_extended_spending_key};
 use zcash_protocol::{local_consensus::LocalNetwork, memo::MemoBytes, value::Zatoshis};
 
 use super::{
     MAX_REQUIRED_ACTIONS, MAX_SAPLING_PADDING, NOTE_VALUE, TRANSFER_ACTIONS, action_counts,
-    deferred, deferred_with_padding, fee_rule, shielded_fee,
+    deferred_with_padding, deferred_with_sapling_padding, fee_rule, shielded_fee,
 };
 use crate::transaction::{
     TxVersion,
@@ -104,12 +101,12 @@ proptest! {
     }
 }
 
-/// Returns a V7 builder that moves one Ironwood note.
-fn deferred_ironwood_transfer() -> DeferredPcztBuilder<LocalNetwork> {
+/// Returns a V7 builder that moves one Ironwood note. A Sapling bundle has the given padding.
+fn deferred_ironwood_transfer(sapling_padding: Padding) -> DeferredPcztBuilder<LocalNetwork> {
     let (fvk, note, _) = orchard_note_with_version(NoteVersion::V3, NOTE_VALUE);
     let recipient = fvk.address_at(0u32, Scope::External);
     let memo = MemoBytes::empty();
-    let mut builder = deferred(TxVersion::V7);
+    let mut builder = deferred_with_sapling_padding(TxVersion::V7, sapling_padding);
     builder.add_ironwood_spend::<Infallible>(fvk, note).unwrap();
     builder
         .add_ironwood_output::<Infallible>(None, recipient, NOTE_VALUE, memo)
@@ -136,16 +133,15 @@ proptest! {
         let memo = MemoBytes::empty();
         let zip317_rule = zip317::FeeRule::standard();
         let zero_fee_rule = fee_rule();
-        let mut builder = deferred(TxVersion::V7).with_sapling_padding(padding);
+        let mut builder = deferred_with_sapling_padding(TxVersion::V7, padding);
         builder
             .add_sapling_spend::<Infallible>(fvk, note, position)
             .unwrap();
         builder
             .add_sapling_output::<Infallible>(None, recipient, NOTE_VALUE, memo)
             .unwrap();
-        let default_outputs = BundleType::DEFAULT.num_outputs(1, 1).unwrap();
-        let exp_spends = min_spends.max(1);
-        let exp_outputs = min_outputs.max(default_outputs);
+        let exp_spends = usize::from(min_spends.max(1));
+        let exp_outputs = usize::from(min_outputs.max(1));
         let ironwood_actions = 0;
         let orchard_actions = 0;
         let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, ironwood_actions);
@@ -166,22 +162,22 @@ proptest! {
     /// them.
     #[test]
     fn deferred_sapling_padding_adds_spends_to_an_output_only_bundle(
-        exp_spends in 0..=MAX_SAPLING_PADDING,
+        min_spends in 0..=MAX_SAPLING_PADDING,
         min_outputs in 0..=MAX_SAPLING_PADDING,
         extsk in arb_extended_spending_key(),
     ) {
         let (_, recipient) = extsk.default_address();
-        let padding = Padding::new(exp_spends, min_outputs);
+        let padding = Padding::new(min_spends, min_outputs);
         let memo = MemoBytes::empty();
         let zip317_rule = zip317::FeeRule::standard();
         let zero_fee_rule = fee_rule();
-        let mut builder = deferred_ironwood_transfer().with_sapling_padding(padding);
+        let mut builder = deferred_ironwood_transfer(padding);
         // From NU8, no value may enter Sapling.
         builder
             .add_sapling_output::<Infallible>(None, recipient, Zatoshis::ZERO, memo)
             .unwrap();
-        let default_outputs = BundleType::DEFAULT.num_outputs(0, 1).unwrap();
-        let exp_outputs = min_outputs.max(default_outputs);
+        let exp_spends = usize::from(min_spends);
+        let exp_outputs = usize::from(min_outputs.max(1));
         let orchard_actions = 0;
         let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, TRANSFER_ACTIONS);
 
@@ -207,10 +203,11 @@ proptest! {
         let padding = Padding::new(min_spends, min_outputs);
         let zip317_rule = zip317::FeeRule::standard();
         let zero_fee_rule = fee_rule();
-        let builder = deferred_ironwood_transfer();
-        let exp_fee = builder.get_fee(&zip317_rule).unwrap();
+        let exp_fee = deferred_ironwood_transfer(Padding::DEFAULT)
+            .get_fee(&zip317_rule)
+            .unwrap();
+        let padded = deferred_ironwood_transfer(padding);
 
-        let padded = builder.with_sapling_padding(padding);
         let fee = padded.get_fee(&zip317_rule).unwrap();
         let parts = padded
             .build_for_pczt(UnwrapErr(SysRng), &zero_fee_rule)
@@ -220,35 +217,5 @@ proptest! {
         prop_assert_eq!(fee, exp_fee);
         prop_assert!(parts.sapling.is_none());
         prop_assert!(parts.ironwood.is_some());
-    }
-
-    /// A second padding replaces the first one, even where the first one asks for more.
-    #[test]
-    fn deferred_sapling_padding_is_replaced_by_a_later_call(
-        first_spends in 0..=MAX_SAPLING_PADDING,
-        first_outputs in 0..=MAX_SAPLING_PADDING,
-        exp_spends in 0..=MAX_SAPLING_PADDING,
-        min_outputs in 0..=MAX_SAPLING_PADDING,
-        extsk in arb_extended_spending_key(),
-    ) {
-        let (_, recipient) = extsk.default_address();
-        let first = Padding::new(first_spends, first_outputs);
-        let second = Padding::new(exp_spends, min_outputs);
-        let memo = MemoBytes::empty();
-        let zip317_rule = zip317::FeeRule::standard();
-        let mut builder = deferred_ironwood_transfer()
-            .with_sapling_padding(first)
-            .with_sapling_padding(second);
-        builder
-            .add_sapling_output::<Infallible>(None, recipient, Zatoshis::ZERO, memo)
-            .unwrap();
-        let default_outputs = BundleType::DEFAULT.num_outputs(0, 1).unwrap();
-        let exp_outputs = min_outputs.max(default_outputs);
-        let orchard_actions = 0;
-        let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, TRANSFER_ACTIONS);
-
-        let fee = builder.get_fee(&zip317_rule).unwrap();
-
-        prop_assert_eq!(fee, exp_fee);
     }
 }

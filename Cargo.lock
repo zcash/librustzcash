@@ -4750,8 +4750,7 @@ dependencies = [
 [[package]]
 name = "sapling-crypto"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e9623f928538199a2581e8eba16393dc15d09789de449f8c13e86024a02c9b2"
+source = "git+https://github.com/zcash/sapling-crypto.git?rev=a46ec70037ab0cd349a6e28838a5074fcf46fb4e#a46ec70037ab0cd349a6e28838a5074fcf46fb4e"
 dependencies = [
  "aes",
  "bellman",

@@ -19,15 +19,16 @@ use ::transparent::{
     bundle::{TxOut, pq},
 };
 use zcash_protocol::{
-    PoolType,
-    consensus::{self, BlockHeight, BranchId, Parameters},
+    PoolType, ShieldedPool,
+    consensus::{self, BlockHeight, BranchId, Parameters, PoolClosure, PoolClosures},
     memo::MemoBytes,
     value::{BalanceError, ZatBalance, Zatoshis},
+    zip218::ShieldedCounts,
 };
 use zcash_script::{op, opcode::PushValue, script};
 
 use crate::transaction::{
-    EffectsOnly, Transaction, TransactionData, TxVersion, coinbase,
+    EffectsOnly, Transaction, TransactionData, TxVersion, check_v7_orchard_pool_balance, coinbase,
     components::orchard::bundle_version_for_branch,
     fees::{
         FeeRule,
@@ -57,8 +58,20 @@ use {
 #[cfg(feature = "transparent-inputs")]
 use ::transparent::builder::{PqInputInfo, TransparentInputInfo};
 
+use self::{
+    forms::coinbase_shielded_counts,
+    sides::{SideCounts, check_transaction_sides},
+};
 use super::components::sapling::zip212_enforcement;
 use super::sighash::SighashError;
+
+mod forms;
+mod sides;
+
+pub use self::forms::{
+    ActionBundleForm, ActionOutputs, BundleContents, BundleForms, ShieldedContents,
+    UnsatisfiableForm,
+};
 
 pub use zcash_protocol::zip315::{
     BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA,
@@ -82,6 +95,12 @@ impl<FE: fmt::Display> fmt::Display for FeeError<FE> {
             FeeError::FeeRule(e) => write!(f, "An error occurred in fee calculation: {e}"),
             FeeError::Bundle(b) => write!(f, "Bundle structure invalid in fee calculation: {b}"),
         }
+    }
+}
+
+impl<FE> From<UnsatisfiableForm> for FeeError<FE> {
+    fn from(e: UnsatisfiableForm) -> Self {
+        FeeError::Bundle(e.reason())
     }
 }
 
@@ -189,12 +208,49 @@ pub enum Error<FE, SE = Infallible> {
         /// The Sapling value balance (spends minus outputs), which is negative.
         value_balance: ZatBalance,
     },
-    /// The builder was constructed with a target height before NU5 activation, but an Orchard
-    /// spend or output was added.
+    /// The Orchard change outputs are worth more than the Orchard spends, which would add value to
+    /// the Orchard pool in a transaction of a version before V7. The consensus rules forbid this from
+    /// NU6.3 activation onward. A builder returns [`Error::V7Consensus`] for a V7 transaction that
+    /// breaks the rule.
+    OrchardPoolDeposit {
+        /// The Orchard value balance (spends minus outputs), which is negative.
+        value_balance: ZatBalance,
+    },
+    /// The builder has no support for the Orchard pool, but an Orchard spend or output was added,
+    /// or the form that the caller stated for the Orchard bundle requires the bundle. This is so
+    /// for a target height before NU5 activation, without an Orchard anchor, for a
+    /// [`BuildConfig::Coinbase`] configuration from NU6.3 activation onward, and for a
+    /// [`BuildConfig::V7Coinbase`] configuration. If the caller stated the forms of the bundles,
+    /// this is also so at the heights before NU6.2 activation at which the consensus rules disable
+    /// the Orchard pool (see [`PoolClosures::at_height`]).
     OrchardBuilderNotAvailable,
-    /// The builder was constructed with a target height before NU6.3 activation,
-    /// or without an Ironwood anchor, but an Ironwood spend or output was added.
+    /// The builder has no support for the Ironwood pool, but an Ironwood spend or output was added,
+    /// or the form that the caller stated for the Ironwood bundle requires the bundle. This is so
+    /// for a target height before NU6.3 activation, and without an Ironwood anchor.
     IronwoodBuilderNotAvailable,
+    /// The transaction has no transparent input, no Sapling Spend description, and no Orchard or
+    /// Ironwood Action whose `enableSpends` flag is 1. For a transaction of a version before V7
+    /// without JoinSplit descriptions, the consensus rules
+    /// ([§ 7.1.2 Transaction Consensus Rules]) require such an input. The error holds the version
+    /// of the transaction.
+    ///
+    /// Only a builder whose caller stated the forms of the bundles returns this error. A builder
+    /// returns [`Error::V7Consensus`] for a V7 transaction without an input.
+    ///
+    /// [§ 7.1.2 Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
+    NoInputs(TxVersion),
+    /// The transaction has no transparent output, no Sapling Output description, and no Orchard or
+    /// Ironwood Action whose `enableOutputs` flag is 1. For a transaction of a version before V7
+    /// without JoinSplit descriptions, the consensus rules
+    /// ([§ 7.1.2 Transaction Consensus Rules]) require such an output. The error holds the version
+    /// of the transaction.
+    ///
+    /// Only a builder whose caller stated the forms of the bundles returns this error. A builder
+    /// returns [`Error::V7Consensus`] for a V7 transaction that has neither such an output nor a
+    /// positive ZIP 233 amount, which the rule of V7 accepts in the place of an output.
+    ///
+    /// [§ 7.1.2 Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
+    NoOutputs(TxVersion),
     /// Anchors can be deferred to proving time only under a transaction version whose
     /// txid and sighash exclude shielded anchors (V6, NU6.3 onward); this version commits
     /// its signatures to the anchors, so they must be supplied at build time (use
@@ -310,13 +366,26 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
                 "Sapling value balance {} would add value to the Sapling pool, which is forbidden from NU8 activation",
                 i64::from(*value_balance)
             ),
+            Error::OrchardPoolDeposit { value_balance } => write!(
+                f,
+                "Orchard value balance {} would add value to the Orchard pool, which is forbidden from NU6.3 activation",
+                i64::from(*value_balance)
+            ),
             Error::OrchardBuilderNotAvailable => write!(
                 f,
-                "Cannot create Orchard transactions without an Orchard anchor, or before NU5 activation"
+                "Cannot create an Orchard bundle without an Orchard anchor, in a coinbase transaction from NU6.3 activation, or before NU5 activation"
             ),
             Error::IronwoodBuilderNotAvailable => write!(
                 f,
-                "Cannot create Ironwood transactions without an Ironwood anchor, or before NU6.3 activation"
+                "Cannot create an Ironwood bundle without an Ironwood anchor, or before NU6.3 activation"
+            ),
+            Error::NoInputs(version) => write!(
+                f,
+                "A transaction of version {version:?} must have an input, but this transaction has none"
+            ),
+            Error::NoOutputs(version) => write!(
+                f,
+                "A transaction of version {version:?} must have an output, but this transaction has none"
             ),
             Error::AnchorDeferralUnsupported(version) => write!(
                 f,
@@ -595,84 +664,6 @@ impl BuildConfig {
         }
     }
 
-    /// Returns the Orchard builder for this configuration.
-    fn orchard_builder(
-        &self,
-        bundle_version: orchard::bundle::BundleVersion,
-    ) -> Option<orchard::builder::Builder> {
-        match self {
-            BuildConfig::V7Coinbase(_) => None,
-            BuildConfig::Standard {
-                orchard_anchor,
-                orchard_padding,
-                ..
-            } => orchard_anchor.as_ref().map(|a| {
-                orchard::builder::Builder::new(
-                    orchard_padding.bundle_type(),
-                    bundle_version,
-                    bundle_version.default_flags(),
-                    *a,
-                )
-                .expect("a transactional bundle type with default flags is always representable")
-            }),
-            BuildConfig::Coinbase { .. }
-                if bundle_version == orchard::bundle::BundleVersion::orchard_v3() =>
-            {
-                None
-            }
-            BuildConfig::Coinbase { .. } => Some(
-                orchard::builder::Builder::new(
-                    orchard::builder::BundleType::Coinbase,
-                    bundle_version,
-                    // Coinbase transactions have `enableSpends = 0`. Every protocol version
-                    // for which a coinbase Orchard-pool bundle can be built (pre-NU6.3) permits
-                    // cross-address transfers, so the spends-disabled flag set is representable.
-                    orchard::bundle::Flags::SPENDS_DISABLED,
-                    orchard::Anchor::empty_tree(),
-                )
-                .expect("spends-disabled flags are valid for a non-Orchard coinbase bundle"),
-            ),
-        }
-    }
-
-    /// Returns the Ironwood builder for this configuration.
-    fn ironwood_builder(&self) -> Option<orchard::builder::Builder> {
-        let bundle_version = orchard::bundle::BundleVersion::ironwood_v3();
-        match self {
-            BuildConfig::Standard {
-                ironwood_anchor,
-                ironwood_padding,
-                ..
-            } => ironwood_anchor.as_ref().map(|a| {
-                orchard::builder::Builder::new(
-                    ironwood_padding.bundle_type(),
-                    bundle_version,
-                    bundle_version.default_flags(),
-                    *a,
-                )
-                .expect("a transactional bundle type with default flags is always representable")
-            }),
-            BuildConfig::Coinbase { .. } => Some(
-                orchard::builder::Builder::new(
-                    orchard::builder::BundleType::Coinbase,
-                    bundle_version,
-                    orchard::bundle::Flags::SPENDS_DISABLED,
-                    orchard::Anchor::empty_tree(),
-                )
-                .expect("spends-disabled flags are valid for an Ironwood coinbase bundle"),
-            ),
-            BuildConfig::V7Coinbase(_) => Some(
-                orchard::builder::Builder::new(
-                    orchard::builder::BundleType::Coinbase,
-                    bundle_version,
-                    orchard::bundle::Flags::SPENDS_DISABLED,
-                    orchard::Anchor::empty_tree(),
-                )
-                .expect("spends-disabled flags are valid for an Ironwood coinbase bundle"),
-            ),
-        }
-    }
-
     /// Returns `true` if this configuration is for building a coinbase transaction.
     pub fn is_coinbase(&self) -> bool {
         match self {
@@ -683,33 +674,221 @@ impl BuildConfig {
     }
 }
 
-fn orchard_action_count(
-    builder: &orchard::builder::Builder,
-    is_coinbase: bool,
-    bundle_version: orchard::bundle::BundleVersion,
-) -> Result<usize, &'static str> {
-    let num_spends = builder.spends().len();
-    let num_outputs = builder
-        .outputs()
-        .len()
-        .checked_add(builder.changes().len())
-        .ok_or("num_outputs + num_changes overflowed")?;
+/// Who chose the forms of the bundles of a transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormOrigin {
+    /// This crate chose the forms, except for the padding of an Orchard or an Ironwood bundle. The
+    /// builder does not check that it can build a bundle that the padding requires, and does not
+    /// check that the transaction has an input and an output.
+    Default,
+    /// The caller stated the forms. The builder refuses a transaction if it cannot build a required
+    /// bundle, and a transaction without inputs or without outputs.
+    Stated,
+}
 
-    // The bundle type must match the one the builder was constructed with (see
-    // `orchard_builder` / `ironwood_builder`); read it back from the builder so
-    // the two cannot drift.
-    let bundle_type = builder.bundle_type();
+/// What a [`Builder`] builds.
+enum TransactionKind {
+    /// A transaction that is not a coinbase transaction.
+    Standard {
+        /// The forms of the shielded bundles.
+        forms: BundleForms,
+        origin: FormOrigin,
+    },
+    /// A coinbase transaction of a version before V7, as for [`BuildConfig::Coinbase`].
+    Coinbase {
+        // Only `Builder::build` reads the field, and that method requires `circuits`.
+        #[cfg_attr(not(feature = "circuits"), allow(dead_code))]
+        miner_data: Option<PushValue>,
+    },
+    /// A V7 coinbase transaction, as for [`BuildConfig::V7Coinbase`].
+    V7Coinbase(
+        // Only `Builder::build` reads the field, and that method requires `circuits`.
+        #[cfg_attr(not(feature = "circuits"), allow(dead_code))] V7CoinbaseConfig,
+    ),
+}
 
-    // The flags must match those the builder constructs for each configuration (see
-    // `orchard_builder`). For a `Coinbase` bundle `num_actions` ignores the flags, but supplying
-    // the matching set keeps the two paths consistent.
-    let flags = if is_coinbase {
-        orchard::bundle::Flags::SPENDS_DISABLED
-    } else {
-        bundle_version.default_flags()
+impl TransactionKind {
+    /// Returns `true` if the transaction is a coinbase transaction.
+    fn is_coinbase(&self) -> bool {
+        match self {
+            TransactionKind::Standard { .. } => false,
+            TransactionKind::Coinbase { .. } | TransactionKind::V7Coinbase(_) => true,
+        }
+    }
+}
+
+/// The anchor of each shielded bundle of a transaction that is not a coinbase transaction. A
+/// transaction without an anchor for a value pool has no bundle of the pool.
+///
+/// Start from [`BundleAnchors::NONE`], and set each anchor with the method that names its value pool.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BundleAnchors {
+    sapling: Option<sapling::Anchor>,
+    orchard: Option<orchard::Anchor>,
+    ironwood: Option<orchard::Anchor>,
+}
+
+impl BundleAnchors {
+    /// No anchors, for a transaction without shielded bundles. This is the default.
+    pub const NONE: Self = BundleAnchors {
+        sapling: None,
+        orchard: None,
+        ironwood: None,
     };
 
-    bundle_type.num_actions(flags, num_spends, num_outputs)
+    /// Returns these anchors with another anchor of the Sapling bundle, or without one.
+    pub const fn with_sapling(self, sapling: Option<sapling::Anchor>) -> Self {
+        BundleAnchors { sapling, ..self }
+    }
+
+    /// Returns these anchors with another anchor of the Orchard bundle, or without one.
+    pub const fn with_orchard(self, orchard: Option<orchard::Anchor>) -> Self {
+        BundleAnchors { orchard, ..self }
+    }
+
+    /// Returns these anchors with another anchor of the Ironwood bundle, or without one.
+    pub const fn with_ironwood(self, ironwood: Option<orchard::Anchor>) -> Self {
+        BundleAnchors { ironwood, ..self }
+    }
+
+    /// Returns the anchor of the Sapling bundle.
+    pub const fn sapling(&self) -> Option<sapling::Anchor> {
+        self.sapling
+    }
+
+    /// Returns the anchor of the Orchard bundle.
+    pub const fn orchard(&self) -> Option<orchard::Anchor> {
+        self.orchard
+    }
+
+    /// Returns the anchor of the Ironwood bundle.
+    pub const fn ironwood(&self) -> Option<orchard::Anchor> {
+        self.ironwood
+    }
+
+    /// Returns these anchors without those of the value pools that are not active: the pools in the
+    /// state [`PoolClosure::NotActive`].
+    fn of_active_pools(self, closures: &PoolClosures) -> Self {
+        let is_active = |pool| match closures.closure(pool) {
+            PoolClosure::Open | PoolClosure::FirstStage | PoolClosure::SecondStage => true,
+            PoolClosure::NotActive => false,
+        };
+        BundleAnchors {
+            sapling: self.sapling.filter(|_| is_active(ShieldedPool::Sapling)),
+            orchard: self.orchard.filter(|_| is_active(ShieldedPool::Orchard)),
+            ironwood: self.ironwood.filter(|_| is_active(ShieldedPool::Ironwood)),
+        }
+    }
+}
+
+/// The builders of the shielded bundles of a transaction. A transaction without a builder for a
+/// value pool has no bundle of the pool.
+struct BundleBuilders {
+    sapling: Option<sapling::builder::Builder>,
+    orchard: Option<orchard::builder::Builder>,
+    ironwood: Option<orchard::builder::Builder>,
+}
+
+impl BundleBuilders {
+    /// Returns the bundle builders of a transaction that is not a coinbase transaction.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `params`: the consensus parameters of the network.
+    /// - `target_height`: the height of the block that the transaction targets.
+    /// - `tx_version`: the version of the transaction.
+    /// - `anchors`: the anchor of each bundle.
+    /// - `forms`: the form of each bundle.
+    ///
+    /// Outputs: a builder for each value pool that has an anchor, without an Orchard builder if
+    /// the consensus branch does not support the Orchard pool, and without an Ironwood builder if
+    /// the transaction version has no Ironwood bundle. Returns [`Error::OrchardBuild`] or
+    /// [`Error::IronwoodBuild`] if the flags of a bundle have no encoding. The flags of a form in
+    /// which outputs are enabled always have one.
+    ///
+    /// Side effects: None.
+    fn standard<P: consensus::Parameters, FE>(
+        params: &P,
+        target_height: BlockHeight,
+        tx_version: TxVersion,
+        anchors: BundleAnchors,
+        forms: &BundleForms,
+    ) -> Result<Self, Error<FE>> {
+        let action_builder = |form: ActionBundleForm, bundle_version, anchor| {
+            let flags = form.flags(bundle_version)?;
+            let bundle_type = form.padding().bundle_type();
+            orchard::builder::Builder::new(bundle_type, bundle_version, flags, anchor)
+        };
+        let sapling = anchors.sapling.map(|anchor| {
+            sapling::builder::Builder::new(
+                zip212_enforcement(params, target_height),
+                forms.sapling_bundle_type(),
+                anchor,
+            )
+        });
+        let orchard = orchard_bundle_version(params, target_height)
+            .zip(anchors.orchard)
+            .map(|(version, anchor)| action_builder(forms.orchard(), version, anchor))
+            .transpose()
+            .map_err(Error::OrchardBuild)?;
+        let ironwood = ironwood_bundle_version(tx_version)
+            .zip(anchors.ironwood)
+            .map(|(version, anchor)| action_builder(forms.ironwood(), version, anchor))
+            .transpose()
+            .map_err(Error::IronwoodBuild)?;
+        Ok(BundleBuilders {
+            sapling,
+            orchard,
+            ironwood,
+        })
+    }
+}
+
+/// Returns the forms of the bundles from a constructor that takes only the padding of the Orchard
+/// and of the Ironwood bundle.
+fn default_forms(orchard_padding: BundlePadding, ironwood_padding: BundlePadding) -> BundleForms {
+    BundleForms::new(
+        Padding::DEFAULT,
+        ActionBundleForm::new(orchard_padding, ActionOutputs::Enabled),
+        ActionBundleForm::new(ironwood_padding, ActionOutputs::Enabled),
+    )
+}
+
+/// Returns the version of an Orchard bundle at this height, or `None` before NU5, where the Orchard
+/// pool is not supported.
+fn orchard_bundle_version<P: consensus::Parameters>(
+    params: &P,
+    target_height: BlockHeight,
+) -> Option<orchard::bundle::BundleVersion> {
+    let consensus_branch_id = BranchId::for_height(params, target_height);
+    bundle_version_for_branch(consensus_branch_id, orchard::ValuePool::Orchard)
+}
+
+/// Returns the version of an Ironwood bundle, or `None` if a transaction of this version has no
+/// Ironwood bundle.
+fn ironwood_bundle_version(tx_version: TxVersion) -> Option<orchard::bundle::BundleVersion> {
+    tx_version
+        .has_ironwood()
+        .then(orchard::bundle::BundleVersion::ironwood_v3)
+}
+
+/// Returns a builder of an Orchard or an Ironwood bundle in a coinbase transaction.
+///
+/// Preconditions: `bundle_version` permits transfers between addresses. Every version of a bundle
+/// that a coinbase transaction can have does so: the Ironwood version, and the Orchard versions
+/// before NU6.3.
+fn coinbase_action_bundle_builder(
+    bundle_version: orchard::bundle::BundleVersion,
+) -> orchard::builder::Builder {
+    orchard::builder::Builder::new(
+        orchard::builder::BundleType::Coinbase,
+        bundle_version,
+        // Coinbase transactions have `enableSpends = 0`.
+        orchard::bundle::Flags::SPENDS_DISABLED,
+        orchard::Anchor::empty_tree(),
+    )
+    .expect("spends-disabled flags are valid for a version that permits cross-address transfers")
 }
 
 fn check_non_coinbase_expiry_height<FE, SE>(
@@ -723,11 +902,45 @@ fn check_non_coinbase_expiry_height<FE, SE>(
     }
 }
 
-/// Refuses a Sapling value balance, the Sapling spends minus outputs, that is negative when NU8
-/// is active at `target_height`.
+/// Returns the value of the Sapling spends minus the value of the Sapling outputs that a caller
+/// added to a builder.
 ///
-/// [ZIP 219] requires a nonnegative balance from NU8 activation onward, in every transaction
-/// version.
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `builder`: the Sapling bundle builder, or `None` if the transaction can have no Sapling bundle.
+///
+/// Outputs: the value balance, which is zero without a bundle builder. If the value balance is
+/// outside the range of a [`ZatBalance`], [`BalanceError::Overflow`] where it is positive, and
+/// [`BalanceError::Underflow`] where it is negative.
+///
+/// Side effects: None.
+fn sapling_value_balance(
+    builder: Option<&sapling::builder::Builder>,
+) -> Result<ZatBalance, BalanceError> {
+    let value_balance = builder
+        .map_or(Ok(0), |builder| builder.try_value_balance::<i64>())
+        // A caller cannot reach this error: the bundle builder refuses a spend or an output that
+        // would give a sum that does not fit an `i64`, and then keeps the sum that it had.
+        .map_err(|_| BalanceError::Overflow)?;
+    ZatBalance::from_i64(value_balance)
+}
+
+/// Refuses a Sapling value balance, the Sapling spends minus outputs, that adds value to the
+/// Sapling pool where the closure state of the pool forbids this.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `params`: the consensus parameters of the network.
+/// - `target_height`: the height of the block that the transaction targets.
+/// - `value_balance`: the Sapling spends minus outputs of the transaction.
+///
+/// Outputs: nothing, or [`Error::SaplingPoolDeposit`] if `value_balance` is negative and Sapling
+/// is in the state [`PoolClosure::FirstStage`] or [`PoolClosure::SecondStage`] at
+/// `target_height`. The rule of [ZIP 219] applies to every transaction version.
+///
+/// Side effects: None.
 ///
 /// [ZIP 219]: https://zips.z.cash/zip-0219
 fn check_sapling_pool_deposit<P: consensus::Parameters, FE, SE>(
@@ -735,13 +948,73 @@ fn check_sapling_pool_deposit<P: consensus::Parameters, FE, SE>(
     target_height: BlockHeight,
     value_balance: ZatBalance,
 ) -> Result<(), Error<FE, SE>> {
-    if value_balance < ZatBalance::zero()
-        && params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height)
-    {
+    if is_forbidden_deposit(params, target_height, ShieldedPool::Sapling, value_balance) {
         Err(Error::SaplingPoolDeposit { value_balance })
     } else {
         Ok(())
     }
+}
+
+/// Refuses an Orchard value balance, the Orchard spends minus outputs, that adds value to the
+/// Orchard pool where the consensus rules forbid this.
+///
+/// Preconditions: A transaction of the version `version` is valid at `target_height`.
+///
+/// Inputs:
+/// - `params`: the consensus parameters of the network.
+/// - `target_height`: the height of the block that the transaction targets.
+/// - `version`: the version of the transaction.
+/// - `value_balance`: the Orchard spends minus outputs of the transaction.
+///
+/// Outputs: nothing, or an error if `value_balance` is negative:
+/// - for a V7 transaction, [`Error::V7Consensus`] with
+///   [`V7ConsensusError::OrchardPoolBalanceNegative`];
+/// - for a transaction of an earlier version, [`Error::OrchardPoolDeposit`], if Orchard is in the
+///   state [`PoolClosure::FirstStage`] or [`PoolClosure::SecondStage`] at `target_height`.
+///
+/// Side effects: None.
+///
+/// [`V7ConsensusError::OrchardPoolBalanceNegative`]: super::V7ConsensusError::OrchardPoolBalanceNegative
+fn check_orchard_pool_deposit<P: consensus::Parameters, FE, SE>(
+    params: &P,
+    target_height: BlockHeight,
+    version: TxVersion,
+    value_balance: ZatBalance,
+) -> Result<(), Error<FE, SE>> {
+    if version == TxVersion::V7 {
+        check_v7_orchard_pool_balance(value_balance).map_err(Error::V7Consensus)
+    } else if is_forbidden_deposit(params, target_height, ShieldedPool::Orchard, value_balance) {
+        Err(Error::OrchardPoolDeposit { value_balance })
+    } else {
+        Ok(())
+    }
+}
+
+/// Returns whether a value balance, the spends minus outputs of one shielded value pool, adds value
+/// to the pool at a height where the closure state of the pool forbids this.
+fn is_forbidden_deposit<P: consensus::Parameters>(
+    params: &P,
+    target_height: BlockHeight,
+    pool: ShieldedPool,
+    value_balance: ZatBalance,
+) -> bool {
+    match PoolClosures::at_height(params, target_height).closure(pool) {
+        PoolClosure::FirstStage | PoolClosure::SecondStage => value_balance < ZatBalance::zero(),
+        PoolClosure::Open | PoolClosure::NotActive => false,
+    }
+}
+
+/// Returns the value of the spends minus the value of the outputs that a caller added to the builder
+/// of an Orchard or an Ironwood bundle, or zero without a bundle builder. Returns
+/// [`BalanceError::Overflow`] if the value balance is outside the range of a [`ZatBalance`].
+fn action_value_balance(
+    builder: Option<&orchard::builder::Builder>,
+) -> Result<ZatBalance, BalanceError> {
+    builder.map_or(Ok(ZatBalance::zero()), |builder| {
+        builder
+            .value_balance::<ZatBalance>()
+            .map_err(|_| BalanceError::Overflow)
+    })
 }
 
 /// Refuses to defer the witness of a Sapling spend in a transaction of a version other than V7.
@@ -785,17 +1058,18 @@ pub struct DeferredPcztBuilder<P> {
     consensus_branch_id: BranchId,
     target_height: BlockHeight,
     expiry_height: BlockHeight,
+    /// The forms that the three bundle builders were constructed with.
+    forms: BundleForms,
+    form_origin: FormOrigin,
     sapling_builder: sapling::builder::Builder,
     orchard_builder: orchard::builder::Builder,
-    orchard_bundle_version: orchard::bundle::BundleVersion,
     ironwood_builder: orchard::builder::Builder,
 }
 
 impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// Creates a builder targeting the block at `target_height`, with the given
-    /// transactional bundle padding for each Orchard-family pool. A Sapling bundle is padded as
-    /// [`sapling::builder::BundleType::DEFAULT`] prescribes, unless
-    /// [`Self::with_sapling_padding`] asks for more.
+    /// transactional bundle padding for each Orchard-family pool. The padding of a Sapling bundle
+    /// is [`Padding::DEFAULT`]. [`Self::new_with_forms`] takes another one.
     ///
     /// Uses the branch's suggested transaction version (V6 at NU8); override it
     /// with [`Self::propose_version`].
@@ -814,6 +1088,58 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         orchard_padding: BundlePadding,
         ironwood_padding: BundlePadding,
     ) -> Result<Self, Error<FE>> {
+        let forms = default_forms(orchard_padding, ironwood_padding);
+        Self::from_forms(params, target_height, forms, FormOrigin::Default)
+    }
+
+    /// Creates a builder like [`Self::new`], whose shielded bundles have the forms that the caller
+    /// states.
+    ///
+    /// Use this constructor if another component, such as a transaction proposal, decides the
+    /// structure of the transaction. [`Builder::new_with_forms`] describes what the builder adds to
+    /// the requested spends and outputs, and which consensus rules it applies.
+    ///
+    /// A bundle with a spend needs an anchor that is valid on chain before proving, even if the only
+    /// spends are dummies. Each dummy spend carries its own witness, which proving requires. If the
+    /// witnesses are removed from the PCZT that a signer receives, combine the signed PCZT with the
+    /// original one before proving.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `params`: the consensus parameters of the network.
+    /// - `target_height`: the height of the block that the transaction targets.
+    /// - `forms`: the form of each shielded bundle. The form of a bundle that the transaction does
+    ///   not have is ignored, unless the form requires the bundle.
+    ///
+    /// Outputs: the builder, with the default version and expiry height that [`Self::new`]
+    /// describes. Returns [`Error::AnchorDeferralUnsupported`] in the case that [`Self::new`]
+    /// describes, and [`Error::OrchardBuild`] or [`Error::IronwoodBuild`] if the flags of a bundle
+    /// have no encoding.
+    ///
+    /// The methods of this builder return these errors about a form:
+    /// - [`Error::OrchardRecipient`] or [`Error::IronwoodRecipient`] for an output in a bundle whose
+    ///   form disables outputs, when the caller adds the output;
+    /// - [`Error::NoInputs`] or [`Error::NoOutputs`], or [`Error::V7Consensus`] for a V7
+    ///   transaction, if the built transaction would have no input or no output.
+    ///
+    /// Side effects: None.
+    pub fn new_with_forms<FE>(
+        params: P,
+        target_height: BlockHeight,
+        forms: BundleForms,
+    ) -> Result<Self, Error<FE>> {
+        Self::from_forms(params, target_height, forms, FormOrigin::Stated)
+    }
+
+    /// Creates a builder with bundles of these forms. See [`Self::new`] for the other arguments and
+    /// for the default values.
+    fn from_forms<FE>(
+        params: P,
+        target_height: BlockHeight,
+        forms: BundleForms,
+        form_origin: FormOrigin,
+    ) -> Result<Self, Error<FE>> {
         let consensus_branch_id = BranchId::for_height(&params, target_height);
         let tx_version = TxVersion::suggested_for_branch(consensus_branch_id);
         if !tx_version.has_ironwood() {
@@ -822,24 +1148,25 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         let orchard_bundle_version =
             bundle_version_for_branch(consensus_branch_id, orchard::ValuePool::Orchard)
                 .expect("a branch with the V6 format supports the Orchard pool");
-        let orchard_builder = orchard::builder::Builder::new_with_anchor_deferred(
-            orchard_padding.bundle_type(),
-            orchard_bundle_version,
-            orchard_bundle_version.default_flags(),
-            orchard::bundle::TxVersion::V6,
-        )
-        .map_err(Error::OrchardBuild)?;
+        let action_builder = |form: ActionBundleForm, bundle_version| {
+            let flags = form.flags(bundle_version)?;
+            orchard::builder::Builder::new_with_anchor_deferred(
+                form.padding().bundle_type(),
+                bundle_version,
+                flags,
+                orchard::bundle::TxVersion::V6,
+            )
+        };
+        let orchard_builder =
+            action_builder(forms.orchard(), orchard_bundle_version).map_err(Error::OrchardBuild)?;
+        // Every shielded value pool is active where a transaction has the V6 format, so each pool has a
+        // bundle builder.
         let ironwood_bundle_version = orchard::bundle::BundleVersion::ironwood_v3();
-        let ironwood_builder = orchard::builder::Builder::new_with_anchor_deferred(
-            ironwood_padding.bundle_type(),
-            ironwood_bundle_version,
-            ironwood_bundle_version.default_flags(),
-            orchard::bundle::TxVersion::V6,
-        )
-        .map_err(Error::IronwoodBuild)?;
+        let ironwood_builder = action_builder(forms.ironwood(), ironwood_bundle_version)
+            .map_err(Error::IronwoodBuild)?;
         let sapling_builder = sapling::builder::Builder::new_with_anchor_deferred(
             zip212_enforcement(&params, target_height),
-            sapling::builder::BundleType::DEFAULT,
+            forms.sapling_bundle_type(),
         );
         Ok(DeferredPcztBuilder {
             params,
@@ -847,9 +1174,10 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             consensus_branch_id,
             target_height,
             expiry_height: target_height + default_tx_expiry_delta(consensus_branch_id),
+            forms,
+            form_origin,
             sapling_builder,
             orchard_builder,
-            orchard_bundle_version,
             ironwood_builder,
         })
     }
@@ -861,26 +1189,6 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// the build height; the signatures commit to it.
     pub fn with_expiry_height(mut self, expiry_height: BlockHeight) -> Self {
         self.expiry_height = expiry_height;
-        self
-    }
-
-    /// Pads the Sapling bundle to at least the numbers of spends and outputs of `padding`. This has
-    /// no effect on a transaction without Sapling spends or outputs. Each call replaces the padding
-    /// that an earlier call set.
-    ///
-    /// If `padding` requires spends, a Sapling anchor that is valid on chain must be set before
-    /// proving, even if the transaction has no genuine Sapling spend.
-    ///
-    /// Each dummy spend carries its own witness, which proving requires. If the witnesses are
-    /// removed from the PCZT that a signer receives, combine the signed PCZT with the original one
-    /// before proving.
-    ///
-    /// The dummies count toward the fee that [`Self::get_fee`] reports.
-    pub fn with_sapling_padding(mut self, padding: Padding) -> Self {
-        self.sapling_builder = self
-            .sapling_builder
-            .with_padding(padding)
-            .expect("the Sapling bundle is transactional");
         self
     }
 
@@ -1040,39 +1348,33 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     }
 
     /// Reports the calculated fee given the specified fee rule, as a function of the
-    /// spends and outputs added so far. The counts of each pool include the padding that its
-    /// bundle type prescribes, and those of Sapling also include the padding set by
-    /// [`Self::with_sapling_padding`].
+    /// spends and outputs added so far. The counts of each pool include the dummies that pad its
+    /// bundle.
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
-        let (sapling_spends, sapling_outputs) = self
-            .sapling_builder
-            .bundle_counts()
-            .map_err(|_| FeeError::Bundle("the Sapling bundle cannot be built"))?;
-        let orchard_actions = self.orchard_actions().map_err(FeeError::Bundle)?;
-        let ironwood_actions = self.ironwood_actions().map_err(FeeError::Bundle)?;
+        let counts = self.shielded_counts()?;
         fee_rule
             .fee_required(
                 &self.params,
                 self.target_height,
                 core::iter::empty::<crate::transaction::fees::transparent::InputSize>(),
                 core::iter::empty::<usize>(),
-                sapling_spends,
-                sapling_outputs,
-                orchard_actions,
-                ironwood_actions,
+                counts.sapling_spends(),
+                counts.sapling_outputs(),
+                counts.orchard_actions(),
+                counts.ironwood_actions(),
             )
             .map_err(FeeError::FeeRule)
     }
 
-    /// The number of actions that the built Orchard bundle will have, or zero if none is built.
-    fn orchard_actions(&self) -> Result<usize, &'static str> {
-        orchard_action_count(&self.orchard_builder, false, self.orchard_bundle_version)
-    }
-
-    /// The number of actions that the built Ironwood bundle will have, or zero if none is built.
-    fn ironwood_actions(&self) -> Result<usize, &'static str> {
-        let bundle_version = orchard::bundle::BundleVersion::ironwood_v3();
-        orchard_action_count(&self.ironwood_builder, false, bundle_version)
+    /// Returns the numbers of spends, outputs and actions that the built bundles will have, dummies
+    /// included, or the reason why no bundle can have the spends and outputs added so far.
+    fn shielded_counts(&self) -> Result<ShieldedCounts, UnsatisfiableForm> {
+        let contents = ShieldedContents::EMPTY
+            .with_sapling(BundleContents::from(&self.sapling_builder))
+            .with_orchard(BundleContents::from(&self.orchard_builder))
+            .with_ironwood(BundleContents::from(&self.ironwood_builder));
+        self.forms
+            .shielded_counts(self.consensus_branch_id, &contents)
     }
 
     /// Builds the added spends and outputs into the parts of an unproven PCZT whose
@@ -1081,9 +1383,15 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// proving time — install the real anchor and witnesses through the PCZT Updater
     /// role before proving.
     ///
-    /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit, and
-    /// [`Error::SaplingPoolDeposit`] if NU8 is active at the target height and the Sapling outputs
-    /// are worth more than the Sapling spends.
+    /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit.
+    /// Returns [`Error::Balance`] if the value of the Sapling spends minus the value of the Sapling
+    /// outputs is outside the range of a [`ZatBalance`].
+    /// For a value in this range, returns [`Error::SaplingPoolDeposit`] if NU8 is active at the
+    /// target height and the Sapling outputs are worth more than the Sapling spends.
+    /// If the Orchard change outputs are worth more than the Orchard spends, returns
+    /// [`Error::OrchardPoolDeposit`], or [`Error::V7Consensus`] for a V7 transaction.
+    /// If the caller stated the forms of the bundles, returns [`Error::NoInputs`] or
+    /// [`Error::NoOutputs`] for a V6 transaction without inputs or without outputs.
     /// V7 parts satisfy the validation contract of [`Builder::build_for_pczt`],
     /// without requiring the deferred anchors, witnesses, proofs, or signatures.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
@@ -1092,19 +1400,28 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         check_non_coinbase_expiry_height(self.tx_version, self.expiry_height)?;
-        let sapling_balance = self.sapling_builder.value_balance::<ZatBalance>();
+        let sapling_balance = sapling_value_balance(Some(&self.sapling_builder))?;
         check_sapling_pool_deposit(&self.params, self.target_height, sapling_balance)?;
+        let counts = self
+            .shielded_counts()
+            .map_err(|e| Error::Fee(FeeError::from(e)))?;
+        match self.form_origin {
+            FormOrigin::Default => (),
+            FormOrigin::Stated => {
+                let transparent = 0;
+                let inputs = SideCounts::inputs(transparent, &counts);
+                let outputs = SideCounts::outputs(transparent, &counts, &self.forms);
+                check_transaction_sides(self.tx_version, &inputs, &outputs)?;
+            }
+        }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
+        let orchard_balance = action_value_balance(Some(&self.orchard_builder))?;
 
         // After fees are accounted for, the value balance of the transaction must be zero.
         let value_balance = [
             sapling_balance,
-            self.orchard_builder
-                .value_balance::<ZatBalance>()
-                .map_err(|_| BalanceError::Overflow)?,
-            self.ironwood_builder
-                .value_balance::<ZatBalance>()
-                .map_err(|_| BalanceError::Overflow)?,
+            orchard_balance,
+            action_value_balance(Some(&self.ironwood_builder))?,
         ]
         .into_iter()
         .sum::<Option<ZatBalance>>()
@@ -1119,11 +1436,14 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             }
             Ordering::Equal => (),
         };
-
-        // A required bundle has actions, and is paid for, even without spends or outputs.
-        let bundle_error = |e| Error::Fee(FeeError::Bundle(e));
-        let orchard_actions = self.orchard_actions().map_err(bundle_error)?;
-        let ironwood_actions = self.ironwood_actions().map_err(bundle_error)?;
+        // This check follows those of the fee and of the balance. A transaction that fails one of them
+        // is refused with the same error whether or not it also fails this check.
+        check_orchard_pool_deposit(
+            &self.params,
+            self.target_height,
+            self.tx_version,
+            orchard_balance,
+        )?;
 
         let sapling_in_use =
             !self.sapling_builder.inputs().is_empty() || !self.sapling_builder.outputs().is_empty();
@@ -1136,7 +1456,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         } else {
             (None, SaplingMetadata::empty())
         };
-        let (orchard_bundle, orchard_meta) = if orchard_actions > 0 {
+        // A required bundle has actions, and is paid for, even without spends or outputs.
+        let (orchard_bundle, orchard_meta) = if counts.orchard_actions() > 0 {
             let (bundle, meta) = self
                 .orchard_builder
                 .build_for_pczt(&mut rng)
@@ -1145,7 +1466,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         } else {
             (None, orchard::builder::BundleMetadata::empty())
         };
-        let (ironwood_bundle, ironwood_meta) = if ironwood_actions > 0 {
+        let (ironwood_bundle, ironwood_meta) = if counts.ironwood_actions() > 0 {
             let (bundle, meta) = self
                 .ironwood_builder
                 .build_for_pczt(&mut rng)
@@ -1399,7 +1720,7 @@ pub struct Builder<P, U> {
     params: P,
     tx_version: TxVersion,
     consensus_branch_id: BranchId,
-    build_config: BuildConfig,
+    kind: TransactionKind,
     target_height: BlockHeight,
     lock_time: u32,
     expiry_height: BlockHeight,
@@ -1407,7 +1728,6 @@ pub struct Builder<P, U> {
     transparent_builder: TransparentBuilder<Zatoshis>,
     sapling_builder: Option<sapling::builder::Builder>,
     orchard_builder: Option<orchard::builder::Builder>,
-    orchard_bundle_version: Option<orchard::bundle::BundleVersion>,
     ironwood_builder: Option<orchard::builder::Builder>,
     _progress_notifier: U,
 }
@@ -1496,7 +1816,7 @@ impl<P, U> Builder<P, U> {
     }
 
     /// Checks that the given version supports all features required by the inputs and
-    /// outputs already added to the builder.
+    /// outputs already added to the builder, and by the forms of the bundles that the caller stated.
     fn check_version_compatibility<FE, SE>(&self, version: TxVersion) -> Result<(), Error<FE, SE>>
     where
         P: consensus::Parameters,
@@ -1532,12 +1852,12 @@ impl<P, U> Builder<P, U> {
             ));
         }
 
-        if !self.build_config.is_coinbase() {
+        if !self.kind.is_coinbase() {
             check_non_coinbase_expiry_height(version, self.expiry_height)?;
         }
 
-        if matches!(self.build_config, BuildConfig::Coinbase { .. }) && version == TxVersion::V7
-            || matches!(self.build_config, BuildConfig::V7Coinbase(_)) && version != TxVersion::V7
+        if matches!(self.kind, TransactionKind::Coinbase { .. }) && version == TxVersion::V7
+            || matches!(self.kind, TransactionKind::V7Coinbase(_)) && version != TxVersion::V7
         {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
@@ -1565,8 +1885,27 @@ impl<P, U> Builder<P, U> {
             ));
         }
 
+        // The bundles that the forms require, and the pool that the error names for a bundle of the
+        // Ironwood pool.
+        let (orchard_required, ironwood_required, ironwood_pool) = match &self.kind {
+            TransactionKind::Standard {
+                forms,
+                origin: FormOrigin::Stated,
+            } => (
+                forms.orchard().padding().bundle_required,
+                forms.ironwood().padding().bundle_required,
+                Some(PoolType::IRONWOOD),
+            ),
+            TransactionKind::Standard {
+                origin: FormOrigin::Default,
+                ..
+            }
+            | TransactionKind::Coinbase { .. }
+            | TransactionKind::V7Coinbase(_) => (false, false, None),
+        };
+
         let orchard_available = version.has_orchard() && self.consensus_branch_id.has_orchard();
-        if !orchard_available && self.orchard_in_use() {
+        if !orchard_available && (self.orchard_in_use() || orchard_required) {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
                 version,
@@ -1581,11 +1920,11 @@ impl<P, U> Builder<P, U> {
                 bundle_version_for_branch(self.consensus_branch_id, orchard::ValuePool::Ironwood)
                     .is_some();
             let ironwood_available = version.has_ironwood() && ironwood_branch;
-            if !ironwood_available && self.ironwood_in_use() {
+            if !ironwood_available && (self.ironwood_in_use() || ironwood_required) {
                 return Err(Error::TargetIncompatible(
                     self.consensus_branch_id,
                     version,
-                    None,
+                    ironwood_pool,
                 ));
             }
         }
@@ -1596,7 +1935,8 @@ impl<P, U> Builder<P, U> {
     /// Proposes a specific transaction version.
     ///
     /// Validates that the proposed version supports all features required by
-    /// the inputs and outputs already added to the builder. Returns
+    /// the inputs and outputs already added to the builder, and has every bundle that
+    /// a form stated in [`Self::new_with_forms`] requires. Returns
     /// [`Error::TargetIncompatible`] if validation fails.
     ///
     /// A [`BuildConfig::Coinbase`] builder rejects `TxVersion::V7`. Use
@@ -1631,11 +1971,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
     /// at NuTachyon. Otherwise the builder uses the branch's suggested version.
     pub fn new(params: P, target_height: BlockHeight, build_config: BuildConfig) -> Self {
         let consensus_branch_id = BranchId::for_height(&params, target_height);
-        // `bundle_version_for_branch` returns `Some` exactly for the branches in
-        // which the Orchard pool is supported (NU5 onward), so this also gates
-        // Orchard builder construction on NU5 activation.
-        let bundle_version =
-            bundle_version_for_branch(consensus_branch_id, orchard::ValuePool::Orchard);
         // Default transaction version for the branch.
         let tx_version = match &build_config {
             BuildConfig::V7Coinbase(_) => TxVersion::V7,
@@ -1646,26 +1981,152 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             _ => TxVersion::suggested_for_branch(consensus_branch_id),
         };
 
-        let orchard_builder = bundle_version.and_then(|v| build_config.orchard_builder(v));
-        let orchard_bundle_version = orchard_builder.as_ref().and(bundle_version);
-
-        // The Ironwood builder exists exactly when the branch's transaction version
-        // carries an Ironwood bundle.
-        let ironwood_builder = if tx_version.has_ironwood() {
-            build_config.ironwood_builder()
-        } else {
-            None
+        let sapling_config = build_config.sapling_builder_config(&params, target_height);
+        let (kind, builders) = match build_config {
+            BuildConfig::Standard {
+                sapling_anchor,
+                orchard_anchor,
+                ironwood_anchor,
+                orchard_padding,
+                ironwood_padding,
+            } => {
+                let anchors = BundleAnchors::NONE
+                    .with_sapling(sapling_anchor)
+                    .with_orchard(orchard_anchor)
+                    .with_ironwood(ironwood_anchor);
+                let forms = default_forms(orchard_padding, ironwood_padding);
+                let builders = BundleBuilders::standard::<_, Infallible>(
+                    &params,
+                    target_height,
+                    tx_version,
+                    anchors,
+                    &forms,
+                )
+                .expect("a transactional bundle type with default flags is always representable");
+                // Without a bundle builder there is no bundle, whatever the padding requires.
+                let forms = forms.with_required_bundles(
+                    orchard_padding.bundle_required && builders.orchard.is_some(),
+                    ironwood_padding.bundle_required && builders.ironwood.is_some(),
+                );
+                let origin = FormOrigin::Default;
+                (TransactionKind::Standard { forms, origin }, builders)
+            }
+            BuildConfig::Coinbase { miner_data } => {
+                let builders = BundleBuilders {
+                    sapling: sapling_config.map(|(bundle_type, anchor)| {
+                        sapling::builder::Builder::new(
+                            zip212_enforcement(&params, target_height),
+                            bundle_type,
+                            anchor,
+                        )
+                    }),
+                    // From NU6.3, a coinbase transaction has no Orchard bundle. Every earlier
+                    // version of an Orchard bundle permits transfers between addresses.
+                    orchard: orchard_bundle_version(&params, target_height)
+                        .filter(|v| *v != orchard::bundle::BundleVersion::orchard_v3())
+                        .map(coinbase_action_bundle_builder),
+                    ironwood: ironwood_bundle_version(tx_version)
+                        .map(coinbase_action_bundle_builder),
+                };
+                (TransactionKind::Coinbase { miner_data }, builders)
+            }
+            BuildConfig::V7Coinbase(config) => {
+                let builders = BundleBuilders {
+                    sapling: None,
+                    orchard: None,
+                    ironwood: ironwood_bundle_version(tx_version)
+                        .map(coinbase_action_bundle_builder),
+                };
+                (TransactionKind::V7Coinbase(config), builders)
+            }
         };
 
-        let sapling_builder = build_config
-            .sapling_builder_config(&params, target_height)
-            .map(|(bundle_type, anchor)| {
-                sapling::builder::Builder::new(
-                    zip212_enforcement(&params, target_height),
-                    bundle_type,
-                    anchor,
-                )
-            });
+        Self::from_bundle_builders(params, target_height, tx_version, kind, builders)
+    }
+
+    /// Creates a new `Builder` for a transaction that is not a coinbase transaction, whose shielded
+    /// bundles have the forms that the caller states.
+    ///
+    /// Use this constructor if another component, such as a transaction proposal, decides the
+    /// structure of the transaction. The builder adds no spend, output or action beyond the
+    /// requested ones and those that the forms state, except for the halves of the actions of an
+    /// Orchard bundle from NU6.3 (see [`ActionBundleForm`]). It then applies the consensus rules at
+    /// `target_height`, and refuses the transaction if the forms break one of them. Of all forms,
+    /// [`BundleForms::UNPADDED`] gives the smallest bundles that this builder can construct for the
+    /// requested spends and outputs. [`BundleForms::DEFAULT`] gives the padding of [`Self::new`] with
+    /// [`BundlePadding::DEFAULT`] for both the Orchard and the Ironwood bundle.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `params`: the consensus parameters of the network.
+    /// - `target_height`: the height of the block that the transaction targets.
+    /// - `anchors`: the anchor of each shielded bundle. A consensus rule can restrict the height of
+    ///   an anchor, and the builder cannot check such a restriction.
+    /// - `forms`: the form of each shielded bundle. The form of a bundle that the transaction does
+    ///   not have is ignored, unless the form requires the bundle.
+    ///
+    /// Outputs: the builder, with the default values that [`Self::new`] describes. Returns
+    /// [`Error::OrchardBuilderNotAvailable`] or [`Error::IronwoodBuilderNotAvailable`] if a form
+    /// requires a bundle that has no anchor, or whose value pool is not active at `target_height`.
+    /// Returns [`Error::OrchardBuild`] or [`Error::IronwoodBuild`] if the flags of a bundle have no
+    /// encoding.
+    ///
+    /// The methods of this builder return these errors about a form:
+    /// - [`Error::OrchardRecipient`] or [`Error::IronwoodRecipient`] for an output in a bundle whose
+    ///   form disables outputs, when the caller adds the output;
+    /// - [`Error::SaplingBuilderNotAvailable`], [`Error::OrchardBuilderNotAvailable`] or
+    ///   [`Error::IronwoodBuilderNotAvailable`] for a spend or an output in a value pool that is not
+    ///   active at `target_height`, when the caller adds it;
+    /// - [`Error::TargetIncompatible`] if the transaction version has no bundle of a value pool, and
+    ///   the form of the bundle requires the bundle. Both [`Self::propose_version`] and the methods
+    ///   that build the transaction return this error;
+    /// - [`Error::NoInputs`] or [`Error::NoOutputs`], if the built transaction is of a version before
+    ///   V7, and would have no input or no output;
+    /// - [`Error::V7Consensus`], if the built transaction is a V7 transaction, and would have no input,
+    ///   or neither an output nor a positive ZIP 233 amount.
+    ///
+    /// Side effects: None.
+    pub fn new_with_forms<FE>(
+        params: P,
+        target_height: BlockHeight,
+        anchors: BundleAnchors,
+        forms: BundleForms,
+    ) -> Result<Self, Error<FE>> {
+        let consensus_branch_id = BranchId::for_height(&params, target_height);
+        let tx_version = TxVersion::suggested_for_branch(consensus_branch_id);
+        // The consensus rules can forbid a bundle of a pool that the consensus branch supports.
+        let closures = PoolClosures::at_height(&params, target_height);
+        let anchors = anchors.of_active_pools(&closures);
+        let builders =
+            BundleBuilders::standard(&params, target_height, tx_version, anchors, &forms)?;
+        if forms.orchard().padding().bundle_required && builders.orchard.is_none() {
+            return Err(Error::OrchardBuilderNotAvailable);
+        }
+        if forms.ironwood().padding().bundle_required && builders.ironwood.is_none() {
+            return Err(Error::IronwoodBuilderNotAvailable);
+        }
+        let origin = FormOrigin::Stated;
+        let kind = TransactionKind::Standard { forms, origin };
+        Ok(Self::from_bundle_builders(
+            params,
+            target_height,
+            tx_version,
+            kind,
+            builders,
+        ))
+    }
+
+    /// Creates a `Builder` with these bundle builders, and with the default values that
+    /// [`Self::new`] describes.
+    fn from_bundle_builders(
+        params: P,
+        target_height: BlockHeight,
+        tx_version: TxVersion,
+        kind: TransactionKind,
+        builders: BundleBuilders,
+    ) -> Self {
+        let consensus_branch_id = BranchId::for_height(&params, target_height);
 
         // # Consensus Rules
         //
@@ -1676,7 +2137,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
         //
         // We set the expiry height for coinbase txs to the block height regardless of the network
         // upgrade.
-        let expiry_height = if build_config.is_coinbase() {
+        let expiry_height = if kind.is_coinbase() {
             target_height
         } else {
             target_height + default_tx_expiry_delta(consensus_branch_id)
@@ -1686,16 +2147,15 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             params,
             tx_version,
             consensus_branch_id,
-            build_config,
+            kind,
             target_height,
             lock_time: 0,
             expiry_height,
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
-            sapling_builder,
-            orchard_builder,
-            orchard_bundle_version,
-            ironwood_builder,
+            sapling_builder: builders.sapling,
+            orchard_builder: builders.orchard,
+            ironwood_builder: builders.ironwood,
             _progress_notifier: (),
         }
     }
@@ -1715,7 +2175,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             params: self.params,
             tx_version: self.tx_version,
             consensus_branch_id: self.consensus_branch_id,
-            build_config: self.build_config,
+            kind: self.kind,
             target_height: self.target_height,
             lock_time: self.lock_time,
             expiry_height: self.expiry_height,
@@ -1723,7 +2183,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             transparent_builder: self.transparent_builder,
             sapling_builder: self.sapling_builder,
             orchard_builder: self.orchard_builder,
-            orchard_bundle_version: self.orchard_bundle_version,
             ironwood_builder: self.ironwood_builder,
             _progress_notifier,
         }
@@ -1789,7 +2248,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Verifies that a coinbase transaction's expiry height matches its target
     /// block height, as required for coinbase transactions.
     fn check_coinbase_expiry_height<FE, SE>(&self) -> Result<(), Error<FE, SE>> {
-        if self.build_config.is_coinbase() && self.expiry_height != self.target_height {
+        if self.kind.is_coinbase() && self.expiry_height != self.target_height {
             Err(Error::CoinbaseExpiryHeightMismatch {
                 target_height: self.target_height,
                 expiry_height: self.expiry_height,
@@ -1811,7 +2270,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         #[cfg(not(feature = "transparent-inputs"))]
         let has_transparent_input = false;
 
-        if self.build_config.is_coinbase() || !has_transparent_input {
+        if self.kind.is_coinbase() || !has_transparent_input {
             Err(Error::LockTimeWithoutEligibleInput {
                 lock_time: self.lock_time,
             })
@@ -1828,19 +2287,53 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         }
     }
 
-    /// Refuses Sapling outputs worth more than the Sapling spends when NU8 is active at
-    /// the target height.
+    /// Refuses Sapling outputs worth more than the Sapling spends when the closure state of
+    /// Sapling at the target height forbids this.
     fn check_sapling_pool_deposit<FE, SE>(&self) -> Result<(), Error<FE, SE>>
     where
         P: consensus::Parameters,
     {
-        let value_balance = self
-            .sapling_builder
-            .as_ref()
-            .map_or_else(ZatBalance::zero, |builder| {
-                builder.value_balance::<ZatBalance>()
-            });
+        let value_balance = sapling_value_balance(self.sapling_builder.as_ref())?;
         check_sapling_pool_deposit(&self.params, self.target_height, value_balance)
+    }
+
+    /// Refuses a transaction without inputs or without outputs, if the caller stated the forms of its
+    /// bundles.
+    ///
+    /// Returns [`Error::NoInputs`] or [`Error::NoOutputs`] for such a transaction of a version before
+    /// V7, and [`Error::Fee`] if a bundle cannot have the spends and outputs added so far. Another
+    /// check refuses such a V7 transaction.
+    fn check_transaction_sides<FE, SE>(&self) -> Result<(), Error<FE, SE>> {
+        match &self.kind {
+            TransactionKind::Standard {
+                forms,
+                origin: FormOrigin::Stated,
+            } => {
+                let counts = self
+                    .shielded_counts()
+                    .map_err(|e| Error::Fee(FeeError::from(e)))?;
+                // The sums do not overflow: the length of a slice of a type that is not zero-sized
+                // is at most `isize::MAX`.
+                #[cfg(feature = "transparent-inputs")]
+                let inputs = self.transparent_builder.inputs().len()
+                    + self.transparent_builder.pq_inputs().len();
+                #[cfg(not(feature = "transparent-inputs"))]
+                let inputs = 0;
+                let outputs = self.transparent_builder.outputs().len()
+                    + self.transparent_builder.pq_outputs().len();
+                check_transaction_sides(
+                    self.tx_version,
+                    &SideCounts::inputs(inputs, &counts),
+                    &SideCounts::outputs(outputs, &counts, forms),
+                )
+            }
+            TransactionKind::Standard {
+                origin: FormOrigin::Default,
+                ..
+            }
+            | TransactionKind::Coinbase { .. }
+            | TransactionKind::V7Coinbase(_) => Ok(()),
+        }
     }
 
     /// Adds an Orchard note to be spent in this bundle.
@@ -2082,27 +2575,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
         let value_balances = [
             transparent_value_balance(&self.transparent_builder)?,
-            self.sapling_builder
-                .as_ref()
-                .map_or_else(ZatBalance::zero, |builder| {
-                    builder.value_balance::<ZatBalance>()
-                }),
-            self.orchard_builder.as_ref().map_or_else(
-                || Ok(ZatBalance::zero()),
-                |builder| {
-                    builder
-                        .value_balance::<ZatBalance>()
-                        .map_err(|_| BalanceError::Overflow)
-                },
-            )?,
-            self.ironwood_builder.as_ref().map_or_else(
-                || Ok(ZatBalance::zero()),
-                |builder| {
-                    builder
-                        .value_balance::<ZatBalance>()
-                        .map_err(|_| BalanceError::Overflow)
-                },
-            )?,
+            sapling_value_balance(self.sapling_builder.as_ref())?,
+            action_value_balance(self.orchard_builder.as_ref())?,
+            action_value_balance(self.ironwood_builder.as_ref())?,
             -ZatBalance::from(self.zip233_amount),
         ];
 
@@ -2134,22 +2609,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 .map(|i| i.serialized_size(self.tx_version)),
         );
 
-        let sapling_spends = self
-            .sapling_builder
-            .as_ref()
-            .map_or(0, |builder| builder.inputs().len());
-
-        let ironwood_actions = self
-            .ironwood_builder
-            .as_ref()
-            .map_or(Ok(0), |builder| {
-                orchard_action_count(
-                    builder,
-                    self.build_config.is_coinbase(),
-                    orchard::bundle::BundleVersion::ironwood_v3(),
-                )
-            })
-            .map_err(FeeError::Bundle)?;
+        let counts = self.shielded_counts()?;
 
         fee_rule
             .fee_required(
@@ -2166,32 +2626,38 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                             .iter()
                             .map(OutputView::serialized_size),
                     ),
-                sapling_spends,
-                self.sapling_builder
-                    .as_ref()
-                    .zip(
-                        self.build_config
-                            .sapling_builder_config(&self.params, self.target_height),
-                    )
-                    .map_or(Ok(0), |(builder, (bundle_type, _))| {
-                        bundle_type
-                            .num_outputs(sapling_spends, builder.outputs().len())
-                            .map_err(FeeError::Bundle)
-                    })?,
-                self.orchard_builder
-                    .as_ref()
-                    .map_or(Ok(0), |builder| {
-                        orchard_action_count(
-                            builder,
-                            self.build_config.is_coinbase(),
-                            self.orchard_bundle_version
-                                .expect("orchard builder present implies bundle version"),
-                        )
-                    })
-                    .map_err(FeeError::Bundle)?,
-                ironwood_actions,
+                counts.sapling_spends(),
+                counts.sapling_outputs(),
+                counts.orchard_actions(),
+                counts.ironwood_actions(),
             )
             .map_err(FeeError::FeeRule)
+    }
+
+    /// Returns the numbers of spends, outputs and actions that the built bundles will have, dummies
+    /// included, or the reason why no bundle can have the spends and outputs added so far.
+    fn shielded_counts(&self) -> Result<ShieldedCounts, UnsatisfiableForm> {
+        let action_contents = |builder: &Option<orchard::builder::Builder>| {
+            builder
+                .as_ref()
+                .map_or_else(BundleContents::default, BundleContents::from)
+        };
+        let contents = ShieldedContents::EMPTY
+            .with_sapling(
+                self.sapling_builder
+                    .as_ref()
+                    .map_or_else(BundleContents::default, BundleContents::from),
+            )
+            .with_orchard(action_contents(&self.orchard_builder))
+            .with_ironwood(action_contents(&self.ironwood_builder));
+        match &self.kind {
+            TransactionKind::Standard { forms, .. } => {
+                forms.shielded_counts(self.consensus_branch_id, &contents)
+            }
+            TransactionKind::Coinbase { .. } | TransactionKind::V7Coinbase(_) => {
+                coinbase_shielded_counts(&contents)
+            }
+        }
     }
 
     /// Sets the amount that the transaction removes from circulation under [ZIP 233].
@@ -2270,8 +2736,17 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// Coinbase builds ignore `fee_rule`; v7 collected fees come from their configuration.
     /// Returns `Error::CoinbaseBlockHeightMismatch` for a v7 bundle at the wrong height,
     /// or `Error::V7Consensus` for a transaction-local v7 rule violation.
-    /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
-    /// before proving if the Sapling outputs are worth more than the Sapling spends.
+    /// Returns [`Error::Balance`] if the value of the Sapling spends minus the value of the Sapling
+    /// outputs is outside the range of a [`ZatBalance`].
+    /// For a value in this range, and when NU8 is active at the target height, returns
+    /// [`Error::SaplingPoolDeposit`] if the Sapling outputs are worth more than the Sapling
+    /// spends. Both errors come before proving.
+    /// When NU6.3 is active at the target height, and the Orchard change outputs are worth more than
+    /// the Orchard spends, returns [`Error::OrchardPoolDeposit`], or [`Error::V7Consensus`] for a V7
+    /// transaction. This error also comes before proving.
+    /// If the caller stated the forms of the bundles, returns [`Error::NoInputs`] or
+    /// [`Error::NoOutputs`] before proving for a transaction of a version before V7 without inputs
+    /// or without outputs.
     /// Returns [`Error::Digest`] if digest precomputation fails, including when a V7
     /// effecting payload exceeds its per-entry size limit. Returns [`Error::Transaction`]
     /// if serialization fails, including for oversized authorizing payloads.
@@ -2307,8 +2782,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error, S::Error>> {
         self.check_lock_time::<FR::Error, S::Error>()?;
-        match &self.build_config {
-            BuildConfig::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _, _>(
+        match &self.kind {
+            TransactionKind::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _, _>(
                 |b| Ok(b.build()),
                 |b, sighash_data| {
                     authorize_transparent(b, sighash_data, transparent_signing_set, pq_signer)
@@ -2320,7 +2795,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 output_prover,
                 None,
             ),
-            BuildConfig::Coinbase { miner_data } => {
+            TransactionKind::Coinbase { miner_data } => {
                 let target_height = self.target_height;
                 let miner_data = miner_data.clone();
 
@@ -2339,7 +2814,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     None,
                 )
             }
-            BuildConfig::Standard { .. } => {
+            TransactionKind::Standard { .. } => {
                 let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
                 self.build_internal::<Unauthorized, _, _, _, _, _>(
@@ -2401,13 +2876,14 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         self.check_version_compatibility::<FE, SE>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FE, SE>()?;
         self.check_sapling_pool_deposit::<FE, SE>()?;
+        self.check_transaction_sides::<FE, SE>()?;
 
         //
         // Consistency checks
         //
 
-        assert_eq!(self.build_config.is_coinbase(), fee.is_none());
-        let coinbase_bundle = if let BuildConfig::V7Coinbase(config) = &self.build_config {
+        assert_eq!(self.kind.is_coinbase(), fee.is_none());
+        let coinbase_bundle = if let TransactionKind::V7Coinbase(config) = &self.kind {
             if config.bundle.block_height() != self.target_height {
                 return Err(Error::CoinbaseBlockHeightMismatch {
                     target_height: self.target_height,
@@ -2429,7 +2905,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         } else {
             None
         };
-        let balance_after_fees = if let BuildConfig::V7Coinbase(config) = &self.build_config {
+        let balance_after_fees = if let TransactionKind::V7Coinbase(config) = &self.kind {
             // Add the signed coinbase delta before fees so a negative delta does not
             // require an intermediate gross reward outside the monetary range.
             Some(
@@ -2453,6 +2929,14 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 Ordering::Equal => (),
             };
         }
+        // This check follows those of the fee and of the balance. A transaction that fails one of them
+        // is refused with the same error whether or not it also fails this check.
+        check_orchard_pool_deposit(
+            &self.params,
+            self.target_height,
+            self.tx_version,
+            action_value_balance(self.orchard_builder.as_ref())?,
+        )?;
 
         // Captured before the builder is consumed: only the v7 value pool delta
         // map records the transparent pool's delta, and it is not recoverable
@@ -2523,8 +3007,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // only carry the entries its bundles imply. The transparent entry and
         // the fee entry are v7-only: legacy formats encode the fee implicitly.
         let is_v7 = self.tx_version == TxVersion::V7;
-        let coinbase = match &self.build_config {
-            BuildConfig::V7Coinbase(config) => Some(config),
+        let coinbase = match &self.kind {
+            TransactionKind::V7Coinbase(config) => Some(config),
             _ => None,
         };
         let entries = [
@@ -2848,8 +3332,17 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// [`Error::TooManySignatureIndices`], [`Error::PcztBalance`], or the
     /// pool-specific `Error::*Pczt` effects-extraction error.
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
-    /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
-    /// if the Sapling outputs are worth more than the Sapling spends.
+    /// Returns [`Error::Balance`] if the value of the Sapling spends minus the value of the Sapling
+    /// outputs is outside the range of a [`ZatBalance`].
+    /// For a value in this range, and when NU8 is active at the target height, returns
+    /// [`Error::SaplingPoolDeposit`] if the Sapling outputs are worth more than the Sapling
+    /// spends.
+    /// When NU6.3 is active at the target height, and the Orchard change outputs are worth more than
+    /// the Orchard spends, returns [`Error::OrchardPoolDeposit`], or [`Error::V7Consensus`] for a V7
+    /// transaction.
+    /// If the caller stated the forms of the bundles, returns [`Error::NoInputs`] or
+    /// [`Error::NoOutputs`] for a transaction of a version before V7 without inputs or without
+    /// outputs.
     /// PQ inputs and outputs require V7 and NU8 activation at the target height;
     /// otherwise this method returns [`Error::TargetIncompatible`]. The default
     /// transaction version at NU8 is V6. A PQ coin with a scheme unsupported
@@ -2862,7 +3355,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         mut rng: R,
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
-        if self.build_config.is_coinbase() {
+        if self.kind.is_coinbase() {
             return Err(Error::CoinbaseUnsupportedByPczt);
         }
         self.check_lock_time::<FR::Error, Infallible>()?;
@@ -2873,6 +3366,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         self.check_version_compatibility::<FR::Error, Infallible>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FR::Error, Infallible>()?;
         self.check_sapling_pool_deposit::<FR::Error, Infallible>()?;
+        self.check_transaction_sides::<FR::Error, Infallible>()?;
 
         // Preserve accounting before consuming the transparent builder, but propagate
         // unsupported PQ schemes before any accounting error.
@@ -2897,6 +3391,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             }
             Ordering::Equal => (),
         };
+        // This check follows those of the fee and of the balance. A transaction that fails one of them
+        // is refused with the same error whether or not it also fails this check.
+        check_orchard_pool_deposit(
+            &self.params,
+            self.target_height,
+            self.tx_version,
+            action_value_balance(self.orchard_builder.as_ref())?,
+        )?;
 
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
@@ -3221,7 +3723,16 @@ mod testing {
 }
 
 #[cfg(all(test, feature = "circuits"))]
+mod balance_tests;
+
+#[cfg(all(test, feature = "circuits"))]
+mod closure_tests;
+
+#[cfg(all(test, feature = "circuits"))]
 mod coinbase_tests;
+
+#[cfg(all(test, feature = "circuits"))]
+mod form_tests;
 
 #[cfg(test)]
 mod pq_fee_tests;
@@ -3413,8 +3924,9 @@ mod tests {
     #[cfg(feature = "circuits")]
     use {
         super::{
-            BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, Builder, DeferredPcztBuilder, Error,
-            MAX_OP_RETURN_RELAY_BYTES, NU7_DEFAULT_TX_EXPIRY_DELTA,
+            BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, Builder, BundleContents, BundleForms,
+            DeferredPcztBuilder, Error, MAX_OP_RETURN_RELAY_BYTES, NU7_DEFAULT_TX_EXPIRY_DELTA,
+            ShieldedContents,
         },
         crate::transaction::fees::zip317::MINIMUM_FEE,
         ::sapling::{Node, Rseed, zip32::ExtendedSpendingKey},
@@ -3436,7 +3948,9 @@ mod tests {
     use {
         crate::transaction::{
             TxVersion,
-            builder::{self, TransparentBuilder, default_tx_expiry_delta},
+            builder::{
+                self, FormOrigin, TransactionKind, TransparentBuilder, default_tx_expiry_delta,
+            },
         },
         ::transparent::bundle::{OutPoint, TxOut},
         zcash_protocol::consensus::BranchId,
@@ -3655,10 +4169,32 @@ mod tests {
         assert!(builder.transparent_outputs().is_empty());
     }
 
+    /// Fails unless the builder refuses an Orchard output that is not a change output, as the
+    /// version of an Orchard bundle from NU6.3 does.
+    #[cfg(feature = "circuits")]
+    fn assert_refuses_cross_address_orchard_output(builder: &mut Builder<LocalNetwork, ()>) {
+        let recipient = orchard::keys::FullViewingKey::from(
+            &orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+        )
+        .address_at(0u32, orchard::keys::Scope::External);
+        let result = builder.add_orchard_output::<Infallible>(
+            None,
+            recipient,
+            Zatoshis::const_from_u64(10_000),
+            MemoBytes::empty(),
+        );
+        assert_matches!(
+            result,
+            Err(Error::OrchardRecipient(
+                orchard::builder::OutputError::CrossAddressDisabled
+            ))
+        );
+    }
+
     #[test]
     #[cfg(feature = "circuits")]
     fn nu6_3_standard_builder_uses_v6_orchard_protocol() {
-        let builder = Builder::new(
+        let mut builder = Builder::new(
             nu6_3_test_network(),
             zcash_protocol::consensus::BlockHeight::from_u32(10),
             BuildConfig::Standard {
@@ -3671,10 +4207,7 @@ mod tests {
         );
 
         assert_eq!(builder.tx_version, crate::transaction::TxVersion::V6);
-        assert_eq!(
-            builder.orchard_bundle_version,
-            Some(orchard::bundle::BundleVersion::orchard_v3())
-        );
+        assert_refuses_cross_address_orchard_output(&mut builder);
     }
 
     #[test]
@@ -3696,10 +4229,7 @@ mod tests {
             .propose_version::<Infallible>(crate::transaction::TxVersion::V5)
             .unwrap();
 
-        assert_eq!(
-            builder.orchard_bundle_version,
-            Some(orchard::bundle::BundleVersion::orchard_v3())
-        );
+        assert_refuses_cross_address_orchard_output(&mut builder);
     }
 
     #[test]
@@ -3883,15 +4413,7 @@ mod tests {
             builder.ironwood_builder.as_ref().map(|b| b.outputs().len()),
             Some(1)
         );
-        assert_eq!(
-            super::orchard_action_count(
-                builder.ironwood_builder.as_ref().unwrap(),
-                true,
-                orchard::bundle::BundleVersion::ironwood_v3()
-            )
-            .unwrap(),
-            1
-        );
+        assert_eq!(builder.shielded_counts().unwrap().ironwood_actions(), 1);
     }
 
     #[test]
@@ -4136,7 +4658,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "circuits")]
-    fn orchard_action_count_uses_cross_address_disabled_count() {
+    fn orchard_actions_use_cross_address_disabled_count() {
         let spend_sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
         let spend_fvk = orchard::keys::FullViewingKey::from(&spend_sk);
         let spend_recipient = spend_fvk.address_at(0u32, orchard::keys::Scope::External);
@@ -4187,15 +4709,10 @@ mod tests {
 
         assert_eq!(builder.spends().len(), 1);
         assert_eq!(builder.changes().len(), 2);
-        assert_eq!(
-            super::orchard_action_count(
-                &builder,
-                false,
-                orchard::bundle::BundleVersion::orchard_v3(),
-            )
-            .unwrap(),
-            3
-        );
+        let forms = BundleForms::DEFAULT;
+        let contents = ShieldedContents::EMPTY.with_orchard(BundleContents::from(&builder));
+        let counts = forms.shielded_counts(BranchId::Nu6_3, &contents).unwrap();
+        assert_eq!(counts.orchard_actions(), 3);
     }
 
     /// `BuildConfig::Standard`'s `orchard_padding` controls padding: the
@@ -4217,27 +4734,21 @@ mod tests {
             ironwood_padding: BundlePadding::DEFAULT,
         };
 
-        // `orchard_v2` here: the NU6.3 `orchard_v3` version disables cross-address
-        // transfers, so a bare output cannot be added.
+        // NU6.2 here: from NU6.3, the Orchard pool disables cross-address transfers, so a bare
+        // output cannot be added.
+        let params = nu6_3_test_network();
+        let nu6_2_height = params.activation_height(NetworkUpgrade::Nu6_2).unwrap();
         let count_for = |padding| {
-            let config = config_with(padding);
-            let mut builder = config
-                .orchard_builder(orchard::bundle::BundleVersion::orchard_v2())
-                .unwrap();
+            let mut builder = Builder::new(params, nu6_2_height, config_with(padding));
             builder
-                .add_output(
+                .add_orchard_output::<Infallible>(
                     None,
                     recipient,
-                    orchard::value::NoteValue::from_raw(10_000),
-                    [0u8; 512],
+                    Zatoshis::const_from_u64(10_000),
+                    MemoBytes::empty(),
                 )
                 .unwrap();
-            super::orchard_action_count(
-                &builder,
-                false,
-                orchard::bundle::BundleVersion::orchard_v2(),
-            )
-            .unwrap()
+            builder.shielded_counts().unwrap().orchard_actions()
         };
 
         assert_eq!(count_for(BundlePadding::DEFAULT), 2);
@@ -5112,12 +5623,9 @@ mod tests {
             params: TEST_NETWORK,
             tx_version: TxVersion::suggested_for_branch(consensus_branch_id),
             consensus_branch_id,
-            build_config: BuildConfig::Standard {
-                sapling_anchor: Some(sapling::Anchor::empty_tree()),
-                orchard_anchor: Some(orchard::Anchor::empty_tree()),
-                ironwood_anchor: None,
-                orchard_padding: BundlePadding::DEFAULT,
-                ironwood_padding: BundlePadding::DEFAULT,
+            kind: TransactionKind::Standard {
+                forms: BundleForms::DEFAULT,
+                origin: FormOrigin::Default,
             },
             target_height: sapling_activation_height,
             lock_time: 0,
@@ -5126,7 +5634,6 @@ mod tests {
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder: None,
             orchard_builder: None,
-            orchard_bundle_version: None,
             ironwood_builder: None,
             _progress_notifier: (),
         };
@@ -5173,12 +5680,9 @@ mod tests {
             params: TEST_NETWORK,
             tx_version: TxVersion::V6,
             consensus_branch_id,
-            build_config: BuildConfig::Standard {
-                sapling_anchor: None,
-                orchard_anchor: None,
-                ironwood_anchor: None,
-                orchard_padding: BundlePadding::DEFAULT,
-                ironwood_padding: BundlePadding::DEFAULT,
+            kind: TransactionKind::Standard {
+                forms: BundleForms::DEFAULT,
+                origin: FormOrigin::Default,
             },
             target_height: tx_height,
             lock_time: 0,
@@ -5187,7 +5691,6 @@ mod tests {
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder: None,
             orchard_builder: None,
-            orchard_bundle_version: None,
             ironwood_builder: None,
             _progress_notifier: (),
         };

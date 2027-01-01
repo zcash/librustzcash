@@ -10,10 +10,7 @@ use orchard::{
 use proptest::prelude::*;
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
-use sapling::{
-    builder::{BundleType, Padding},
-    zip32::ExtendedSpendingKey,
-};
+use sapling::{builder::Padding, zip32::ExtendedSpendingKey};
 use zcash_protocol::{
     ShieldedPool,
     local_consensus::LocalNetwork,
@@ -23,12 +20,13 @@ use zcash_protocol::{
 
 use super::{
     MAX_REQUIRED_ACTIONS, MAX_SAPLING_PADDING, NOTE_VALUE, action_counts, deferred,
-    deferred_with_padding, network, shielded_fee,
+    deferred_with_forms, deferred_with_sapling_padding, network, shielded_fee,
 };
 use crate::transaction::{
     TxVersion,
     builder::{
-        BundlePadding, DeferredPcztBuilder, Error, PcztParts, tests::orchard_note_with_version,
+        ActionBundleForm, ActionOutputs, BundleForms, BundlePadding, DeferredPcztBuilder, Error,
+        PcztParts, tests::orchard_note_with_version,
     },
     fees::{fixed, zip317},
 };
@@ -84,7 +82,7 @@ struct FeeCase {
     sapling: ExtraNotes,
     orchard: ExtraNotes,
     ironwood: ExtraNotes,
-    sapling_padding: (usize, usize),
+    sapling_padding: (u8, u8),
     orchard_padding: BundlePadding,
     ironwood_padding: BundlePadding,
 }
@@ -94,9 +92,12 @@ impl FeeCase {
     fn builder(&self, change: Zatoshis) -> DeferredPcztBuilder<LocalNetwork> {
         let (min_spends, min_outputs) = self.sapling_padding;
         let sapling_padding = Padding::new(min_spends, min_outputs);
-        let mut builder =
-            deferred_with_padding(TxVersion::V7, self.orchard_padding, self.ironwood_padding)
-                .with_sapling_padding(sapling_padding);
+        let forms = BundleForms::new(
+            sapling_padding,
+            ActionBundleForm::new(self.orchard_padding, ActionOutputs::Enabled),
+            ActionBundleForm::new(self.ironwood_padding, ActionOutputs::Enabled),
+        );
+        let mut builder = deferred_with_forms(TxVersion::V7, forms);
         for (pool, extra) in [
             (ShieldedPool::Sapling, self.sapling),
             (ShieldedPool::Orchard, self.orchard),
@@ -296,11 +297,8 @@ proptest! {
         let zip317_rule = zip317::FeeRule::standard();
         let (params, height) = network();
         let (min_spends, min_outputs) = sapling_padding;
-        let sapling_spends = min_spends.max(1 + sapling.spends);
-        let default_outputs = BundleType::DEFAULT
-            .num_outputs(1 + sapling.spends, 1 + sapling.outputs)
-            .unwrap();
-        let sapling_outputs = min_outputs.max(default_outputs);
+        let sapling_spends = usize::from(min_spends).max(1 + sapling.spends);
+        let sapling_outputs = usize::from(min_outputs).max(1 + sapling.outputs);
         let orchard_actions =
             usize::from(min_orchard_actions).max(orchard.spends + orchard.outputs);
         let ironwood_actions =
@@ -322,11 +320,9 @@ fn deferred_fee_without_bundles_is_the_minimum_fee() {
     let (params, height) = network();
     let exp_fee = zip317::minimum_fee(&params, height);
     let padding = Padding::new(MAX_SAPLING_PADDING, MAX_SAPLING_PADDING);
-    let builder = deferred(TxVersion::V7);
 
-    let fee = builder.get_fee(&zip317_rule).unwrap();
-    let padded_fee = builder
-        .with_sapling_padding(padding)
+    let fee = deferred(TxVersion::V7).get_fee(&zip317_rule).unwrap();
+    let padded_fee = deferred_with_sapling_padding(TxVersion::V7, padding)
         .get_fee(&zip317_rule)
         .unwrap();
 
