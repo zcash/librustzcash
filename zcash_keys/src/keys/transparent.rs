@@ -1040,8 +1040,20 @@ pub trait IncomingViewingKey: private::SealedChangeLevelKey + core::marker::Size
 ///
 /// [BIP44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
 #[cfg(feature = "transparent-inputs")]
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct ExternalIvk(ExtendedPublicKey<PublicKey>);
+
+// Ignore `parent_fingerprint`, which `deserialize` fills with a dummy value.
+#[cfg(feature = "transparent-inputs")]
+impl PartialEq for ExternalIvk {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.attrs().chain_code == other.0.attrs().chain_code
+            && self.0.public_key() == other.0.public_key()
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl Eq for ExternalIvk {}
 
 #[cfg(feature = "transparent-inputs")]
 impl core::fmt::Debug for ExternalIvk {

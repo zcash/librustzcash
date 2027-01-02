@@ -4780,6 +4780,32 @@ mod tests {
         assert!(ufvk.subsumes_uivk(&uivk));
     }
 
+    #[cfg(all(
+        feature = "transparent-inputs",
+        any(feature = "sapling", feature = "orchard")
+    ))]
+    #[test]
+    fn decoded_uivk_with_p2pkh_equals_derived_and_is_subsumed_by_ufvk() {
+        use super::transparent::IncomingViewingKey as _;
+
+        let seed = vec![0u8; 32];
+        let usk =
+            super::UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &seed, AccountId::ZERO).unwrap();
+        let ufvk = usk.to_unified_full_viewing_key();
+        let uivk = ufvk.to_unified_incoming_viewing_key().unwrap();
+        let p2pkh = uivk.p2pkh().expect("derived UIVK has a P2PKH component");
+        let p2pkh_bytes: [u8; 65] = p2pkh.serialize().try_into().unwrap();
+        assert_eq!(
+            super::transparent::ExternalIvk::deserialize(&p2pkh_bytes).unwrap(),
+            *p2pkh
+        );
+
+        let encoded = uivk.encode(&MAIN_NETWORK).unwrap();
+        let decoded = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded).unwrap();
+        assert_eq!(decoded, uivk);
+        assert!(ufvk.subsumes_uivk(&decoded));
+    }
+
     #[cfg(all(feature = "sapling", feature = "orchard"))]
     #[test]
     fn subsumes_ufvk_subset() {
