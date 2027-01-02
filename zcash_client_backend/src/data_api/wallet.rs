@@ -36,7 +36,12 @@ to a wallet-internal shielded address, as described in [ZIP 316](https://zips.z.
 
 use nonempty::NonEmpty;
 use rand_core::CryptoRng;
-use std::{num::NonZeroU32, time::SystemTime};
+use std::{
+    collections::{BTreeSet, HashMap},
+    hash::Hash,
+    num::NonZeroU32,
+    time::SystemTime,
+};
 
 use shardtree::error::{QueryError, ShardTreeError};
 
@@ -47,6 +52,7 @@ use crate::{
         Account, MaxSpendMode, NoteCommitmentTree, SentTransaction, SentTransactionOutput,
         WalletCommitmentTrees, WalletRead, WalletWrite,
         error::{AddressExpiryError, Error},
+        spend_authority::{AccountSpendAuthority, SpendAuthority},
         wallet::input_selection::propose_send_max,
     },
     decrypt_transaction,
@@ -109,11 +115,7 @@ use {
     },
     core::convert::Infallible,
     input_selection::{LockFilter, ShieldingExclusions, ShieldingSelector},
-    std::{
-        cell::RefCell,
-        collections::{BTreeSet, HashMap, hash_map::Entry},
-        error::Error as StdError,
-    },
+    std::{cell::RefCell, collections::hash_map::Entry, error::Error as StdError},
     transparent::{
         builder::{NoPqKeys, PqSigner, PqSigningOutcome, PqSigningRequest},
         bundle::TxOut,
@@ -125,7 +127,7 @@ use {
 #[cfg(any(feature = "transparent-key-import", feature = "pczt"))]
 use zcash_script::script as zs_script;
 #[cfg(feature = "transparent-key-import")]
-use zcash_script::script::Evaluable;
+use {crate::data_api::spend_authority::StandalonePubkeys, zcash_script::script::Evaluable};
 
 #[cfg(all(feature = "pczt", feature = "zip-48"))]
 use {
@@ -781,6 +783,8 @@ impl ConfirmationsPolicy {
 /// inputs. Pass [`MaxTransactionSize::ZIP_273_DEFAULT`]
 /// for the default relay limit.
 ///
+/// Only inputs that `spend_authority` authorizes are selected; see [`SpendAuthority`].
+///
 /// When `lock_inputs` is `Some(request)`, every input selected by the returned proposal is
 /// locked via [`OutputLockStore::lock_outputs`] on behalf of the request's [`LockOwner`], with an
 /// expiry height of `target_height + request.for_blocks()`, so that the inputs are excluded from
@@ -828,6 +832,7 @@ pub fn propose_transfer<DbT, ParamsT, InputsT, ChangeT, CommitmentTreeErrT>(
     max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
     proposed_version: Option<TxVersion>,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<
     Proposal<ChangeT::FeeRule, <DbT as InputSource>::NoteRef>,
     ProposeTransferErrT<DbT, CommitmentTreeErrT, InputsT, ChangeT>,
@@ -937,6 +942,7 @@ where
             &orchard_only,
             proposed_version,
             max_transaction_size,
+            spend_authority,
         )
     });
 
@@ -981,6 +987,7 @@ where
             spend_policy,
             proposed_version,
             max_transaction_size,
+            spend_authority,
         )?,
     };
     // Record the requested version on the proposal so that it is carried through to transaction
@@ -1072,6 +1079,8 @@ where
 ///   automatic change pool determination fails.
 /// * `max_transaction_size`: The bound on the serialized size of the transaction, in bytes, as
 ///   for [`propose_transfer`].
+/// * `spend_authority`: The outputs that the application can have signed for, with its own
+///   spending keys or by an external signer. Only inputs that it authorizes are selected.
 /// * `lock_inputs`: When `Some(request)`, the inputs selected by the proposal are locked on
 ///   behalf of the request's owner until `target_height + request.for_blocks()` to prevent
 ///   concurrent proposals from selecting them; when `None`, no locking is performed. See
@@ -1092,6 +1101,7 @@ pub fn propose_standard_transfer_to_address<DbT, ParamsT, CommitmentTreeErrT>(
     max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
     proposed_version: Option<TxVersion>,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<
     Proposal<StandardFeeRule, DbT::NoteRef>,
     ProposeTransferErrT<
@@ -1143,6 +1153,7 @@ where
         max_transaction_size,
         lock_inputs,
         proposed_version,
+        spend_authority,
     )
 }
 
@@ -1194,6 +1205,8 @@ where
 ///   a locked note.
 /// * `max_transaction_size`: The bound on the serialized size of the transaction, in bytes, as
 ///   for [`propose_transfer`].
+/// * `spend_authority`: The outputs that the application can have signed for, with its own
+///   spending keys or by an external signer. Only inputs that it authorizes are selected.
 /// * `lock_inputs`: When `Some(request)`, the inputs selected by the proposal are locked on
 ///   behalf of the request's owner until `target_height + request.for_blocks()` to prevent
 ///   concurrent proposals from selecting them; when `None`, no locking is performed. See
@@ -1213,6 +1226,7 @@ pub fn propose_send_max_transfer<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
     locked_input_policy: &input_selection::LockedInputPolicy,
     max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<
     Proposal<FeeRuleT, <DbT as InputSource>::NoteRef>,
     ProposeSendMaxErrT<DbT, CommitmentTreeErrT, FeeRuleT>,
@@ -1245,6 +1259,7 @@ where
         recipient,
         memo,
         locked_input_policy,
+        spend_authority,
     )?;
     proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
@@ -1291,6 +1306,7 @@ pub fn propose_shielding<DbT, ParamsT, InputsT, ChangeT, CommitmentTreeErrT>(
     output_filter: CoinbaseFilter,
     max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<
     Proposal<ChangeT::FeeRule, Infallible>,
     ProposeShieldingErrT<DbT, CommitmentTreeErrT, InputsT, ChangeT>,
@@ -1320,6 +1336,7 @@ where
             confirmations_policy,
             output_filter,
             max_transaction_size,
+            spend_authority,
         )
         .map_err(Error::from)?;
 
@@ -1375,6 +1392,10 @@ where
 /// not counted. That fee is the marginal fee times the logical actions of the input, so it is
 /// larger for a post-quantum input than for a P2PKH input.
 ///
+/// Only outputs that `spend_authority` authorizes are considered: an output that it does not
+/// authorize is neither spent nor counted as left unspent, and its account is not checked. See
+/// [`SpendAuthority`].
+///
 /// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
 /// `output_filter`, `max_transaction_size`, and `lock_inputs` have the meaning they have for
 /// [`propose_shielding`].
@@ -1397,6 +1418,7 @@ pub fn propose_shielding_to_pool<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
     output_filter: CoinbaseFilter,
     max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<
     Proposal<FeeRuleT, Infallible>,
     ProposeShieldingErrT<
@@ -1458,6 +1480,7 @@ where
         &account,
         output_filter,
         ConfirmationsPolicy::MIN,
+        spend_authority,
     )?;
 
     // The change strategy leaves out an output worth no more than the fee that `fee_rule`
@@ -1508,6 +1531,7 @@ where
                 output_filter,
                 &uneconomic,
                 max_transaction_size,
+                spend_authority,
             )
             .map_err(Error::from)?;
         check_shielding_complete(&candidate_utxos, &selectable.inputs, is_economic)?;
@@ -1533,6 +1557,7 @@ where
             confirmations_policy,
             output_filter,
             max_transaction_size,
+            spend_authority,
         )
         .map_err(Error::from)?;
 
@@ -1650,7 +1675,8 @@ where
     Ok(input_fee.is_none_or(|fee| utxo.value() > fee))
 }
 
-/// Reads and validates ownership of the transparent outputs against which completeness is judged.
+/// Reads and validates ownership of the transparent outputs against which completeness is judged:
+/// the outputs at `receivers` that `spend_authority` authorizes.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::type_complexity)]
 fn transparent_spend_candidates<
@@ -1667,6 +1693,7 @@ fn transparent_spend_candidates<
     account: &DbT::AccountId,
     output_filter: CoinbaseFilter,
     confirmations_policy: ConfirmationsPolicy,
+    spend_authority: &SpendAuthority<DbT::AccountId>,
 ) -> Result<
     Vec<WalletTransparentOutput<DbT::AccountId>>,
     Error<DbT::Error, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, NoteRefT>,
@@ -1684,11 +1711,17 @@ where
             SpendPurpose::Shielding,
             output_filter,
             LockFilter::Unfiltered,
+            spend_authority,
         )
         .map_err(Error::DataSource)?;
     candidates.extend(
         wallet_db
-            .get_immature_coinbase_outputs_for_addresses(receivers, target_height, output_filter)
+            .get_immature_coinbase_outputs_for_addresses(
+                receivers,
+                target_height,
+                output_filter,
+                spend_authority,
+            )
             .map_err(Error::DataSource)?,
     );
     if let Some(foreign) = candidates.iter().find(|utxo| {
@@ -1865,6 +1898,7 @@ pub fn propose_shielding_coinbase<DbT, ParamsT, InputsT, FeeRuleT, CommitmentTre
     limit: Option<usize>,
     max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<
     Proposal<FeeRuleT, Infallible>,
     ProposeShieldingCoinbaseErrT<DbT, CommitmentTreeErrT, InputsT, FeeRuleT>,
@@ -1893,6 +1927,7 @@ where
             target_height,
             anchor_height,
             max_transaction_size,
+            spend_authority,
         )
         .map_err(Error::from)?;
     proposal.check_transaction_size(params, max_transaction_size)?;
@@ -1963,6 +1998,57 @@ impl SpendingKeys {
             #[cfg(feature = "transparent-key-import")]
             standalone_transparent_keys: HashMap::new(),
         }
+    }
+
+    /// Returns the spend authority that these keys provide, when the unified spending key is
+    /// the key of `account`.
+    ///
+    /// The unified spending key authorizes only the pools for which it holds keys, and the
+    /// post-quantum transparent pool is authorized when a signer for ZIP 333 inputs was supplied
+    /// with `with_pq_signer`. Each standalone key set authorizes the address it is keyed by: the
+    /// public keys of a P2PKH address, or the script of a P2SH address.
+    pub fn spend_authority<AccountId: Eq + Hash>(
+        &self,
+        account: AccountId,
+    ) -> SpendAuthority<AccountId> {
+        let mut pools = BTreeSet::new();
+        if self.usk.sapling().is_some() {
+            pools.insert(PoolType::SAPLING);
+        }
+        #[cfg(feature = "transparent-inputs")]
+        if self.usk.transparent().is_some() {
+            pools.insert(PoolType::LEGACY_TRANSPARENT);
+        }
+        #[cfg(feature = "transparent-inputs")]
+        if self.pq_signer.is_some() {
+            pools.insert(PoolType::ZIP273_TRANSPARENT);
+        }
+        #[cfg(feature = "orchard")]
+        if self.usk.orchard().is_some() {
+            pools.extend([PoolType::ORCHARD, PoolType::IRONWOOD]);
+        }
+
+        #[cfg(not(feature = "transparent-key-import"))]
+        let authority = AccountSpendAuthority::for_pools(pools);
+
+        #[cfg(feature = "transparent-key-import")]
+        let authority = {
+            let mut pubkeys = BTreeSet::new();
+            let mut scripts = BTreeSet::new();
+            for (address, keys) in &self.standalone_transparent_keys {
+                match address {
+                    TransparentAddress::PublicKeyHash(_) => {
+                        pubkeys.extend(keys.iter().map(|sk| sk.public_key()));
+                    }
+                    TransparentAddress::ScriptHash(_) => {
+                        scripts.insert(*address);
+                    }
+                }
+            }
+            AccountSpendAuthority::new(pools, StandalonePubkeys::Only(pubkeys), scripts)
+        };
+
+        SpendAuthority::new(HashMap::from([(account, authority)]))
     }
 
     /// Supplies a signer for ZIP 333 inputs. The signer must be able to sign with the
@@ -5624,6 +5710,7 @@ where
         CoinbaseFilter::AllTransparentOutputs,
         max_transaction_size,
         None,
+        &spending_keys.spend_authority(to_account),
     )?;
 
     create_proposed_transactions(
@@ -5726,6 +5813,43 @@ mod tests {
     use super::*;
 
     use zcash_protocol::zip318::{AnchorBucketInterval, BlockSpacing};
+
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[test]
+    fn spend_authority_matches_held_pools() {
+        let full = UnifiedSpendingKey::from_seed(
+            &consensus::Network::TestNetwork,
+            &[3; 32],
+            zip32::AccountId::ZERO,
+        )
+        .unwrap();
+        for transparent in [false, true] {
+            for sapling in [false, true] {
+                for orchard in [false, true] {
+                    if !transparent && !sapling && !orchard {
+                        continue;
+                    }
+                    let usk = UnifiedSpendingKey::from_parts(
+                        transparent.then(|| full.transparent().unwrap().clone()),
+                        sapling.then(|| full.sapling().unwrap().clone()),
+                        orchard.then(|| full.orchard().unwrap().clone()),
+                    )
+                    .unwrap();
+                    let authority =
+                        SpendingKeys::from_unified_spending_key(usk).spend_authority(0u32);
+                    for (pool, held) in [
+                        (PoolType::LEGACY_TRANSPARENT, transparent),
+                        (PoolType::SAPLING, sapling),
+                        (PoolType::ORCHARD, orchard),
+                        (PoolType::IRONWOOD, orchard),
+                    ] {
+                        assert_eq!(authority.authorizes_account_pool(&0, pool), held);
+                        assert!(!authority.authorizes_account_pool(&1, pool));
+                    }
+                }
+            }
+        }
+    }
 
     #[cfg(feature = "transparent-inputs")]
     use {

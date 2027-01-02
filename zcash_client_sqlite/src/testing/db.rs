@@ -28,6 +28,7 @@ use zcash_client_backend::{
         chain::{ChainState, CommitmentTreeRoot},
         error::{LockError, RewindError},
         scanning::{ScanPriority, ScanRange},
+        spend_authority::SpendAuthority,
         testing::{DataStoreFactory, Reset, TestState},
         wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
         *,
@@ -71,6 +72,8 @@ use {
     },
 };
 
+#[cfg(feature = "transparent-key-import")]
+use zcash_client_backend::data_api::spend_authority::SpendingKeyCustody;
 #[cfg(feature = "zip-48")]
 use zcash_keys::keys::transparent::zip48;
 

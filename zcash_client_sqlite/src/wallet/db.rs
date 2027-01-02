@@ -69,8 +69,6 @@ use crate::wallet::scanning::priority_code;
 ///   methods (usually to the chain tip height at which account recovery was initiated), and may
 ///   in future be automatically updated by the backend if the wallet is offline for an extended
 ///   period (to keep the scan progress percentage accurate to what actually needs scanning).
-/// - `has_spend_key`: A boolean flag (0 or 1) indicating whether the application that embeds
-///   this wallet database has access to spending key(s) for the account.
 /// - `zcash_legacy_address_index`: This column is only potentially populated for wallets imported
 ///   from a `zcashd` `wallet.dat` file, for "standalone" Sapling addresses (each of which
 ///   corresponds to an independent account) derived after the introduction of mnemonic seed
@@ -99,7 +97,6 @@ CREATE TABLE "accounts" (
     birthday_sapling_tree_size INTEGER,
     birthday_orchard_tree_size INTEGER,
     recover_until_height INTEGER,
-    has_spend_key INTEGER NOT NULL DEFAULT 1,
     zcashd_legacy_address_index INTEGER NOT NULL DEFAULT -1,
     birthday_ironwood_tree_size INTEGER,
     CHECK (
@@ -314,6 +311,10 @@ CREATE TABLE threshold_policy_keys (
 ///   which the receiver's mined history has been retrieved and stored. NULL when no such range is
 ///   recorded, and on every other row. The trigger `reset_pq_history_on_birthday_change` sets it
 ///   to NULL for each receiver of an account whose birthday height decreases.
+/// - `imported_transparent_receiver_pubkey_custody`: whether the application holds the spending
+///   key for `imported_transparent_receiver_pubkey`: `0` when it holds the spending key, and `1`
+///   when it holds only the public key. The wallet ignores this column on a row whose
+///   `imported_transparent_receiver_pubkey` is NULL.
 ///
 /// At most one of `imported_transparent_receiver_pubkey` and
 /// `imported_transparent_receiver_script` may be set. An imported row (key_scope = -1) with
@@ -349,6 +350,8 @@ CREATE TABLE "addresses" (
     )),
     pq_key_mode INTEGER CHECK ((pq_key_mode IS NULL) = (pq_public_key IS NULL)
         AND (pq_key_mode IS NULL OR pq_key_mode IN (0, 1))),
+    imported_transparent_receiver_pubkey_custody INTEGER NOT NULL DEFAULT 1
+        CHECK (imported_transparent_receiver_pubkey_custody IN (0, 1)),
     UNIQUE (account_id, key_scope, diversifier_index_be),
     UNIQUE (imported_transparent_receiver_pubkey),
     UNIQUE (imported_transparent_receiver_script),

@@ -116,14 +116,15 @@ use zcash_address::{
 use zcash_client_backend::{
     DecryptedOutput,
     data_api::{
-        Account as _, AccountBalance, AccountBirthday, AccountPurpose, AccountSource, AddressInfo,
-        AddressSource, BlockMetadata, ChangeReceivers, Progress, Ratio, ReceivedTransactionOutput,
+        Account as _, AccountBalance, AccountBirthday, AccountSource, AddressInfo, AddressSource,
+        BlockMetadata, ChangeReceivers, Progress, Ratio, ReceivedTransactionOutput,
         SAPLING_SHARD_HEIGHT, SentTransaction, SentTransactionOutput, TransactionDataRequest,
         TransactionStatus, WalletSummary, Zip32Derivation,
         anchor_retention::AnchorRetentionInterval,
         chain::ChainState,
         error::{FindAccountForAddressError, RewindError},
         scanning::{ScanPriority, ScanRange},
+        spend_authority::SpendAuthority,
         wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight},
     },
     wallet::{Note, NoteId, Recipient, WalletTx},
@@ -193,12 +194,16 @@ use {
 use zcash_client_backend::data_api::{IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT};
 
 use FindAccountForAddressError as E;
-#[cfg(feature = "transparent-key-import")]
-use zcash_script::{descriptor::sh, script::Evaluable};
 #[cfg(feature = "zcashd-compat")]
 use {
     crate::wallet::encoding::{decode_legacy_account_index, encode_legacy_account_index},
     zcash_keys::keys::zcashd,
+};
+#[cfg(feature = "transparent-key-import")]
+use {
+    encoding::{SPENDING_KEY_CUSTODY_WATCH_ONLY, spending_key_custody_code},
+    zcash_client_backend::data_api::spend_authority::SpendingKeyCustody,
+    zcash_script::{descriptor::sh, script::Evaluable},
 };
 
 pub(crate) mod attribution;
@@ -233,7 +238,6 @@ fn parse_account_source(
     hd_seed_fingerprint: Option<[u8; 32]>,
     hd_account_index: Option<u32>,
     #[cfg(feature = "zcashd-compat")] legacy_account_index: i64,
-    spending_key_available: bool,
     key_source: Option<String>,
 ) -> Result<AccountSource, SqliteClientError> {
     let derivation = hd_seed_fingerprint
@@ -263,11 +267,7 @@ fn parse_account_source(
             key_source,
         }),
         (1, derivation) => Ok(AccountSource::Imported {
-            purpose: if spending_key_available {
-                AccountPurpose::Spending { derivation }
-            } else {
-                AccountPurpose::ViewOnly
-            },
+            derivation,
             key_source,
         }),
         (0, None) => Err(SqliteClientError::CorruptedData(
@@ -712,19 +712,15 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
 
     let account_uuid = AccountUuid(Uuid::new_v4());
 
-    let (derivation, spending_key_available, key_source) = match kind {
+    let (derivation, key_source) = match kind {
         AccountSource::Derived {
             derivation,
             key_source,
-        } => (Some(derivation), true, key_source),
+        } => (Some(derivation), key_source),
         AccountSource::Imported {
-            purpose: AccountPurpose::Spending { derivation },
+            derivation,
             key_source,
-        } => (derivation.as_ref(), true, key_source),
-        AccountSource::Imported {
-            purpose: AccountPurpose::ViewOnly,
-            key_source,
-        } => (None, false, key_source),
+        } => (derivation.as_ref(), key_source),
     };
 
     let ivk_cache = IvkItemCache::from_uivk(&uivk);
@@ -768,8 +764,7 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
                 p2sh_ivk_item_cache,
                 birthday_height, birthday_sapling_tree_size, birthday_orchard_tree_size,
                 birthday_ironwood_tree_size,
-                recover_until_height,
-                has_spend_key
+                recover_until_height
             )
             VALUES (
                 :account_name,
@@ -782,8 +777,7 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
                 :p2sh_ivk_item_cache,
                 :birthday_height, :birthday_sapling_tree_size, :birthday_orchard_tree_size,
                 :birthday_ironwood_tree_size,
-                :recover_until_height,
-                :has_spend_key
+                :recover_until_height
             )
             RETURNING id
             "#,
@@ -806,7 +800,6 @@ pub(crate) fn add_account<P: consensus::Parameters + zip315::Parameters>(
                 ":birthday_orchard_tree_size": birthday_orchard_tree_size,
                 ":birthday_ironwood_tree_size": birthday_ironwood_tree_size,
                 ":recover_until_height": birthday.recover_until().map(u32::from),
-                ":has_spend_key": i64::from(spending_key_available),
             ],
             |row| row.get(0).map(AccountRef),
         )
@@ -1203,10 +1196,13 @@ fn reconcile_imported_receivers<P: consensus::Parameters>(
     )
 }
 
-/// Imports a standalone transparent P2PKH receiver by its pubkey into the given account.
+/// Imports a standalone transparent P2PKH receiver by its pubkey into the given account, and
+/// records `custody` as described by [`WalletWrite::import_standalone_transparent_pubkey`].
 ///
 /// Returns the number of address rows inserted: `1` when a new receiver row was added, or `0`
 /// when nothing was inserted because the receiver address was already present in the wallet.
+///
+/// [`WalletWrite::import_standalone_transparent_pubkey`]: zcash_client_backend::data_api::WalletWrite::import_standalone_transparent_pubkey
 #[cfg(feature = "transparent-key-import")]
 pub(crate) fn import_standalone_transparent_pubkey<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
@@ -1214,12 +1210,19 @@ pub(crate) fn import_standalone_transparent_pubkey<P: consensus::Parameters>(
     gap_limits: &GapLimits,
     account_uuid: AccountUuid,
     pubkey: secp256k1::PublicKey,
+    custody: SpendingKeyCustody,
 ) -> Result<usize, SqliteClientError> {
     // Resolve the account up front so an unknown account is reported explicitly, rather than
     // inferred from a zero-row INSERT.
     let account_id = get_account_ref(conn, account_uuid)?;
-    let inserted =
-        import_standalone_transparent_pubkey_inner(conn, params, account_uuid, account_id, pubkey)?;
+    let inserted = import_standalone_transparent_pubkey_inner(
+        conn,
+        params,
+        account_uuid,
+        account_id,
+        pubkey,
+        custody,
+    )?;
     reconcile_imported_receivers(
         conn,
         params,
@@ -1239,6 +1242,7 @@ pub(crate) fn import_standalone_transparent_pubkeys<P: consensus::Parameters>(
     gap_limits: &GapLimits,
     account_uuid: AccountUuid,
     pubkeys: &[secp256k1::PublicKey],
+    custody: SpendingKeyCustody,
 ) -> Result<usize, SqliteClientError> {
     let account_id = get_account_ref(conn, account_uuid)?;
     let mut inserted = 0;
@@ -1249,6 +1253,7 @@ pub(crate) fn import_standalone_transparent_pubkeys<P: consensus::Parameters>(
             account_uuid,
             account_id,
             *pubkey,
+            custody,
         )?;
     }
 
@@ -1275,23 +1280,43 @@ fn import_standalone_transparent_pubkey_inner<P: consensus::Parameters>(
     account_uuid: AccountUuid,
     account_id: AccountRef,
     pubkey: secp256k1::PublicKey,
+    custody: SpendingKeyCustody,
 ) -> Result<usize, SqliteClientError> {
-    let existing_import_account = conn
+    let existing_import = conn
         .query_row(
-            "SELECT accounts.uuid AS account_uuid
+            "SELECT addresses.id, accounts.uuid AS account_uuid
              FROM addresses
              JOIN accounts ON accounts.id = addresses.account_id
              WHERE imported_transparent_receiver_pubkey = :imported_transparent_receiver_pubkey",
             named_params![
                 ":imported_transparent_receiver_pubkey": pubkey.serialize()
             ],
-            |row| row.get::<_, Uuid>("account_uuid"),
+            |row| {
+                Ok((
+                    row.get::<_, i64>("id")?,
+                    row.get::<_, Uuid>("account_uuid")?,
+                ))
+            },
         )
         .optional()?;
 
-    if let Some(current) = existing_import_account {
+    if let Some((row_id, current)) = existing_import {
         if current == account_uuid.expose_uuid() {
-            // The key has already been imported; nothing to do.
+            // The key has already been imported. Record a held spending key for a key that was
+            // imported watch-only; never record a held spending key as watch-only.
+            if custody == SpendingKeyCustody::Held {
+                conn.execute(
+                    "UPDATE addresses
+                     SET imported_transparent_receiver_pubkey_custody = :custody
+                     WHERE id = :id
+                     AND imported_transparent_receiver_pubkey_custody = :watch_only",
+                    named_params![
+                        ":custody": spending_key_custody_code(custody),
+                        ":id": row_id,
+                        ":watch_only": SPENDING_KEY_CUSTODY_WATCH_ONLY,
+                    ],
+                )?;
+            }
             return Ok(0);
         } else {
             return Err(SqliteClientError::StandaloneImportConflict(current));
@@ -1306,24 +1331,34 @@ fn import_standalone_transparent_pubkey_inner<P: consensus::Parameters>(
     if let Some(row_id) = standalone_address_only_row(conn, account_id, &addr_str)? {
         conn.execute(
             "UPDATE addresses
-             SET imported_transparent_receiver_pubkey = :imported_transparent_receiver_pubkey
+             SET imported_transparent_receiver_pubkey = :imported_transparent_receiver_pubkey,
+                 imported_transparent_receiver_pubkey_custody = :custody
              WHERE id = :id",
             named_params![
                 ":imported_transparent_receiver_pubkey": pubkey.serialize(),
+                ":custody": spending_key_custody_code(custody),
                 ":id": row_id,
             ],
         )?;
         return Ok(0);
     }
 
-    // If this transparent receiver is already recorded (for example it was derived as an
-    // account receiver, so its row carries a NULL `imported_transparent_receiver_pubkey` and is
-    // therefore not matched by the pubkey lookup above), do not insert a second row for the same
-    // `cached_transparent_receiver_address`: the UNIQUE index on that column forbids it, and the
-    // existing representation already covers the address. This is the import-direction
-    // counterpart of the resolution in `store_address_range`, which upgrades an imported receiver
-    // in place when the same address is later derived.
-    if transparent_receiver_address_exists(conn, &addr_str)? {
+    // A standalone receiver owned by another account conflicts even when imported without
+    // key material. A derived receiver already covers the address and remains authoritative.
+    let existing_receiver = conn
+        .query_row(
+            "SELECT accounts.uuid, addresses.key_scope
+             FROM addresses
+             JOIN accounts ON accounts.id = addresses.account_id
+             WHERE cached_transparent_receiver_address = :address",
+            named_params![":address": addr_str],
+            |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?;
+    if let Some((current, scope)) = existing_receiver {
+        if KeyScope::decode(scope)? == KeyScope::Foreign && current != account_uuid.expose_uuid() {
+            return Err(SqliteClientError::StandaloneImportConflict(current));
+        }
         return Ok(0);
     }
 
@@ -1331,11 +1366,13 @@ fn import_standalone_transparent_pubkey_inner<P: consensus::Parameters>(
         r#"
         INSERT INTO addresses (
           account_id, key_scope, address, cached_transparent_receiver_address,
-          receiver_flags, imported_transparent_receiver_pubkey
+          receiver_flags, imported_transparent_receiver_pubkey,
+          imported_transparent_receiver_pubkey_custody
         )
         VALUES (
           :account_id, :key_scope, :address, :address,
-          :receiver_flags, :imported_transparent_receiver_pubkey
+          :receiver_flags, :imported_transparent_receiver_pubkey,
+          :custody
         )
         "#,
         named_params![
@@ -1343,7 +1380,8 @@ fn import_standalone_transparent_pubkey_inner<P: consensus::Parameters>(
             ":key_scope": KeyScope::Foreign.encode(),
             ":address": addr_str,
             ":receiver_flags": ReceiverFlags::P2PKH.bits(),
-            ":imported_transparent_receiver_pubkey": pubkey.serialize()
+            ":imported_transparent_receiver_pubkey": pubkey.serialize(),
+            ":custody": spending_key_custody_code(custody),
         ],
     )?;
 
@@ -2619,7 +2657,6 @@ fn parse_account_row<P: consensus::Parameters>(
         row.get("hd_account_index")?,
         #[cfg(feature = "zcashd-compat")]
         row.get("zcashd_legacy_address_index")?,
-        row.get("has_spend_key")?,
         row.get("key_source")?,
     )?;
 
@@ -2666,7 +2703,7 @@ pub(crate) fn get_account<P: Parameters>(
         r#"
         SELECT id, name, uuid, account_kind,
                hd_seed_fingerprint, hd_account_index, zcashd_legacy_address_index, key_source,
-               ufvk, uivk, has_spend_key, birthday_height
+               ufvk, uivk, birthday_height
         FROM accounts
         WHERE uuid = :account_uuid
         "#,
@@ -2702,7 +2739,7 @@ pub(crate) fn get_account_internal<P: Parameters>(
         r#"
         SELECT id, name, uuid, account_kind,
                hd_seed_fingerprint, hd_account_index, zcashd_legacy_address_index, key_source,
-               ufvk, uivk, has_spend_key, birthday_height
+               ufvk, uivk, birthday_height
         FROM accounts
         WHERE id = :account_id
         "#,
@@ -2763,7 +2800,7 @@ pub(crate) fn get_account_for_uivk<P: consensus::Parameters>(
     let mut stmt = conn.prepare(
         "SELECT id, name, uuid, account_kind,
                 hd_seed_fingerprint, hd_account_index, zcashd_legacy_address_index, key_source,
-                ufvk, uivk, has_spend_key, birthday_height
+                ufvk, uivk, birthday_height
          FROM accounts
          WHERE orchard_ivk_item_cache = :orchard_ivk_item_cache
             OR sapling_ivk_item_cache = :sapling_ivk_item_cache
@@ -2866,7 +2903,7 @@ fn upgrade_account_ufvk<P: consensus::Parameters>(
     let mut stmt = conn.prepare_cached(
         "SELECT id, name, uuid, account_kind,
                 hd_seed_fingerprint, hd_account_index, zcashd_legacy_address_index, key_source,
-                ufvk, uivk, has_spend_key, birthday_height
+                ufvk, uivk, birthday_height
          FROM accounts
          WHERE id = :account_id",
     )?;
@@ -2947,7 +2984,7 @@ fn upgrade_account_uivk<P: consensus::Parameters>(
     let mut stmt = conn.prepare_cached(
         "SELECT id, name, uuid, account_kind,
                 hd_seed_fingerprint, hd_account_index, zcashd_legacy_address_index, key_source,
-                ufvk, uivk, has_spend_key, birthday_height
+                ufvk, uivk, birthday_height
          FROM accounts
          WHERE id = :account_id",
     )?;
@@ -3699,6 +3736,7 @@ pub(crate) fn get_wallet_snapshot<P: consensus::Parameters>(
     tx: &rusqlite::Transaction,
     params: &P,
     confirmations_policy: ConfirmationsPolicy,
+    spend_authority: &SpendAuthority<AccountUuid>,
 ) -> Result<Option<crate::WalletSnapshot<AccountUuid>>, SqliteClientError> {
     let chain_tip_height = match chain_tip_height(tx)? {
         Some(h) => h,
@@ -3979,12 +4017,41 @@ pub(crate) fn get_wallet_snapshot<P: consensus::Parameters>(
     )?;
     drop(sapling_trace);
 
+    // Shielded value in a pool that the spend authority does not authorize for its account is
+    // watch-only.
+    for (account, balance) in account_balances.iter_mut() {
+        let authorizes = |pool: ShieldedPool| {
+            spend_authority.authorizes_account_pool(account, PoolType::Shielded(pool))
+        };
+        if !authorizes(ShieldedPool::Sapling) {
+            balance.with_sapling_balance_mut::<_, SqliteClientError>(|bal| {
+                *bal = bal.into_watch_only();
+                Ok(())
+            })?;
+        }
+        #[cfg(feature = "orchard")]
+        if !authorizes(ShieldedPool::Orchard) {
+            balance.with_orchard_balance_mut::<_, SqliteClientError>(|bal| {
+                *bal = bal.into_watch_only();
+                Ok(())
+            })?;
+        }
+        #[cfg(feature = "orchard")]
+        if !authorizes(ShieldedPool::Ironwood) {
+            balance.with_ironwood_balance_mut::<_, SqliteClientError>(|bal| {
+                *bal = bal.into_watch_only();
+                Ok(())
+            })?;
+        }
+    }
+
     #[cfg(feature = "transparent-inputs")]
     transparent::add_transparent_account_balances(
         tx,
         params,
         target_height,
         confirmations_policy,
+        spend_authority,
         &mut account_balances,
     )?;
 
@@ -4032,6 +4099,7 @@ pub(crate) fn get_wallet_summary<P: consensus::Parameters>(
     tx: &rusqlite::Transaction,
     params: &P,
     confirmations_policy: ConfirmationsPolicy,
+    spend_authority: &SpendAuthority<AccountUuid>,
     progress: &impl ProgressEstimator,
 ) -> Result<Option<WalletSummary<AccountUuid>>, SqliteClientError> {
     let chain_tip_height = match chain_tip_height(tx)? {
@@ -4090,8 +4158,10 @@ pub(crate) fn get_wallet_summary<P: consensus::Parameters>(
         None => return Ok(None),
     };
 
-    Ok(get_wallet_snapshot(tx, params, confirmations_policy)?
-        .map(|snapshot| snapshot.into_wallet_summary(progress)))
+    Ok(
+        get_wallet_snapshot(tx, params, confirmations_policy, spend_authority)?
+            .map(|snapshot| snapshot.into_wallet_summary(progress)),
+    )
 }
 
 /// Returns the memo for a received note, if the note is known to the wallet.
@@ -7728,7 +7798,7 @@ mod tests {
         assert_eq!(
             st.wallet()
                 .db()
-                .get_wallet_snapshot(ConfirmationsPolicy::MIN)
+                .get_wallet_snapshot(ConfirmationsPolicy::MIN, &st.full_spend_authority())
                 .unwrap(),
             None
         );
@@ -7758,14 +7828,14 @@ mod tests {
         let snapshot = st
             .wallet()
             .db()
-            .get_wallet_snapshot(ConfirmationsPolicy::MIN)
+            .get_wallet_snapshot(ConfirmationsPolicy::MIN, &st.full_spend_authority())
             .unwrap()
             .expect("scanned wallet must have a snapshot");
         assert_eq!(snapshot.account_balances().len(), 1);
 
         if let Some(summary) = st
             .wallet()
-            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .get_wallet_summary(ConfirmationsPolicy::MIN, &st.full_spend_authority())
             .unwrap()
         {
             assert_eq!(snapshot.account_balances(), summary.account_balances());
@@ -7851,13 +7921,23 @@ mod tests {
         }
 
         let tx = st.wallet().conn().unchecked_transaction().unwrap();
-        let forced =
-            super::get_wallet_summary(&tx, st.network(), ConfirmationsPolicy::MIN, &FixedProgress)
-                .unwrap()
-                .expect("fixed progress plus snapshot must yield a summary");
-        let snapshot = super::get_wallet_snapshot(&tx, st.network(), ConfirmationsPolicy::MIN)
-            .unwrap()
-            .expect("scanned wallet has a snapshot");
+        let forced = super::get_wallet_summary(
+            &tx,
+            st.network(),
+            ConfirmationsPolicy::MIN,
+            &st.full_spend_authority(),
+            &FixedProgress,
+        )
+        .unwrap()
+        .expect("fixed progress plus snapshot must yield a summary");
+        let snapshot = super::get_wallet_snapshot(
+            &tx,
+            st.network(),
+            ConfirmationsPolicy::MIN,
+            &st.full_spend_authority(),
+        )
+        .unwrap()
+        .expect("scanned wallet has a snapshot");
         assert_eq!(snapshot.account_balances().len(), 2);
         assert_eq!(snapshot.account_balances(), forced.account_balances());
         assert_eq!(
@@ -7925,14 +8005,25 @@ mod tests {
 
         let tx = st.wallet().conn().unchecked_transaction().unwrap();
         assert_eq!(
-            super::get_wallet_summary(&tx, st.network(), ConfirmationsPolicy::MIN, &NoProgress)
-                .unwrap(),
+            super::get_wallet_summary(
+                &tx,
+                st.network(),
+                ConfirmationsPolicy::MIN,
+                &st.full_spend_authority(),
+                &NoProgress
+            )
+            .unwrap(),
             None,
             "missing progress must keep get_wallet_summary returning None"
         );
-        let snapshot = super::get_wallet_snapshot(&tx, st.network(), ConfirmationsPolicy::MIN)
-            .unwrap()
-            .expect("snapshot must still return balances when progress is unavailable");
+        let snapshot = super::get_wallet_snapshot(
+            &tx,
+            st.network(),
+            ConfirmationsPolicy::MIN,
+            &st.full_spend_authority(),
+        )
+        .unwrap()
+        .expect("snapshot must still return balances when progress is unavailable");
         assert_eq!(snapshot.account_balances().len(), 1);
         assert_eq!(snapshot.chain_tip_height(), h);
     }
@@ -10728,8 +10819,7 @@ mod tests {
             Zip273Scheme,
         };
         use zcash_client_backend::data_api::{
-            Account as _, AccountBirthday, AccountPurpose, AccountSource, ChangeReceivers,
-            WalletWrite,
+            Account as _, AccountBirthday, AccountSource, ChangeReceivers, WalletWrite,
             chain::ChainState,
             testing::{TestBuilder, TestState},
         };
@@ -10885,7 +10975,7 @@ mod tests {
             .unwrap();
             let account = st
                 .wallet_mut()
-                .import_account_ufvk("p2pkh", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+                .import_account_ufvk("p2pkh", &ufvk, &birthday, None, None)
                 .unwrap();
             st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
             let external = pubkey.derive_external_ivk().unwrap();
@@ -10925,7 +11015,7 @@ mod tests {
                         &wdb.params,
                         "pq-only",
                         &AccountSource::Imported {
-                            purpose: AccountPurpose::ViewOnly,
+                            derivation: None,
                             key_source: None,
                         },
                         ViewingKey::incoming(uivk)?,

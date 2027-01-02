@@ -30,9 +30,7 @@ use nonempty::NonEmpty;
 use rusqlite::{OptionalExtension, named_params};
 use transparent::bundle::pq::bonsai::{KeyMode, PublicKey};
 use zcash_address::unified::{Zip273IndexMapping, Zip273Receiver};
-use zcash_client_backend::data_api::{
-    Account as _, AccountBirthday, AccountPurpose, AccountSource,
-};
+use zcash_client_backend::data_api::{Account as _, AccountBirthday, AccountSource};
 use zcash_keys::keys::{
     UnifiedFullViewingKey,
     zip273::{
@@ -56,7 +54,7 @@ use crate::{
 /// Adds a policy account for `policy`, stores `policy`, and stores the receiver of each defined
 /// child of `policy`.
 ///
-/// The account is a view-only account. [`policy_viewing_key`] gives its full viewing key.
+/// The account is an imported account. [`policy_viewing_key`] gives its full viewing key.
 ///
 /// Preconditions: those of [`WalletWrite::import_account_threshold_policy`].
 ///
@@ -115,7 +113,7 @@ pub(crate) fn import_account<P: consensus::Parameters + zip315::Parameters>(
     }
 
     let source = AccountSource::Imported {
-        purpose: AccountPurpose::ViewOnly,
+        derivation: None,
         key_source: key_source.map(|s| s.to_owned()),
     };
     let account = add_account(
@@ -677,8 +675,8 @@ mod tests {
     use zcash_address::unified::{Zip273IndexMapping, Zip273Receiver};
     use zcash_client_backend::{
         data_api::{
-            Account as _, AccountBirthday, AccountPurpose, AccountSource, ChangeReceivers,
-            CoinbaseFilter, InputSource, MaxSpendMode, TargetValue, WalletRead, WalletWrite,
+            Account as _, AccountBirthday, AccountSource, ChangeReceivers, CoinbaseFilter,
+            InputSource, MaxSpendMode, TargetValue, WalletRead, WalletWrite,
             testing::TestBuilder,
             wallet::{ConfirmationsPolicy, input_selection::LockFilter},
         },
@@ -1036,7 +1034,7 @@ mod tests {
             let other_account = st.test_account().unwrap().id();
             let exp_ufvk = exported_viewing_key(&exp_policy);
             let exp_source = AccountSource::Imported {
-                purpose: AccountPurpose::ViewOnly,
+                derivation: None,
                 key_source: None,
             };
             let exp_receivers = defined_receivers(&exp_policy).into_values().collect::<Vec<_>>();
@@ -1147,7 +1145,7 @@ mod tests {
             let snapshot = st
                 .wallet()
                 .db()
-                .get_wallet_snapshot(ConfirmationsPolicy::MIN)
+                .get_wallet_snapshot(ConfirmationsPolicy::MIN, &st.full_spend_authority())
                 .unwrap()
                 .unwrap();
             let balance = &snapshot.account_balances()[&exp_account];
@@ -1164,7 +1162,7 @@ mod tests {
                     TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
                     usize::MAX,
                     LockFilter::Unfiltered,
-                )
+                &st.full_spend_authority(),)
                 .unwrap();
 
             prop_assert_eq!(recipient_accounts, vec![Some(exp_account); outpoints.len()]);

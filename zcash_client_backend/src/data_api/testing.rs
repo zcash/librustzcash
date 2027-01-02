@@ -2,7 +2,7 @@
 
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     convert::Infallible,
     fmt,
     hash::Hash,
@@ -38,6 +38,7 @@ use {
     super::{
         CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
         TransparentBalances,
+        spend_authority::StandalonePubkeys,
         wallet::{
             input_selection::ShieldingSelector, propose_shielding, propose_shielding_coinbase,
             propose_shielding_to_pool, shield_transparent_funds,
@@ -59,6 +60,8 @@ use {
     zcash_protocol::value::BalanceError,
 };
 
+#[cfg(feature = "transparent-key-import")]
+use super::spend_authority::SpendingKeyCustody;
 use ::sapling::{
     Rseed,
     note_encryption::{SaplingDomain, sapling_note_encryption},
@@ -80,7 +83,7 @@ use zcash_primitives::{
 #[cfg(feature = "pczt")]
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
-    ShieldedPool,
+    PoolType, ShieldedPool,
     consensus::{
         self, BlockHeight, H0, Network, NetworkUpgrade, Parameters as _, testing::arb_block_height,
     },
@@ -110,15 +113,16 @@ use {
 };
 
 use super::{
-    Account, AccountBalance, AccountBirthday, AccountMeta, AccountPurpose, AccountSource,
-    AddressInfo, BlockMetadata, ChangeReceivers, DecryptedTransaction, InputSource, NoteFilter,
-    NullifierQuery, ReceivedNotes, ReceivedTransactionOutput, SAPLING_SHARD_HEIGHT, ScannedBlock,
-    SeedRelevance, SentTransaction, TransactionDataRequest, TransactionStatus,
-    WalletCommitmentTrees, WalletRead, WalletSummary, WalletTest, WalletWrite, Zip32Derivation,
+    Account, AccountBalance, AccountBirthday, AccountMeta, AccountSource, AddressInfo,
+    BlockMetadata, ChangeReceivers, DecryptedTransaction, InputSource, NoteFilter, NullifierQuery,
+    ReceivedNotes, ReceivedTransactionOutput, SAPLING_SHARD_HEIGHT, ScannedBlock, SeedRelevance,
+    SentTransaction, TransactionDataRequest, TransactionStatus, WalletCommitmentTrees, WalletRead,
+    WalletSummary, WalletTest, WalletWrite, Zip32Derivation,
     anchor_retention::AnchorRetentionInterval,
     chain::{BlockSource, ChainState, CommitmentTreeRoot, ScanSummary, scan_cached_blocks},
     error::Error,
     scanning::{ScanPriority, ScanRange},
+    spend_authority::{AccountSpendAuthority, SpendAuthority},
     wallet::{
         ConfirmationsPolicy, SpendPurpose, SpendingKeys, create_proposed_transactions,
         input_selection::{
@@ -1271,6 +1275,52 @@ where
     }
 }
 
+impl<Cache, DbT, ParamsT, AccountIdT> TestState<Cache, DbT, ParamsT>
+where
+    AccountIdT: Copy + Eq + Hash,
+    DbT: WalletTest + InputSource<AccountId = AccountIdT> + WalletRead<AccountId = AccountIdT>,
+    <DbT as WalletRead>::Error: fmt::Debug,
+{
+    /// Returns a spend authority that models a key store holding every key the wallet knows of:
+    /// every pool of every account, and every standalone public key and redeem script of each
+    /// account.
+    pub fn full_spend_authority(&self) -> SpendAuthority<AccountIdT> {
+        let pools = every_pool();
+        let accounts = self
+            .wallet()
+            .get_account_ids()
+            .unwrap()
+            .into_iter()
+            .map(|account| {
+                #[cfg(not(feature = "transparent-inputs"))]
+                let authority = AccountSpendAuthority::for_pools(pools.clone());
+
+                #[cfg(feature = "transparent-inputs")]
+                let authority = AccountSpendAuthority::new(
+                    pools.clone(),
+                    StandalonePubkeys::All,
+                    self.wallet()
+                        .get_transparent_receivers(account, true, true)
+                        .unwrap()
+                        .into_keys()
+                        .filter_map(|receiver| match receiver {
+                            TransparentReceiver::Legacy(
+                                address @ TransparentAddress::ScriptHash(_),
+                            ) => Some(address),
+                            TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash(_))
+                            | TransparentReceiver::Zip273(_) => None,
+                        })
+                        .collect(),
+                );
+
+                (account, authority)
+            })
+            .collect();
+
+        SpendAuthority::new(accounts)
+    }
+}
+
 impl<Cache, DbT, ParamsT, AccountIdT, ErrT> TestState<Cache, DbT, ParamsT>
 where
     ParamsT: consensus::Parameters + Send + 'static,
@@ -1345,6 +1395,7 @@ where
             .map_err(Error::DataSource)?
             .ok_or(Error::KeyNotRecognized)?;
 
+        let spend_authority = self.full_spend_authority();
         let proposal = propose_transfer(
             self.wallet_mut(),
             &network,
@@ -1357,6 +1408,7 @@ where
             MaxTransactionSize::default(),
             None,
             None,
+            &spend_authority,
         )?;
 
         let clock = self.clock.clone();
@@ -1392,6 +1444,7 @@ where
         ChangeT: ChangeStrategy<MetaSource = DbT>,
     {
         let network = self.network().clone();
+        let spend_authority = self.full_spend_authority();
         propose_transfer::<_, _, _, _, Infallible>(
             self.wallet_mut(),
             &network,
@@ -1404,6 +1457,7 @@ where
             MaxTransactionSize::default(),
             None,
             None,
+            &spend_authority,
         )
     }
 
@@ -1432,6 +1486,7 @@ where
         ChangeT: ChangeStrategy<MetaSource = DbT>,
     {
         let network = self.network().clone();
+        let spend_authority = self.full_spend_authority();
         propose_transfer::<_, _, _, _, Infallible>(
             self.wallet_mut(),
             &network,
@@ -1444,6 +1499,7 @@ where
             MaxTransactionSize::default(),
             None,
             None,
+            &spend_authority,
         )
     }
 
@@ -1465,6 +1521,7 @@ where
         FeeRuleT: FeeRule + Clone,
     {
         let network = self.network().clone();
+        let spend_authority = self.full_spend_authority();
         propose_send_max_transfer::<_, _, _, Infallible>(
             self.wallet_mut(),
             &network,
@@ -1478,6 +1535,7 @@ where
             &LockedInputPolicy::Exclude,
             MaxTransactionSize::default(),
             None,
+            &spend_authority,
         )
     }
 
@@ -1504,6 +1562,7 @@ where
         >,
     > {
         let network = self.network().clone();
+        let spend_authority = self.full_spend_authority();
         let result = propose_standard_transfer_to_address::<_, _, CommitmentTreeErrT>(
             self.wallet_mut(),
             &network,
@@ -1518,6 +1577,7 @@ where
             MaxTransactionSize::default(),
             None,
             None,
+            &spend_authority,
         );
 
         if let Ok(proposal) = &result {
@@ -1552,6 +1612,7 @@ where
         ChangeT: ChangeStrategy<MetaSource = DbT>,
     {
         let network = self.network().clone();
+        let spend_authority = self.full_spend_authority();
         propose_shielding::<_, _, _, _, Infallible>(
             self.wallet_mut(),
             &network,
@@ -1564,6 +1625,7 @@ where
             output_filter,
             MaxTransactionSize::default(),
             None,
+            &spend_authority,
         )
     }
 
@@ -1599,6 +1661,7 @@ where
         <FeeRuleT as FeeRule>::Error: From<BalanceError>,
     {
         let network = self.network().clone();
+        let spend_authority = self.full_spend_authority();
         propose_shielding_to_pool::<_, _, _, Infallible>(
             self.wallet_mut(),
             &network,
@@ -1613,6 +1676,7 @@ where
             output_filter,
             MaxTransactionSize::default(),
             lock_inputs,
+            &spend_authority,
         )
     }
 
@@ -1641,6 +1705,7 @@ where
         FeeRuleT: zcash_primitives::transaction::fees::FeeRule + Clone,
     {
         let network = self.network().clone();
+        let spend_authority = self.full_spend_authority();
         propose_shielding_coinbase::<_, _, _, _, Infallible>(
             self.wallet_mut(),
             &network,
@@ -1653,6 +1718,7 @@ where
             limit,
             MaxTransactionSize::default(),
             None,
+            &spend_authority,
         )
     }
 
@@ -1792,7 +1858,7 @@ where
     ) -> T {
         let binding = self
             .wallet()
-            .get_wallet_summary(confirmations_policy)
+            .get_wallet_summary(confirmations_policy, &self.full_spend_authority())
             .unwrap()
             .unwrap();
         f(binding.account_balances().get(&account).unwrap())
@@ -1854,7 +1920,7 @@ where
         confirmations_policy: ConfirmationsPolicy,
     ) -> Option<WalletSummary<AccountIdT>> {
         self.wallet()
-            .get_wallet_summary(confirmations_policy)
+            .get_wallet_summary(confirmations_policy, &self.full_spend_authority())
             .unwrap()
     }
 }
@@ -3475,6 +3541,7 @@ impl InputSource for MockWalletDb {
         _confirmations_policy: ConfirmationsPolicy,
         _exclude: &[Self::NoteRef],
         _lock_filter: LockFilter<'_>,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error> {
         Ok(ReceivedNotes::empty())
     }
@@ -3639,6 +3706,7 @@ impl WalletRead for MockWalletDb {
     fn get_wallet_summary(
         &self,
         _confirmations_policy: ConfirmationsPolicy,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Option<WalletSummary<Self::AccountId>>, Self::Error> {
         Ok(None)
     }
@@ -3769,6 +3837,7 @@ impl WalletRead for MockWalletDb {
         _account: Self::AccountId,
         _target_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<TransparentBalances, Self::Error> {
         Ok(HashMap::new())
     }
@@ -3898,7 +3967,7 @@ impl WalletWrite for MockWalletDb {
         _account_name: &str,
         _unified_key: &UnifiedFullViewingKey,
         _birthday: &AccountBirthday,
-        _purpose: AccountPurpose,
+        _derivation: Option<Zip32Derivation>,
         _key_source: Option<&str>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error> {
         todo!()
@@ -3959,6 +4028,7 @@ impl WalletWrite for MockWalletDb {
         &mut self,
         _account: <Self as WalletRead>::AccountId,
         _address: secp256k1::PublicKey,
+        _custody: SpendingKeyCustody,
     ) -> Result<(), <Self as WalletRead>::Error> {
         todo!()
     }
@@ -4417,13 +4487,25 @@ impl FixedNote {
     }
 }
 
+/// Returns every value pool from which a wallet can spend.
+pub(crate) fn every_pool() -> BTreeSet<PoolType> {
+    BTreeSet::from([
+        PoolType::LEGACY_TRANSPARENT,
+        PoolType::ZIP273_TRANSPARENT,
+        PoolType::SAPLING,
+        PoolType::ORCHARD,
+        PoolType::IRONWOOD,
+    ])
+}
+
 /// An [`InputSource`] holding a fixed list of shielded notes, for tests that drive input
 /// selection without a wallet database.
 ///
 /// Selection takes the notes in the order given, within the pools asked for, until the target
 /// value is reached. Unlike `zcash_client_sqlite`, it does not withhold notes at or below the
 /// marginal fee. Every note is spendable by any account, and every account can receive change
-/// in every shielded pool and has no transparent receiver. The selection methods,
+/// in every shielded pool and has no transparent receiver. Selection ignores the spend authority
+/// that it is given. The selection methods,
 /// [`InputSource::select_unspent_notes`] and [`InputSource::get_change_receivers`] are
 /// implemented; every other operation returns [`FixedNotesError::Unsupported`].
 pub struct FixedNotes {
@@ -4611,6 +4693,7 @@ impl InputSource for FixedNotes {
         max_inputs: usize,
         _fee_rule: &StandardFeeRule,
         _lock_filter: LockFilter<'_>,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         let transparent = self
             .transparent
@@ -4653,6 +4736,7 @@ impl InputSource for FixedNotes {
         _spend_purpose: SpendPurpose,
         _output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         let transparent = self
             .transparent
@@ -4681,6 +4765,7 @@ impl InputSource for FixedNotes {
         target_value: TargetValue,
         max_input_bytes: usize,
         _lock_filter: LockFilter<'_>,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         let transparent = self
             .transparent
@@ -4742,6 +4827,7 @@ impl InputSource for FixedNotes {
         _confirmations_policy: ConfirmationsPolicy,
         exclude: &[Self::NoteRef],
         lock_filter: LockFilter<'_>,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error> {
         let selections = self.selections.get() + 1;
         if self.selection_limit.is_some_and(|limit| selections > limit) {
