@@ -432,6 +432,13 @@ pub(crate) fn z_to_t_account_detection<T: ShieldedPoolTester>() {
     }
 }
 
+pub(crate) fn note_lacking_confirmations_does_not_count_toward_target<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::note_lacking_confirmations_does_not_count_toward_target::<T>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
 pub(crate) fn change_note_spends_succeed<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::change_note_spends_succeed::<T>(
         TestDbFactory::default(),

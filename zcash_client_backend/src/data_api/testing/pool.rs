@@ -4567,6 +4567,52 @@ pub fn z_to_t_account_detection<T: ShieldedPoolTester, Dsf: DataStoreFactory>(
     assert_eq!(st.get_total_balance(exp_account), exp_balance);
 }
 
+/// An older note that lacks confirmations does not count toward the target of note selection, so
+/// selection goes on to a newer note that has enough of them.
+pub fn note_lacking_confirmations_does_not_count_toward_target<T: ShieldedPoolTester>(
+    ds_factory: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let confirmations_policy = ConfirmationsPolicy::default();
+
+    // A note from another party, which needs the untrusted number of confirmations.
+    let external_value = Zatoshis::const_from_u64(100_000);
+    st.add_a_single_note_checking_balance(external_value);
+
+    // A newer note of the wallet itself, which needs only the trusted number of confirmations.
+    let internal_value = Zatoshis::const_from_u64(200_000);
+    let fvk = T::test_account_fvk(&st);
+    let (internal_height, _, _) =
+        st.generate_next_block(&fvk, AddressType::Internal, internal_value);
+    st.scan_cached_blocks(internal_height, 1);
+
+    // Mine until the newer note has the trusted number of confirmations.
+    let mut tip = internal_height;
+    for _ in 1..u32::from(confirmations_policy.trusted()) {
+        let (height, _) = st.generate_empty_block();
+        st.scan_cached_blocks(height, 1);
+        tip = height;
+    }
+
+    let account_id = st.test_account().unwrap().id();
+    let selected = T::select_spendable_notes(
+        &st,
+        account_id,
+        TargetValue::AtLeast(Zatoshis::const_from_u64(60_000)),
+        TargetHeight::from(tip + 1),
+        confirmations_policy,
+        &[],
+    )
+    .unwrap();
+
+    let selected_values = selected
+        .iter()
+        .map(|note| T::note_value(note.note()))
+        .collect::<Vec<_>>();
+    assert_eq!(selected_values, vec![internal_value]);
+}
+
 pub fn change_note_spends_succeed<T: ShieldedPoolTester>(
     ds_factory: impl DataStoreFactory,
     cache: impl TestCache,
