@@ -213,7 +213,10 @@ pub enum Error<FE, SE = Infallible> {
         target_height: BlockHeight,
         expiry_height: BlockHeight,
     },
-    /// A V7 transaction's expiry height exceeds 499,999,999.
+    /// A non-coinbase transaction's expiry height exceeds 499,999,999, the maximum that
+    /// [ZIP 203] permits.
+    ///
+    /// [ZIP 203]: https://zips.z.cash/zip-0203
     InvalidExpiryHeight {
         /// The configured expiry height.
         expiry_height: BlockHeight,
@@ -339,7 +342,7 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
             ),
             Error::InvalidExpiryHeight { expiry_height } => write!(
                 f,
-                "Transaction expiry height {expiry_height} exceeds the ZIP 248 maximum"
+                "Transaction expiry height {expiry_height} exceeds the ZIP 203 maximum"
             ),
             Error::EmptyMiningWindow {
                 lock_height,
@@ -712,11 +715,14 @@ fn orchard_action_count(
     bundle_type.num_actions(flags, num_spends, num_outputs)
 }
 
+/// Refuses a non-coinbase expiry height above the maximum that [ZIP 203] permits. The
+/// consensus rule applies to every transaction version.
+///
+/// [ZIP 203]: https://zips.z.cash/zip-0203
 fn check_non_coinbase_expiry_height<FE, SE>(
-    version: TxVersion,
     expiry_height: BlockHeight,
 ) -> Result<(), Error<FE, SE>> {
-    if version == TxVersion::V7 && u32::from(expiry_height) > zip248::MAX_EXPIRY_HEIGHT {
+    if u32::from(expiry_height) > zip248::MAX_EXPIRY_HEIGHT {
         Err(Error::InvalidExpiryHeight { expiry_height })
     } else {
         Ok(())
@@ -889,8 +895,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// Returns [`Error::AnchorDeferralUnsupported`] for earlier formats,
     /// [`Error::TargetIncompatible`] if the version is unavailable at the target
     /// height, [`Error::SaplingWitnessDeferralUnsupported`] if the version is not V7 and a
-    /// Sapling spend was added, or [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds
-    /// the ZIP 248 limit. On error, the selected version is unchanged.
+    /// Sapling spend was added, or [`Error::InvalidExpiryHeight`] if the expiry height exceeds
+    /// the ZIP 203 limit. On error, the selected version is unchanged.
     pub fn propose_version<FE>(&mut self, version: TxVersion) -> Result<(), Error<FE>> {
         if !version.has_ironwood() {
             return Err(Error::AnchorDeferralUnsupported(version));
@@ -905,7 +911,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 None,
             ));
         }
-        check_non_coinbase_expiry_height(version, self.expiry_height)?;
+        check_non_coinbase_expiry_height(self.expiry_height)?;
         self.tx_version = version;
         Ok(())
     }
@@ -1081,7 +1087,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// proving time — install the real anchor and witnesses through the PCZT Updater
     /// role before proving.
     ///
-    /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit, and
+    /// Returns [`Error::InvalidExpiryHeight`] if the expiry height exceeds the ZIP 203 limit, and
     /// [`Error::SaplingPoolDeposit`] if NU8 is active at the target height and the Sapling outputs
     /// are worth more than the Sapling spends.
     /// V7 parts satisfy the validation contract of [`Builder::build_for_pczt`],
@@ -1091,7 +1097,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         mut rng: R,
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
-        check_non_coinbase_expiry_height(self.tx_version, self.expiry_height)?;
+        check_non_coinbase_expiry_height(self.expiry_height)?;
         let sapling_balance = self.sapling_builder.value_balance::<ZatBalance>();
         check_sapling_pool_deposit(&self.params, self.target_height, sapling_balance)?;
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
@@ -1533,7 +1539,7 @@ impl<P, U> Builder<P, U> {
         }
 
         if !self.build_config.is_coinbase() {
-            check_non_coinbase_expiry_height(version, self.expiry_height)?;
+            check_non_coinbase_expiry_height(self.expiry_height)?;
         }
 
         if matches!(self.build_config, BuildConfig::Coinbase { .. }) && version == TxVersion::V7
@@ -1605,7 +1611,7 @@ impl<P, U> Builder<P, U> {
     /// The same validation is performed at build time to catch inputs/outputs
     /// added after this call.
     ///
-    /// Non-coinbase V7 transactions reject expiry heights above 499,999,999.
+    /// Non-coinbase transactions reject expiry heights above 499,999,999.
     /// V7 availability is checked at the target height, not the expiry height.
     pub fn propose_version<FE>(&mut self, version: TxVersion) -> Result<(), Error<FE>>
     where
@@ -1736,7 +1742,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// For non-coinbase transactions, setting this to `BlockHeight::from(0)`
     /// disables transaction expiry. Coinbase builders reject overridden expiry
     /// heights that do not match the target block height.
-    /// Non-coinbase V7 builders reject heights above 499,999,999 at version proposal
+    /// Non-coinbase builders reject heights above 499,999,999 at version proposal
     /// and build time.
     ///
     /// Disabling expiry by setting the height to `BlockHeight::from(0)` is not
@@ -2265,7 +2271,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     ///
     /// generated during the build process.
     ///
-    /// Non-coinbase V7 transactions reject expiry heights above 499,999,999 before
+    /// Non-coinbase transactions reject expiry heights above 499,999,999 before
     /// proving or signing. V7 coinbases must exhaust the available subsidy and fees.
     /// Coinbase builds ignore `fee_rule`; v7 collected fees come from their configuration.
     /// Returns `Error::CoinbaseBlockHeightMismatch` for a v7 bundle at the wrong height,
@@ -2829,8 +2835,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Nonzero ZIP 233 amounts require V7, which preserves both the amount and the
     /// explicit fee through PCZT extraction.
-    /// V7 additionally rejects expiry heights above 499,999,999, unaddressable
-    /// signature indices, and violations of
+    /// Every non-coinbase version rejects expiry heights above 499,999,999.
+    /// V7 additionally rejects unaddressable signature indices, and violations of
     /// [`TransactionData::check_v7_contextual_rules`] at the target height.
     /// These checks include input/output-side conditions and Orchard balance
     /// restrictions, and do not require proofs or signatures.
@@ -4516,6 +4522,67 @@ mod tests {
         );
         assert_matches!(
             fixture(invalid).build_for_pczt(UnwrapErr(SysRng), &fee_rule),
+            Err(Error::InvalidExpiryHeight { expiry_height }) if expiry_height == invalid
+        );
+    }
+
+    /// The ZIP 203 bound on the expiry height holds for the transaction versions before V7.
+    #[test]
+    #[cfg(all(feature = "circuits", feature = "transparent-inputs"))]
+    fn builder_expiry_height_boundaries_before_v7() {
+        /// The synthetic funding coin pays the recipient and the conventional fee.
+        const INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+        let mut keys = TransparentSigningSet::new();
+        let pubkey = keys
+            .add_key(secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap());
+        let recipient = TransparentAddress::from_pubkey(&pubkey);
+        let fixture = |upgrade, expiry_height| {
+            let height = TEST_NETWORK.activation_height(upgrade).unwrap();
+            let mut builder = Builder::new(TEST_NETWORK, height, standard_build_config());
+            builder
+                .add_transparent_p2pkh_input(
+                    pubkey,
+                    OutPoint::fake(),
+                    TxOut::new(INPUT_VALUE, recipient.script().into()),
+                )
+                .unwrap();
+            builder
+                .add_transparent_output(&recipient, (INPUT_VALUE - MINIMUM_FEE).unwrap())
+                .unwrap();
+            builder.with_expiry_height(expiry_height)
+        };
+        let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
+        let limit = BlockHeight::from_u32(crate::transaction::zip248::MAX_EXPIRY_HEIGHT);
+        let invalid = limit + 1;
+
+        for (upgrade, version) in [
+            (NetworkUpgrade::Sapling, TxVersion::V4),
+            (NetworkUpgrade::Nu5, TxVersion::V5),
+        ] {
+            let result = fixture(upgrade, limit)
+                .mock_build(&keys, &[], &[], UnwrapErr(SysRng))
+                .unwrap();
+            assert_eq!(result.transaction().version(), version);
+            assert_eq!(result.transaction().expiry_height(), limit);
+
+            assert_matches!(
+                fixture(upgrade, invalid).mock_build(&keys, &[], &[], UnwrapErr(SysRng)),
+                Err(Error::InvalidExpiryHeight { expiry_height }) if expiry_height == invalid
+            );
+        }
+
+        // The PCZT path builds at V5 or later.
+        let parts = fixture(NetworkUpgrade::Nu5, limit)
+            .build_for_pczt(UnwrapErr(SysRng), &fee_rule)
+            .unwrap();
+        assert_eq!(parts.pczt_parts.expiry_height, limit);
+        assert_matches!(
+            fixture(NetworkUpgrade::Nu5, invalid).build_for_pczt(UnwrapErr(SysRng), &fee_rule),
+            Err(Error::InvalidExpiryHeight { expiry_height }) if expiry_height == invalid
+        );
+        let mut builder = fixture(NetworkUpgrade::Nu5, invalid);
+        assert_matches!(
+            builder.propose_version::<Infallible>(TxVersion::V5),
             Err(Error::InvalidExpiryHeight { expiry_height }) if expiry_height == invalid
         );
     }
