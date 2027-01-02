@@ -10,7 +10,7 @@ use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
     memo::MemoBytes,
-    value::{BalanceError, Zatoshis},
+    value::BalanceError,
 };
 
 use crate::data_api::anchor_retention::PoolMigrationParams;
@@ -132,8 +132,6 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
             self.fallback_change_pool,
             #[cfg(feature = "transparent-inputs")]
             self.transparent_change_policy,
-            Zatoshis::ZERO,
-            0,
         );
 
         single_pool_output_balance(
@@ -156,6 +154,8 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
             zip318,
             self.change_memo.as_ref(),
             ephemeral_balance,
+            // A fixed fee does not depend on the inputs, so no input adds to it.
+            |_| Ok(()),
         )
     }
 }
