@@ -682,6 +682,15 @@ pub(crate) fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPool
 }
 
 #[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_refuses_changeless_fee<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_refuses_changeless_fee::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
+#[cfg(feature = "transparent-inputs")]
 pub(crate) fn shield_transparent_to_pool_everything_reports_unselectable_funds<
     T: ShieldedPoolTester,
 >() {

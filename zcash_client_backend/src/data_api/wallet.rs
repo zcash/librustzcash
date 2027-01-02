@@ -1548,6 +1548,24 @@ where
         target_height,
     )?;
 
+    // The change strategy refuses a note worth less than the marginal fee, requiring the fee
+    // plus the marginal fee, but lets a zero-valued note through. Shielding into one would
+    // make the transaction's only effect paying the fee, so it is refused the same way.
+    // Inputs worth exactly the fee of a transaction without change leave no note at all, which is
+    // refused here too, before the absence of a note is taken to mean that `to_pool` is closed.
+    let balance = proposal.steps().first().balance();
+    if balance
+        .proposed_change()
+        .iter()
+        .all(|change| change.value() == Zatoshis::ZERO)
+    {
+        return Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+            available: balance.total(),
+            required: (balance.fee_required() + marginal_fee)
+                .ok_or(Error::BalanceError(BalanceError::Overflow))?,
+        }));
+    }
+
     // The change strategy only prefers `to_pool`: it falls back to another pool when the
     // account cannot receive in `to_pool`, so the outcome is checked here, as the single
     // note in `to_pool` that this function promises.
@@ -1560,22 +1578,6 @@ where
         return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
             to_pool,
         )));
-    }
-
-    // The change strategy refuses a note worth less than the marginal fee, requiring the fee
-    // plus the marginal fee, but lets a zero-valued note through. Shielding into one would
-    // make the transaction's only effect paying the fee, so it is refused the same way.
-    let balance = proposal.steps().first().balance();
-    if balance
-        .proposed_change()
-        .iter()
-        .all(|change| change.value() == Zatoshis::ZERO)
-    {
-        return Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
-            available: balance.total(),
-            required: (balance.fee_required() + marginal_fee)
-                .ok_or(Error::BalanceError(BalanceError::Overflow))?,
-        }));
     }
 
     // Selection read the outputs again, so an output that was selectable above may have been

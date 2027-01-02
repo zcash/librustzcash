@@ -790,6 +790,12 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_refuses_changeless_fee() {
+        testing::pool::shield_transparent_to_pool_refuses_changeless_fee::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_everything_reports_unselectable_funds() {
         testing::pool::shield_transparent_to_pool_everything_reports_unselectable_funds::<
             SaplingPoolTester,
