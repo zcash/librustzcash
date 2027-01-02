@@ -910,6 +910,8 @@ pub(crate) fn active_anchor_bucket_intervals(
 /// wallet that truncates without telling its migration has no other moment at which to notice.
 /// Runs inside the caller's transaction, so the wallet's truncation and the migration's are one
 /// atomic step; a migration the truncation does not change is left untouched rather than rewritten.
+/// A `Complete` migration whose transaction rows show that the truncation cannot change it is not
+/// read at all, so that one which cannot be decoded does not prevent the truncation.
 pub(crate) fn truncate_to_height<X>(
     tx: &rusqlite::Transaction,
     t: &Tables,
@@ -938,12 +940,30 @@ where
         .map(|s| format!("'{}'", s.wire_name()))
         .collect::<Vec<_>>()
         .join(", ");
+    // A `Complete` row changes only if one of its transactions is not mined at or below `height`,
+    // or carries an observation from above it.
     let rows: Vec<(i64, i64)> = {
         let mut stmt = tx.prepare(&format!(
-            "SELECT id, account_id FROM {} WHERE status NOT IN ({})",
-            t.migrations, policy_terminal
+            "SELECT id, account_id FROM {migrations} m
+              WHERE status NOT IN ({policy_terminal})
+                AND (status <> :complete OR EXISTS (
+                     SELECT 1 FROM {transactions} x
+                      WHERE x.migration_id = m.id
+                        AND (x.state <> 'mined'
+                             OR x.mined_height IS NULL
+                             OR x.mined_height > :height
+                             OR x.unsatisfiable_at > :height
+                             OR x.broadcast_failure_at > :height)))",
+            migrations = t.migrations,
+            transactions = t.transactions,
         ))?;
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+        let rows = stmt.query_map(
+            named_params![
+                ":complete": MigrationStatus::Complete.wire_name(),
+                ":height": u32::from(height),
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )?;
         rows.collect::<Result<_, _>>()?
     };
     for (migration_id, account_id) in rows {
