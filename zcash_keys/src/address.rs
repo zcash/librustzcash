@@ -455,7 +455,9 @@ impl UnifiedAddress {
     ///
     /// The result omits each receiver and each SHOULD-understand metadata item whose type
     /// is not in `item_types`. Use this to share an address with fewer receivers, for
-    /// example one without its transparent receiver.
+    /// example one without its transparent receiver. If this address was decoded from a
+    /// [ZIP 316] [`Revision::R2`] encoding, the pruned address preserves [`Revision::R2`]
+    /// as its minimum revision for default encoding.
     ///
     /// Returns `Ok(None)` if no receiver of this address has a type in `item_types`,
     /// because a unified address must hold at least one receiver.
@@ -567,11 +569,12 @@ impl UnifiedAddress {
     /// Serializes this [`UnifiedAddress`] as a [`ZcashAddress`] for the given network.
     ///
     /// The encoding contains every receiver and metadata item of this address. It uses
-    /// [ZIP 316] [`Revision::R0`] if that revision can represent the address, and
-    /// [`Revision::R2`] otherwise. At [`Revision::R2`], an address with a transparent
-    /// receiver uses the transparent-including (`tu`) form, and an address without one
-    /// uses the shielded-only (`zu`) form. To encode only some of the receivers, first
-    /// call [`UnifiedAddress::prune_retaining`].
+    /// [ZIP 316] [`Revision::R0`] if that revision can represent the address and this
+    /// address was not decoded from a [`Revision::R2`] encoding, and [`Revision::R2`]
+    /// otherwise. At [`Revision::R2`], an address with a transparent receiver uses the
+    /// transparent-including (`tu`) form, and an address without one uses the
+    /// shielded-only (`zu`) form. To encode only some of the receivers, first call
+    /// [`UnifiedAddress::prune_retaining`].
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address(&self, net: NetworkType) -> ZcashAddress {
@@ -675,10 +678,11 @@ impl UnifiedAddress {
     /// Returns the string encoding of this [`UnifiedAddress`] for the given network.
     ///
     /// The encoding contains every receiver and metadata item of this address. It uses
-    /// [ZIP 316] [`Revision::R0`] if that revision can represent the address, and
-    /// [`Revision::R2`] otherwise. At [`Revision::R2`], an address with a transparent
-    /// receiver uses the transparent-including (`tu`) form, and an address without one
-    /// uses the shielded-only (`zu`) form.
+    /// [ZIP 316] [`Revision::R0`] if that revision can represent the address and this
+    /// address was not decoded from a [`Revision::R2`] encoding, and [`Revision::R2`]
+    /// otherwise. At [`Revision::R2`], an address with a transparent receiver uses the
+    /// transparent-including (`tu`) form, and an address without one uses the
+    /// shielded-only (`zu`) form.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode<P: consensus::Parameters>(&self, params: &P) -> String {
@@ -1023,8 +1027,9 @@ impl Address {
     /// Converts this [`Address`] to a [`ZcashAddress`].
     ///
     /// A unified address is encoded with every receiver and metadata item, at [ZIP 316]
-    /// [`Revision::R0`] if that revision can represent it, and at [`Revision::R2`]
-    /// otherwise. Sapling, transparent, and TEX addresses have a single encoding.
+    /// [`Revision::R0`] if that revision can represent it and it was not decoded from a
+    /// [`Revision::R2`] encoding, and at [`Revision::R2`] otherwise. Sapling,
+    /// transparent, and TEX addresses have a single encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address<P: consensus::Parameters>(&self, params: &P) -> ZcashAddress {
@@ -1041,8 +1046,9 @@ impl Address {
     /// Returns the string encoding of this [`Address`].
     ///
     /// A unified address is encoded with every receiver and metadata item, at [ZIP 316]
-    /// [`Revision::R0`] if that revision can represent it, and at [`Revision::R2`]
-    /// otherwise. Sapling, transparent, and TEX addresses have a single encoding.
+    /// [`Revision::R0`] if that revision can represent it and it was not decoded from a
+    /// [`Revision::R2`] encoding, and at [`Revision::R2`] otherwise. Sapling,
+    /// transparent, and TEX addresses have a single encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode<P: consensus::Parameters>(&self, params: &P) -> String {

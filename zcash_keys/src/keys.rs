@@ -1591,7 +1591,8 @@ impl UnifiedFullViewingKey {
 
     /// Returns the [ZIP 316] string encoding of this `UnifiedFullViewingKey` for the given
     /// network at the most widely supported revision that can represent it:
-    /// [`Revision::R0`] if possible, and [`Revision::R2`] otherwise. Use
+    /// [`Revision::R0`] if possible and this key was not decoded from a [`Revision::R2`]
+    /// encoding, and [`Revision::R2`] otherwise. Use
     /// [`encode_revision`](Self::encode_revision) to encode at a specific revision.
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if this key has no encoding at
@@ -2352,7 +2353,8 @@ impl UnifiedIncomingViewingKey {
 
     /// Returns the [ZIP 316] string encoding of this `UnifiedIncomingViewingKey` for the
     /// given network at the most widely supported revision that can represent it:
-    /// [`Revision::R0`] if possible, and [`Revision::R2`] otherwise. Use
+    /// [`Revision::R0`] if possible and this key was not decoded from (or derived from a
+    /// key decoded from) a [`Revision::R2`] encoding, and [`Revision::R2`] otherwise. Use
     /// [`encode_revision`](Self::encode_revision) to encode at a specific revision.
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if this key has no encoding at
