@@ -8,7 +8,7 @@ use ::orchard::{
 use ::sapling::bundle::OutputDescription;
 use ::transparent::bundle::{self as transparent, TxIn, TxOut};
 use blake2b_simd::{Hash as Blake2bHash, Params};
-use corez::io::Write;
+use corez::io::{self, Write};
 use ff::PrimeField;
 use zcash_encoding::CompactSize;
 use zcash_protocol::{
@@ -16,6 +16,7 @@ use zcash_protocol::{
     value::{ZatBalance, Zatoshis},
 };
 
+use super::bytes::SighashInfo;
 use super::{
     Authorization, Authorized, TransactionDigest, TransparentDigests, TxId, TxVersion,
     Zip244Digests,
@@ -760,6 +761,109 @@ fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardAction
     }
 }
 
+// ---------------------------------------------------------------------------
+// v7 authorizing-data preimages
+//
+// The typed and byte-layer digests write their preimages through these
+// functions, which borrow the parts so that neither layer has to collect them.
+// ---------------------------------------------------------------------------
+
+/// Writes a signature preceded by its sighash information. `None` stands for
+/// sighash variant 0, the only variant that typed bundles carry.
+fn write_v7_signature<W: Write>(
+    mut writer: W,
+    sighash_info: Option<&SighashInfo>,
+    signature: &[u8],
+) -> io::Result<()> {
+    match sighash_info {
+        Some(info) => info.write(&mut writer)?,
+        None => writer.write_all(super::zip248::V7_SIGHASH_V0_INFO_WIRE)?,
+    }
+    writer.write_all(signature)
+}
+
+/// Writes the legacy input records, followed by the digest of the PQ input
+/// records if `pq_inputs` is `Some`.
+fn write_v7_transparent_auth<R>(
+    h: &mut StateWrite,
+    inputs: impl IntoIterator<Item = R>,
+    pq_inputs: Option<impl IntoIterator<Item = R>>,
+    write_record: impl Fn(&mut StateWrite, R) -> io::Result<()>,
+) -> io::Result<()> {
+    for input in inputs {
+        write_record(h, input)?;
+    }
+    if let Some(pq_inputs) = pq_inputs {
+        let mut pq = hasher(ZCASH_PQ_AUTH_PERSONALIZATION);
+        for input in pq_inputs {
+            write_record(&mut pq, input)?;
+        }
+        h.write_all(pq.finalize().as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Writes the [ZIP 248 §A.1.2](https://zips.z.cash/zip-0248#a-1-2-sapling-auth-digest)
+/// preimage of a Sapling bundle.
+fn write_v7_sapling_auth<'a, W: Write, S: AsRef<[u8]>>(
+    mut writer: W,
+    anchor: Option<&[u8]>,
+    spend_proofs: impl IntoIterator<Item = &'a [u8]>,
+    spend_auth_sigs: impl IntoIterator<Item = (Option<&'a SighashInfo>, S)>,
+    output_proofs: impl IntoIterator<Item = &'a [u8]>,
+    binding_sig: Option<(Option<&'a SighashInfo>, S)>,
+) -> io::Result<()> {
+    // [ZIP 248 §A.1.2a]: anchorSapling, present iff the bundle has spends.
+    if let Some(anchor) = anchor {
+        writer.write_all(anchor)?;
+    }
+    // [ZIP 248 §A.1.2b]: all spend proofs, concatenated. Proofs are
+    // grouped first so batch verification can process them contiguously.
+    for proof in spend_proofs {
+        writer.write_all(proof)?;
+    }
+    // [ZIP 248 §A.1.2c]: each spend-auth signature, prefixed with sighashInfo.
+    for (info, sig) in spend_auth_sigs {
+        write_v7_signature(&mut writer, info, sig.as_ref())?;
+    }
+    // [ZIP 248 §A.1.2d]: all output proofs, concatenated.
+    for proof in output_proofs {
+        writer.write_all(proof)?;
+    }
+    // [ZIP 248 §A.1.2e]: binding signature, prefixed with sighashInfo.
+    if let Some((info, sig)) = binding_sig {
+        write_v7_signature(&mut writer, info, sig.as_ref())?;
+    }
+    Ok(())
+}
+
+/// Writes the [ZIP 248 §A.1.3](https://zips.z.cash/zip-0248#a-1-3-orchard-auth-digest)
+/// preimage of an Orchard or Ironwood bundle.
+fn write_v7_orchard_auth<'a, W: Write, S: AsRef<[u8]>>(
+    mut writer: W,
+    anchor: Option<&[u8]>,
+    proof: &[u8],
+    spend_auth_sigs: impl IntoIterator<Item = (Option<&'a SighashInfo>, S)>,
+    binding_sig: Option<(Option<&'a SighashInfo>, S)>,
+) -> io::Result<()> {
+    // [ZIP 248 §A.1.3a]: anchorOrchard.
+    if let Some(anchor) = anchor {
+        writer.write_all(anchor)?;
+    }
+    // [ZIP 248 §A.1.3b]: the single aggregated proof for all actions.
+    writer.write_all(proof)?;
+    // [ZIP 248 §A.1.3c]: each per-action spend-auth signature, prefixed with
+    // sighashInfo.
+    for (info, sig) in spend_auth_sigs {
+        write_v7_signature(&mut writer, info, sig.as_ref())?;
+    }
+    // [ZIP 248 §A.1.3d]: binding signature, also prefixed with sighashInfo.
+    if let Some((info, sig)) = binding_sig {
+        write_v7_signature(&mut writer, info, sig.as_ref())?;
+    }
+    Ok(())
+}
+
 /// Implements [ZIP 248 §A.1.0](https://zips.z.cash/zip-0248#a-1-0-transparent-auth-digest).
 ///
 /// Hashes, for each legacy transparent input, the `TransparentSighashInfo` field
@@ -782,18 +886,15 @@ pub(crate) fn hash_v7_transparent_auth(
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_V7_TRANSPARENT_AUTH_HASH_PERSONALIZATION);
     if let Some(bundle) = transparent_bundle {
-        for txin in bundle.vin() {
-            super::bytes::TransparentInputAuthBytes::write_v0(&mut h, txin.script_sig())
-                .expect("infallible");
-        }
-        if bundle.has_inputs() {
-            let mut pq = hasher(ZCASH_PQ_AUTH_PERSONALIZATION);
-            for input in bundle.pq_inputs() {
-                super::bytes::TransparentInputAuthBytes::write_v0(&mut pq, input.script_sig())
-                    .expect("infallible");
-            }
-            h.write_all(pq.finalize().as_bytes()).expect("infallible");
-        }
+        write_v7_transparent_auth(
+            &mut h,
+            bundle.vin().iter().map(|input| input.script_sig()),
+            bundle
+                .has_inputs()
+                .then(|| bundle.pq_inputs().iter().map(|input| input.script_sig())),
+            |w, script_sig| super::bytes::TransparentInputAuthBytes::write_v0(w, script_sig),
+        )
+        .expect("infallible");
     }
     h.finalize()
 }
@@ -817,38 +918,24 @@ pub(crate) fn hash_v7_sapling_auth(
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_V7_SAPLING_AUTH_HASH_PERSONALIZATION);
     if let Some(bundle) = sapling_bundle {
-        // [ZIP 248 §A.1.2a]: anchorSapling, present iff the bundle has spends.
+        let spends = bundle.shielded_spends();
+        let outputs = bundle.shielded_outputs();
         // All spends share one anchor, so the first spend carries it.
-        if let Some(spend) = bundle.shielded_spends().first() {
-            h.write_all(spend.anchor().to_repr().as_ref())
-                .expect("infallible");
-        }
-        // [ZIP 248 §A.1.2b]: all spend proofs, concatenated. Proofs are
-        // grouped first so batch verification can process them contiguously.
-        for spend in bundle.shielded_spends() {
-            h.write_all(spend.zkproof()).expect("infallible");
-        }
-        // [ZIP 248 §A.1.2c]: each spend-auth signature, prefixed with
-        // sighashInfo to bind it to sighash variant 0.
-        for spend in bundle.shielded_spends() {
-            h.write_all(super::zip248::V7_SIGHASH_V0_INFO_WIRE)
-                .expect("infallible");
-            h.write_all(&<[u8; 64]>::from(*spend.spend_auth_sig()))
-                .expect("infallible");
-        }
-        // [ZIP 248 §A.1.2d]: all output proofs, concatenated.
-        for output in bundle.shielded_outputs() {
-            h.write_all(output.zkproof()).expect("infallible");
-        }
-        // [ZIP 248 §A.1.2e]: binding signature, prefixed with sighashInfo.
-        // Only present when the bundle has at least one spend or output,
-        // because an empty bundle has no value flow to bind.
-        if !(bundle.shielded_spends().is_empty() && bundle.shielded_outputs().is_empty()) {
-            h.write_all(super::zip248::V7_SIGHASH_V0_INFO_WIRE)
-                .expect("infallible");
-            h.write_all(&<[u8; 64]>::from(bundle.authorization().binding_sig))
-                .expect("infallible");
-        }
+        let anchor = spends.first().map(|spend| spend.anchor().to_repr());
+        // An empty bundle has no value flow to bind, so it has no binding signature.
+        let binding_sig = (!(spends.is_empty() && outputs.is_empty()))
+            .then(|| (None, <[u8; 64]>::from(bundle.authorization().binding_sig)));
+        write_v7_sapling_auth(
+            &mut h,
+            anchor.as_ref().map(|anchor| anchor.as_ref()),
+            spends.iter().map(|spend| &spend.zkproof()[..]),
+            spends
+                .iter()
+                .map(|spend| (None, <[u8; 64]>::from(*spend.spend_auth_sig()))),
+            outputs.iter().map(|output| &output.zkproof()[..]),
+            binding_sig,
+        )
+        .expect("infallible");
     }
     h.finalize()
 }
@@ -883,26 +970,19 @@ fn hash_v7_orchard_protocol_auth(
 ) -> Blake2bHash {
     let mut h = hasher(personalizations.auth);
     if let Some(bundle) = orchard_bundle {
-        // [ZIP 248 §A.1.3a]: anchorOrchard.
-        h.write_all(&bundle.anchor().to_bytes())
-            .expect("infallible");
-        // [ZIP 248 §A.1.3b]: the single aggregated proof for all actions.
-        h.write_all(bundle.authorization().proof().as_ref())
-            .expect("infallible");
-        // [ZIP 248 §A.1.3c]: each per-action spend-auth signature, prefixed
-        // with sighashInfo to bind it to sighash variant 0.
-        for action in bundle.actions().iter() {
-            h.write_all(super::zip248::V7_SIGHASH_V0_INFO_WIRE)
-                .expect("infallible");
-            h.write_all(&<[u8; 64]>::from(action.authorization()))
-                .expect("infallible");
-        }
-        // [ZIP 248 §A.1.3d]: binding signature, also prefixed with sighashInfo.
-        h.write_all(super::zip248::V7_SIGHASH_V0_INFO_WIRE)
-            .expect("infallible");
-        h.write_all(&<[u8; 64]>::from(
-            bundle.authorization().binding_signature(),
-        ))
+        write_v7_orchard_auth(
+            &mut h,
+            Some(&bundle.anchor().to_bytes()),
+            bundle.authorization().proof().as_ref(),
+            bundle
+                .actions()
+                .iter()
+                .map(|action| (None, <[u8; 64]>::from(action.authorization()))),
+            Some((
+                None,
+                <[u8; 64]>::from(bundle.authorization().binding_signature()),
+            )),
+        )
         .expect("infallible");
     }
     h.finalize()
@@ -1108,24 +1188,13 @@ fn orchard_action_parts(action: &OrchardActionBytes) -> OrchardActionDigestParts
 /// over a byte-layer transparent bundle that has passed wire encoding validation.
 pub(crate) fn hash_v7_transparent_auth_bytes(bundle: &TransparentAuthBytes) -> Blake2bHash {
     let mut h = hasher(ZCASH_V7_TRANSPARENT_AUTH_HASH_PERSONALIZATION);
-    for input in bundle.inputs() {
-        input
-            .sighash_info()
-            .write(&mut h)
-            .expect("validated sighash information encodes to the hasher");
-        input
-            .script_sig()
-            .write(&mut h)
-            .expect("validated transparent script encodes to the hasher");
-    }
-    let mut pq = hasher(ZCASH_PQ_AUTH_PERSONALIZATION);
-    for input in bundle.pq_inputs() {
-        input
-            .write(&mut pq)
-            .expect("writing to a hasher is infallible");
-    }
-    h.write_all(pq.finalize().as_bytes())
-        .expect("writing to a hasher is infallible");
+    write_v7_transparent_auth(
+        &mut h,
+        bundle.inputs(),
+        Some(bundle.pq_inputs()),
+        |w, input| input.write(w),
+    )
+    .expect("validated authorizing records encode to the hasher");
     h.finalize()
 }
 
@@ -1133,33 +1202,20 @@ pub(crate) fn hash_v7_transparent_auth_bytes(bundle: &TransparentAuthBytes) -> B
 /// over a byte-layer Sapling bundle.
 pub(crate) fn hash_v7_sapling_auth_bytes(bundle: &V7SaplingAuthBytes) -> Blake2bHash {
     let mut h = hasher(ZCASH_V7_SAPLING_AUTH_HASH_PERSONALIZATION);
-    if let Some(anchor) = bundle.anchor() {
-        h.write_all(anchor)
-            .expect("writing to a hasher is infallible");
-    }
-    for proof in bundle.spend_proofs() {
-        h.write_all(proof)
-            .expect("writing to a hasher is infallible");
-    }
-    for sig in bundle.spend_auth_sigs() {
-        sig.sighash_info()
-            .write(&mut h)
-            .expect("writing to a hasher is infallible");
-        h.write_all(sig.signature())
-            .expect("writing to a hasher is infallible");
-    }
-    for proof in bundle.output_proofs() {
-        h.write_all(proof)
-            .expect("writing to a hasher is infallible");
-    }
-    if let Some(binding_sig) = bundle.binding_sig() {
-        binding_sig
-            .sighash_info()
-            .write(&mut h)
-            .expect("writing to a hasher is infallible");
-        h.write_all(binding_sig.signature())
-            .expect("writing to a hasher is infallible");
-    }
+    write_v7_sapling_auth(
+        &mut h,
+        bundle.anchor().map(|anchor| &anchor[..]),
+        bundle.spend_proofs().iter().map(|proof| &proof[..]),
+        bundle
+            .spend_auth_sigs()
+            .iter()
+            .map(|sig| (Some(sig.sighash_info()), sig.signature())),
+        bundle.output_proofs().iter().map(|proof| &proof[..]),
+        bundle
+            .binding_sig()
+            .map(|sig| (Some(sig.sighash_info()), sig.signature())),
+    )
+    .expect("writing to a hasher is infallible");
     h.finalize()
 }
 
@@ -1180,27 +1236,19 @@ fn hash_v7_orchard_protocol_auth_bytes(
     personalizations: &OrchardPoolPersonalizations,
 ) -> Blake2bHash {
     let mut h = hasher(personalizations.auth);
-    if let Some(anchor) = bundle.anchor() {
-        h.write_all(anchor)
-            .expect("writing to a hasher is infallible");
-    }
-    h.write_all(bundle.proof())
-        .expect("writing to a hasher is infallible");
-    for sig in bundle.spend_auth_sigs() {
-        sig.sighash_info()
-            .write(&mut h)
-            .expect("writing to a hasher is infallible");
-        h.write_all(sig.signature())
-            .expect("writing to a hasher is infallible");
-    }
-    if let Some(binding_sig) = bundle.binding_sig() {
-        binding_sig
-            .sighash_info()
-            .write(&mut h)
-            .expect("writing to a hasher is infallible");
-        h.write_all(binding_sig.signature())
-            .expect("writing to a hasher is infallible");
-    }
+    write_v7_orchard_auth(
+        &mut h,
+        bundle.anchor().map(|anchor| &anchor[..]),
+        bundle.proof(),
+        bundle
+            .spend_auth_sigs()
+            .iter()
+            .map(|sig| (Some(sig.sighash_info()), sig.signature())),
+        bundle
+            .binding_sig()
+            .map(|sig| (Some(sig.sighash_info()), sig.signature())),
+    )
+    .expect("writing to a hasher is infallible");
     h.finalize()
 }
 
