@@ -77,9 +77,11 @@ Example:
 Co-Authored-By: Claude <noreply@anthropic.com>
 ```
 #### Issues and Pull Requests
-If AI tools were used in preparation of a GitHub issue, a Pull Request or comments on 
-Issues or Pull Requests, the contributor creating the Issue, Pull Request or comment
-MUST include `Co-Authored-By:` metadata in the commit message identifying the AI system. 
+If AI tools were used in the preparation of a GitHub issue, a pull request description,
+or a comment on an issue or pull request, the contributor who posts it MUST say so in
+its text and identify the AI system, for example with a closing line such as
+"Drafted with Claude Code assistance." The commits of a pull request carry the
+`Co-Authored-By:` metadata described above.
 The contributor is the sole responsible author — "the AI generated it" is not a justification
 during review. The contributor is responsible for ensuring that GitHub issues, Pull Requests
 and comments authored by them with assistance of AI fully adhere to [CONTRIBUTING.md] and 
@@ -380,10 +382,10 @@ New features and non-fix changes should branch from `main`.
 Plans, design specs, and brainstorming documents produced by agents are working
 artifacts of a development session, not repository history. Never commit them.
 
-- Write them to the `.plans/` directory at the repository root, which is listed
-  in `.gitignore`.
-- If `.plans/` does not exist yet, create it (and ensure `.plans/` appears in
-  the checked-in `.gitignore`).
+- Write them to the `.plans/` directory at the repository root. Create the
+  directory if it does not exist yet.
+- Keep `.plans/` out of git through your global gitignore or
+  `.git/info/exclude`.
 - After writing a plan or spec, report its full absolute path, untruncated, so
   it can be copy-pasted.
 
@@ -441,7 +443,8 @@ either path can read a skill's `SKILL.md` directly.
 
 ## CI Checks (all must pass)
 
-- `cargo test --workspace` across 6 feature-flag configurations
+- `cargo test --workspace` in each feature-flag configuration of the
+  `required-test` matrix in `.github/workflows/ci.yml`
 - `cargo clippy --all-features --all-targets -- -D warnings`
 - Direct `--lib` feature-boundary checks for `zcash_primitives`, `pczt`, and the
   `zcash` facade's default API, independently of workspace feature unification

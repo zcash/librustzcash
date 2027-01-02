@@ -1,6 +1,6 @@
 ---
 name: librustzcash-release
-description: Release or tag the crates in this repository — audit each CHANGELOG against the last published version, bump versions, commit per crate, open the release PR, and create signed tags whose message carries the version's CHANGELOG section. Also use to tag an already-published release or backfill missing release tags.
+description: Release or tag the crates in this repository — audit each CHANGELOG against the last published version, bump versions, commit per crate, open the release PR, and, after the user says that the release has been published, create signed tags whose message carries the version's CHANGELOG section. Also use to tag an already-published release or backfill missing release tags.
 ---
 
 # librustzcash Crate Release
@@ -19,11 +19,12 @@ before starting.
 human-gated step, often held until a downstream verification confirms the
 exact revision. Never run it.
 
-**Entry points.** A full release round runs Phases 0–6. A request to tag a
-release that has already been published starts at Phase 1 (to identify the
-published commit) and then goes straight to Phase 6, but the CHANGELOG
-section still gets checked against the release range (Phase 2) before it is
-put into a tag.
+**Entry points.** A release round runs Phases 0–5 and then stops, because the
+user publishes the crates. Phase 6 starts only after the user says that the
+release has been published. A request to tag a release that has already been
+published starts at Phase 1 (to identify the published commit) and then goes
+straight to Phase 6, but the CHANGELOG section still gets checked against the
+release range (Phase 2) before it is put into a tag.
 
 ## Phase 0 — Scope and order
 
@@ -278,9 +279,10 @@ print(json.loads(r.stdout)['html_url'] if r.returncode == 0 else r.stderr[:2000]
 EOF
 ```
 
-Open it as a **draft**: it should not be merged before its tags exist
-(Phase 6). `draft` cannot be changed by a REST `PATCH`; use GraphQL
-(`convertPullRequestToDraft` / `markPullRequestReadyForReview`).
+Open it as a **draft**: it should not be merged before the release is
+published and its tags exist (Phase 6). `draft` cannot be changed by a REST
+`PATCH`; use GraphQL (`convertPullRequestToDraft` /
+`markPullRequestReadyForReview`).
 
 PR body: a crate → version table, what motivates the round (linking the merged
 PRs it ships), any publish-ordering constraint, and a closing
@@ -288,23 +290,25 @@ PRs it ships), any publish-ordering constraint, and a closing
 
 ## Phase 6 — Tag the releases
 
-**Tag before the release PR is merged.** With a merge-based workflow (no
-squash, no rebase) every release commit keeps its SHA, so a tag made on the
-branch still names a commit that survives the merge. Once tagged, the branch
-must not be rewritten. If the repository squash- or rebase-merges, tag after
-the merge instead, on the landed commit.
+**Create a tag only after the user says that the release has been
+published.** An approving review, green CI, or a request to continue the
+release round is not that statement. Until the user says so, stop after
+Phase 5 and report the state.
 
-For a release that is **already published**, the commit is the one in its
-`.cargo_vcs_info.json` (Phase 1) — not the merge commit, branch tip, or a
-commit found by subject, though those usually agree.
+The tags are made before the release PR is merged. With a merge-based
+workflow (no squash, no rebase) every release commit keeps its SHA, so a tag
+made on the branch still names a commit that survives the merge. Once tagged,
+the branch must not be rewritten.
 
 ### What gets tagged
 
-One tag per crate, on **that crate's own release commit**: the commit that
-incremented that crate's version. The exception is a round whose commits are
-not in dependency order, where later commits change what earlier crates ship;
-there, tag **the branch tip** for every crate involved. Confirm with the user
-when the release commits are not in bottom-up order.
+One tag per crate, on **the commit from which that crate was published**.
+`cargo package` recorded that commit in the published crate's
+`.cargo_vcs_info.json` (Phase 1). Ordinarily it is the crate's own release
+commit, which incremented that crate's version, or the tip of the release
+branch. Do not tag the merge commit or a commit found by subject. If the
+recorded commit is neither the crate's release commit nor the branch tip,
+confirm with the user before tagging.
 
 **Tag name**: follow the repository's existing tags (`git tag -l`). Without a
 precedent, use `<crate>-<version>`. Repositories differ — `zcash_protocol-0.10.2`
@@ -361,15 +365,17 @@ tag that is already pushed is published: ask before replacing it.
 
 ### Verify, then push
 
-Verify each tag's signature and target:
+Verify each tag's signature and target. Read the log: it must show
+`Good signature`.
 
 ```sh
-git tag -v <tag-name> 2>&1 | grep -E 'Good signature|BAD signature'
+git tag -v <tag-name> > <scratch>/tagverify-<crate>.log 2>&1; echo "EXIT: $?"
 git rev-parse <tag-name>^{commit}
 ```
 
-Push only when asked, naming each tag explicitly. Never `git push --tags`,
-which would publish every local tag including throwaways.
+After the tags are created and verified, ask the user whether to push them.
+Push only when the user approves, naming each tag explicitly. Never
+`git push --tags`, which would publish every local tag including throwaways.
 
 ```sh
 git push upstream <tag-name>
