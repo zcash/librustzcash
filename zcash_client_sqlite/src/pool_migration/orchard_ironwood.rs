@@ -1787,6 +1787,73 @@ mod truncation_follows_the_wallet {
         )
     }
 
+    /// A finished migration that cannot be read does not block a rollback that leaves it unchanged,
+    /// and still blocks one that would have to change it.
+    #[test]
+    fn truncation_skips_an_unreadable_complete_migration_it_cannot_change() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account = st
+            .test_account()
+            .expect("the test account exists")
+            .account()
+            .id();
+        let fvk = OrchardPoolTester::test_account_fvk(&st);
+        let (h, _, _) = st.generate_next_block(
+            &fvk,
+            AddressType::DefaultExternal,
+            Zatoshis::const_from_u64(100_000),
+        );
+        st.scan_cached_blocks(h, 1);
+        st.generate_and_scan_empty_blocks(12);
+        let tip = st
+            .wallet()
+            .chain_height()
+            .expect("reads the chain height")
+            .expect("the wallet has a chain tip");
+
+        let mined_height = tip - 6;
+        PoolMigrations::for_account(
+            *st.network(),
+            SystemClock,
+            st.wallet_mut().conn_mut(),
+            account,
+        )
+        .expect("the account exists")
+        .replace_migration(&migration(
+            MigrationStatus::Complete,
+            vec![tx(
+                0,
+                MigrationTxState::Mined {
+                    txid: TxId::from_bytes([0xA0; 32]),
+                    height: mined_height,
+                },
+                None,
+            )],
+        ))
+        .expect("persists the migration");
+
+        // An anchor bucket interval of zero cannot be decoded.
+        st.wallet_mut()
+            .conn_mut()
+            .execute(
+                "UPDATE orchard_ironwood_migrations SET anchor_bucket_interval = 0",
+                [],
+            )
+            .expect("damages the row");
+
+        st.wallet_mut()
+            .truncate_to_height(tip - 3)
+            .expect("a rollback above the mined height leaves the migration unchanged");
+
+        st.wallet_mut()
+            .truncate_to_height(mined_height - 1)
+            .expect_err("a rollback below the mined height must read the migration");
+    }
+
     #[test]
     fn wallet_truncation_rolls_back_marks_mined_heights_and_status() {
         let mut st = TestBuilder::new()
