@@ -471,10 +471,14 @@ mod tests {
             data_api::wallet::input_selection::{LockFilter, LockedInputPolicy, NonEmptyBTreeSet},
             wallet::LockOwner,
         };
+        use zcash_protocol::value::Zatoshis;
 
-        use crate::wallet::locking::{
-            locked_tier_expr, output_eligible_condition, output_lockable_condition,
-            overridable_owners_rarray, push_lock_params,
+        use crate::wallet::{
+            common::take_until_covering,
+            locking::{
+                locked_tier_expr, output_eligible_condition, output_lockable_condition,
+                overridable_owners_rarray, push_lock_params,
+            },
         };
 
         /// A distinguished lock owner whose locks the preference policies in these tests admit.
@@ -595,9 +599,9 @@ mod tests {
                 .unwrap()
         }
 
-        /// The ids selected by a greedy value-target selection composed exactly as
+        /// The ids selected by a greedy value-target selection composed as
         /// `select_spendable_notes_matching_value` composes it (eligibility fragment + tiered
-        /// window `so_far` + threshold-crossing note), returned in selection (running-sum) order.
+        /// order + [`take_until_covering`]), returned in selection order.
         fn selection_order(
             candidates: &[Candidate],
             target_height: u32,
@@ -606,44 +610,32 @@ mod tests {
         ) -> Vec<i64> {
             let conn = candidates_db(candidates);
             let eligible_condition = output_eligible_condition(lock_filter, "t");
-            let tier_key = locked_tier_expr(lock_filter, "t")
-                .map(|(expr, direction)| format!("{expr} {direction}"));
-            let window_frame = match &tier_key {
-                Some(k) => format!("ORDER BY {k}, t.id ROWS UNBOUNDED PRECEDING"),
-                None => "ROWS UNBOUNDED PRECEDING".to_string(),
-            };
-            // The crossing note is wrapped in its own subquery (as in the production query) so that
-            // its `LIMIT 1` binds to the crossing selection alone, not to the whole `UNION`.
-            let crossing = if tier_key.is_some() {
-                "SELECT * FROM eligible WHERE so_far >= :target_value ORDER BY so_far LIMIT 1"
-            } else {
-                "SELECT * FROM eligible WHERE so_far >= :target_value LIMIT 1"
+            let order = match locked_tier_expr(lock_filter, "t") {
+                Some((expr, direction)) => format!("{expr} {direction}, t.id"),
+                None => "t.id".to_string(),
             };
             let sql = format!(
-                "WITH eligible AS (
-                     SELECT t.id AS id, SUM(t.value) OVER ({window_frame}) AS so_far
-                     FROM t WHERE ({eligible_condition})
-                 )
-                 SELECT id FROM (
-                     SELECT id, so_far FROM eligible WHERE so_far < :target_value
-                     UNION
-                     SELECT id, so_far FROM ({crossing})
-                 ) ORDER BY so_far",
+                "SELECT t.id, t.value FROM t WHERE ({eligible_condition}) ORDER BY {order}"
             );
-            // `:target_value` is always referenced; the isolated table references `:target_height`
-            // only through the eligibility fragment and tier window, so it is bound only under a
-            // policy.
+            // The isolated table references `:target_height` only through the eligibility
+            // fragment and tier order, so it is bound only under a policy.
             let overridable_owners = overridable_owners_rarray(lock_filter);
-            let mut params: Vec<(&str, &dyn ToSql)> = vec![(":target_value", &target_value)];
+            let mut params: Vec<(&str, &dyn ToSql)> = vec![];
             if matches!(lock_filter, LockFilter::Policy(_)) {
                 params.push((":target_height", &target_height));
             }
             push_lock_params(&mut params, lock_filter, &overridable_owners);
             let mut stmt = conn.prepare(&sql).unwrap();
-            stmt.query_map(&params[..], |row| row.get::<_, i64>(0))
+            let rows = stmt
+                .query_map(&params[..], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                })
                 .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap()
+                .map(|row| {
+                    row.map(|(id, value)| (id, Zatoshis::from_nonnegative_i64(value).unwrap()))
+                });
+            let target_value = Zatoshis::from_nonnegative_i64(target_value).unwrap();
+            take_until_covering(rows, target_value).unwrap()
         }
 
         /// Evaluates `output_lockable_condition` in SQLite. A NULL result is falsy, as it would
