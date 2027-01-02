@@ -7372,6 +7372,108 @@ mod tests {
             .expect("a P2SH account accepts a UTXO at its default address");
     }
 
+    /// An import that adds items to the viewing key of an account also determines whether the
+    /// application has the spending keys of the account.
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn an_import_that_adds_viewing_key_items_sets_the_source_of_the_account() {
+        let seed = Secret::new(vec![0u8; 32]);
+        let fingerprint =
+            zip32::fingerprint::SeedFingerprint::from_seed(seed.expose_secret()).unwrap();
+        let derivation = zcash_client_backend::data_api::Zip32Derivation::new(
+            fingerprint,
+            zip32::AccountId::ZERO,
+            #[cfg(feature = "zcashd-compat")]
+            None,
+        );
+        let imported = |purpose| AccountSource::Imported {
+            purpose,
+            key_source: None,
+        };
+        let view_only = imported(AccountPurpose::ViewOnly);
+        let spending = imported(AccountPurpose::Spending { derivation: None });
+        let spending_derivation = imported(AccountPurpose::Spending {
+            derivation: Some(derivation.clone()),
+        });
+        let derived = AccountSource::Derived {
+            derivation,
+            key_source: None,
+        };
+        #[cfg(feature = "zcashd-compat")]
+        let legacy_sapling = imported(AccountPurpose::Spending {
+            derivation: Some(zcash_client_backend::data_api::Zip32Derivation::new(
+                fingerprint,
+                zip32::AccountId::try_from(0x7FFFFFFF).unwrap(),
+                Some(zcash_keys::keys::zcashd::LegacyAddressIndex::try_from(0).unwrap()),
+            )),
+        });
+
+        for (first, second, exp_source) in [
+            (&view_only, &view_only, &view_only),
+            (&view_only, &spending, &spending),
+            (&view_only, &spending_derivation, &spending_derivation),
+            (&view_only, &derived, &derived),
+            (&spending, &view_only, &view_only),
+            (&spending, &spending, &spending),
+            (&spending, &derived, &derived),
+            // The seed gives the spending keys of the added items.
+            (&spending_derivation, &view_only, &spending_derivation),
+            (&derived, &view_only, &derived),
+            // The derivation is that of a single Sapling key, so it does not give them.
+            #[cfg(feature = "zcashd-compat")]
+            (&legacy_sapling, &view_only, &view_only),
+        ] {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .build();
+            let birthday = AccountBirthday::from_parts(
+                ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
+                None,
+            );
+            let usk = UnifiedSpendingKey::from_seed(
+                st.network(),
+                seed.expose_secret(),
+                zip32::AccountId::ZERO,
+            )
+            .unwrap();
+            let ufvk = usk.to_unified_full_viewing_key();
+            let sapling_ufvk = UnifiedFullViewingKey::new(
+                #[cfg(feature = "transparent-inputs")]
+                None,
+                ufvk.sapling().cloned(),
+                None,
+            )
+            .unwrap();
+
+            let mut import = |source: &AccountSource, ufvk: &UnifiedFullViewingKey| {
+                st.wallet_mut()
+                    .db_mut()
+                    .transactionally(|wdb| {
+                        crate::wallet::add_account(
+                            wdb.conn.0,
+                            &wdb.params,
+                            "",
+                            source,
+                            crate::wallet::ViewingKey::full(ufvk.clone())?,
+                            &birthday,
+                            #[cfg(feature = "transparent-inputs")]
+                            &crate::GapLimits::default(),
+                        )
+                    })
+                    .unwrap()
+            };
+            let account = import(first, &sapling_ufvk);
+            let upgraded = import(second, &ufvk);
+
+            let case = format!("{first:?}, then {second:?}");
+            assert_eq!(upgraded.id(), account.id(), "{case}");
+            assert_eq!(upgraded.source(), exp_source, "{case}");
+            let stored = st.wallet().get_account(account.id()).unwrap().unwrap();
+            assert_eq!(stored.source(), exp_source, "{case}");
+            assert!(stored.ufvk().unwrap().is_equivalent_to(&ufvk), "{case}");
+        }
+    }
+
     /// Tests that importing a UIVK with additional items over an existing IVK-only
     /// account succeeds as an additive upgrade. Only meaningful when features provide
     /// more than one shielded pool (e.g. `orchard`).

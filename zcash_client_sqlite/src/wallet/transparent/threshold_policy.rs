@@ -728,6 +728,9 @@ mod tests {
         },
     };
 
+    #[cfg(feature = "zewif")]
+    use crate::wallet::make_account_spending;
+
     /// The number of keys of each cosigner in [`arb_policy_stages`]: one key each for child 0,
     /// for the higher child and for the undefined child.
     const STAGE_KEYS: usize = 3;
@@ -1411,6 +1414,30 @@ mod tests {
             let result = ViewingKey::full(ufvk);
 
             prop_assert!(result.is_err());
+        }
+
+        #[cfg(feature = "zewif")]
+        #[test]
+        fn policy_account_cannot_become_a_spending_account(
+            policy in arb_importable_policy(),
+            prior_block_hash in arb_block_hash(),
+        ) {
+            let mut st = setup();
+            let account = try_import_policy(&mut st, &policy, prior_block_hash).unwrap();
+
+            let source = zcash_client_backend::data_api::AccountSource::Imported {
+                purpose: AccountPurpose::Spending { derivation: None },
+                key_source: None,
+            };
+            let changed = st
+                .wallet_mut()
+                .db_mut()
+                .transactionally(|wdb| make_account_spending(wdb.conn.0, account, &source))
+                .unwrap();
+            prop_assert!(!changed);
+
+            let purpose = st.wallet().get_account(account).unwrap().unwrap().purpose();
+            prop_assert_eq!(purpose, AccountPurpose::ViewOnly);
         }
 
         #[test]
