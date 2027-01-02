@@ -163,15 +163,31 @@ impl TransparentAddress {
         })
     }
 
-    /// Derives the P2PKH transparent address corresponding to the given pubkey.
+    /// Derives the P2PKH transparent address corresponding to the compressed
+    /// (33-byte SEC1) serialization of the given pubkey.
     #[cfg(feature = "transparent-inputs")]
     pub fn from_pubkey(pubkey: &secp256k1::PublicKey) -> Self {
         Self::from_pubkey_bytes(&pubkey.serialize())
     }
 
-    /// Derives the P2PKH transparent address corresponding to the given pubkey bytes.
+    /// Derives the P2PKH transparent address corresponding to the compressed
+    /// (33-byte SEC1) pubkey bytes.
     #[cfg(feature = "transparent-inputs")]
     pub(crate) fn from_pubkey_bytes(pubkey: &[u8; 33]) -> Self {
+        TransparentAddress::PublicKeyHash(hash160::hash(pubkey))
+    }
+
+    /// Derives the P2PKH transparent address corresponding to the uncompressed
+    /// (65-byte SEC1) serialization of the given pubkey.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn from_uncompressed_pubkey(pubkey: &secp256k1::PublicKey) -> Self {
+        Self::from_uncompressed_pubkey_bytes(&pubkey.serialize_uncompressed())
+    }
+
+    /// Derives the P2PKH transparent address corresponding to the uncompressed
+    /// (65-byte SEC1) pubkey bytes.
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) fn from_uncompressed_pubkey_bytes(pubkey: &[u8; 65]) -> Self {
         TransparentAddress::PublicKeyHash(hash160::hash(pubkey))
     }
 }
@@ -223,6 +239,24 @@ mod tests {
         assert_eq!(
             TransparentAddress::from_script_pubkey(&addr.script()),
             Some(addr)
+        );
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn from_uncompressed_pubkey_hashes_65_byte_serialization() {
+        let sk = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
+        let pk = sk.public_key();
+
+        let compressed = TransparentAddress::from_pubkey(&pk);
+        let uncompressed = TransparentAddress::from_uncompressed_pubkey(&pk);
+
+        assert_ne!(compressed, uncompressed);
+        assert_eq!(
+            uncompressed,
+            TransparentAddress::PublicKeyHash(crate::util::hash160::hash(
+                &pk.serialize_uncompressed()
+            ))
         );
     }
 }
