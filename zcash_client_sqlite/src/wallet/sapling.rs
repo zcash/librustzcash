@@ -700,6 +700,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn note_lacking_confirmations_does_not_count_toward_target() {
+        testing::pool::note_lacking_confirmations_does_not_count_toward_target::<SaplingPoolTester>(
+        )
+    }
+
+    #[test]
     fn change_note_spends_succeed() {
         testing::pool::change_note_spends_succeed::<SaplingPoolTester>()
     }

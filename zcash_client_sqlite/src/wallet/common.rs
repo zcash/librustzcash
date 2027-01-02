@@ -802,12 +802,31 @@ enum ValueSelection {
     SingleCovering,
 }
 
+/// Takes items in order, up to and including the one that brings their total value to
+/// `target_value`, and reads no further. Takes every item if the total stays below the target.
+pub(crate) fn take_until_covering<T, E>(
+    items: impl Iterator<Item = Result<(T, Zatoshis), E>>,
+    target_value: Zatoshis,
+) -> Result<Vec<T>, E> {
+    let mut selected = vec![];
+    let mut total = 0u64;
+    for item in items {
+        let (item, value) = item?;
+        selected.push(item);
+        total = total.saturating_add(u64::from(value));
+        if total >= u64::from(target_value) {
+            break;
+        }
+    }
+    Ok(selected)
+}
+
 /// Selects the set of spendable notes whose sum will be equal or greater that the
 /// specified ``target_value`` in Zatoshis from the specified shielded protocols excluding
 /// the ones present in the ``exclude`` slice.
 ///
-/// Under [`ValueSelection::SingleCovering`], instead returns the notes whose individual value
-/// covers ``target_value`` alone, oldest first; callers take the head.
+/// Under [`ValueSelection::SingleCovering`], instead returns only the oldest note whose
+/// individual value covers ``target_value`` alone.
 ///
 /// - Implementation details
 ///   - Notes with individual value at or below the ZIP 317 marginal fee in effect at the target
@@ -843,20 +862,11 @@ where
         ..
     } = table_constants::<SqliteClientError>(protocol)?;
 
-    // The goal of this SQL statement is to select the oldest notes until the required
-    // value has been reached.
-    // 1) Use a window function to create a view of all notes, ordered from oldest to
-    //    newest, with an additional column containing a running sum:
-    //    - Unspent notes accumulate the values of all unspent notes in that note's
-    //      account, up to itself.
-    //    - Spent notes accumulate the values of all notes in the transaction they were
-    //      spent in, up to itself.
+    // The goal is to select the oldest notes until the required value has been reached.
     //
-    // 2) Select all unspent notes in the desired account, along with their running sum.
-    //
-    // 3) Select all notes for which the running sum was less than the required value, as
-    //    well as a single note for which the sum was greater than or equal to the
-    //    required value, bringing the sum of all selected notes across the threshold.
+    // The confirmations rule is applied to each row after the query, so the query cannot know
+    // which notes count toward the target. It therefore returns every otherwise eligible note in
+    // selection order, and the running sum is taken over the notes that pass the rule.
     //
     // AGE is the note's commitment tree position: positions are assigned in strict chain
     // order, so ordering by position is ordering by the age of the note on chain. The row
@@ -865,19 +875,9 @@ where
     // newest notes carry its lowest ids.
     //
     // A `LockFilter::Policy` that prefers one lock tier (`PreferUnlocked`/`PreferLocked`)
-    // accumulates the running sum in tier order (via the leading window `ORDER BY` key) so
-    // that the preferred tier is drawn upon first; age order is retained as the secondary
-    // key so that within each tier the oldest notes are still selected first. Because the
-    // window order need not match the CTE's physical output order, the threshold-crossing
-    // note is chosen as the note with the smallest running sum at or above the target
-    // (`ORDER BY so_far`).
+    // orders by tier first, so that the preferred tier is drawn upon first; age order is retained
+    // as the secondary key so that within each tier the oldest notes are still selected first.
     let tier = locked_tier_expr(lock_filter, "rn");
-    let window_frame = match &tier {
-        Some((expr, direction)) => format!(
-            "ORDER BY {expr} {direction}, rn.commitment_tree_position ROWS UNBOUNDED PRECEDING"
-        ),
-        None => "ORDER BY rn.commitment_tree_position ROWS UNBOUNDED PRECEDING".to_string(),
-    };
     // The single-covering tail selects FROM the CTE, where `rn` is out of scope, so the tier
     // expression is materialized as a CTE column with the direction applied at the ordering
     // site; a constant stands in when the lock filter admits only one tier and no preference
@@ -886,8 +886,6 @@ where
         .as_ref()
         .map(|(expr, direction)| (expr.as_str(), *direction))
         .unwrap_or(("0", "ASC"));
-    let crossing_note_subquery =
-        "SELECT * from eligible WHERE so_far >= :target_value ORDER BY so_far LIMIT 1";
     let result_columns = format!(
         "id, txid, {output_index_col},
                 diversifier, value, {note_reconstruction_cols}, commitment_tree_position,
@@ -896,26 +894,20 @@ where
                 max_shielding_input_height, min_shielding_input_trust"
     );
     // The `eligible` CTE is shared; only the selection over it differs by shape. Accumulation
-    // takes every note below the running-sum threshold plus the threshold-crossing note;
-    // single-covering takes the individually sufficient notes ordered by lock tier first and
-    // age second — the same key order the accumulation window uses, so a `PreferUnlocked` or
-    // `PreferLocked` caller draws its preferred tier before an older note of the other tier —
-    // and relies on the caller to take the head (the Rust-side confirmations filter below may
-    // drop leading rows, so the limit cannot be applied in SQL).
-    let selection_tail = match selection {
-        ValueSelection::Accumulate => format!(
-            "SELECT {result_columns}
-         FROM eligible WHERE so_far < :target_value
-         UNION
-         SELECT {result_columns}
-         FROM ({crossing_note_subquery})"
-        ),
-        ValueSelection::SingleCovering => format!(
-            "SELECT {result_columns}
-         FROM eligible WHERE value >= :target_value
-         ORDER BY lock_tier {tier_direction}, commitment_tree_position"
-        ),
+    // takes every note, and single-covering takes the individually sufficient notes. Both are
+    // ordered by lock tier first and age second, so a `PreferUnlocked` or `PreferLocked` caller
+    // draws its preferred tier before an older note of the other tier. Each relies on the Rust
+    // code below to decide how many rows to take, because the confirmations rule is applied there
+    // and may drop any row.
+    let value_condition = match selection {
+        ValueSelection::Accumulate => "",
+        ValueSelection::SingleCovering => "WHERE value >= :target_value",
     };
+    let selection_tail = format!(
+        "SELECT {result_columns}
+         FROM eligible {value_condition}
+         ORDER BY lock_tier {tier_direction}, commitment_tree_position"
+    );
     let eligible_condition = output_eligible_condition(lock_filter, "rn");
     let spendable_at_anchor = note_spendable_at_anchor_condition();
     let mut stmt_select_notes = conn.prepare_cached(&format!(
@@ -925,7 +917,6 @@ where
                  rn.diversifier, rn.value,
                  {note_reconstruction_cols}, rn.commitment_tree_position,
                  {tier_column} AS lock_tier,
-                 SUM(value) OVER ({window_frame}) AS so_far,
                  accounts.ufvk as ufvk, rn.recipient_key_scope,
                  t.block AS mined_height,
                  IFNULL(t.trust_status, 0) AS trust_status,
@@ -989,12 +980,15 @@ where
         (":account_uuid", &account_uuid),
         (":anchor_height", &anchor_height_arg),
         (":target_height", &target_height_arg),
-        (":target_value", &target_value_arg),
         (":exclude", &excluded_ptr),
         (":prunable_window_scanned", &prunable_window_scanned_arg),
         (":anchor_available", &anchor_available_arg),
         (":min_value", &min_value),
     ];
+    // Only the single-covering query refers to the target value.
+    if selection == ValueSelection::SingleCovering {
+        sql_params.push((":target_value", &target_value_arg));
+    }
     push_lock_params(&mut sql_params, lock_filter, &overridable_owners);
 
     let notes = stmt_select_notes.query_and_then(&sql_params[..], |row| {
@@ -1003,11 +997,14 @@ where
             .get::<_, Option<u32>>("max_shielding_input_height")?
             .map(BlockHeight::from);
         let tx_shielding_inputs_trusted = row.get::<_, bool>("min_shielding_input_trust")?;
+        let value = Zatoshis::from_nonnegative_i64(row.get("value")?)
+            .map_err(|_| SqliteClientError::CorruptedData("Note value out of range".to_string()))?;
         let note = to_spendable_note(params, protocol, row)?;
 
-        Ok(note.map(|n| {
+        Ok::<_, SqliteClientError>(note.map(|n| {
             (
                 n,
+                value,
                 tx_trust_status,
                 max_shielding_input_height,
                 tx_shielding_inputs_trusted,
@@ -1015,37 +1012,38 @@ where
         }))
     })?;
 
-    notes
-        .filter_map(|result_maybe_note| {
-            let result_note = result_maybe_note.transpose()?;
-            result_note
-                .map(
-                    |(
-                        note,
+    let spendable_notes = notes.filter_map(|result_maybe_note| {
+        let result_note = result_maybe_note.transpose()?;
+        result_note
+            .map(
+                |(
+                    note,
+                    value,
+                    tx_trusted,
+                    max_shielding_input_height,
+                    tx_shielding_inputs_trusted,
+                )| {
+                    let confirmations_met = confirmations_policy.confirmations_until_spendable(
+                        target_height,
+                        SpendPurpose::Payment,
+                        PoolType::Shielded(protocol),
+                        Some(note.spending_key_scope()),
+                        note.mined_height(),
                         tx_trusted,
+                        false,
                         max_shielding_input_height,
                         tx_shielding_inputs_trusted,
-                    )| {
-                        let confirmations_met = confirmations_policy.confirmations_until_spendable(
-                            target_height,
-                            SpendPurpose::Payment,
-                            PoolType::Shielded(protocol),
-                            Some(note.spending_key_scope()),
-                            note.mined_height(),
-                            tx_trusted,
-                            false,
-                            max_shielding_input_height,
-                            tx_shielding_inputs_trusted,
-                        ) == 0;
+                    ) == 0;
 
-                        // The query selects only notes that are spendable at the anchor apart
-                        // from their confirmations.
-                        confirmations_met.then_some(note)
-                    },
-                )
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()
+                    // The query selects only notes that are spendable at the anchor apart
+                    // from their confirmations.
+                    confirmations_met.then_some((note, value))
+                },
+            )
+            .transpose()
+    });
+
+    take_until_covering(spendable_notes, target_value)
 }
 
 #[allow(dead_code)]
